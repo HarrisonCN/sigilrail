@@ -1,4 +1,3 @@
-import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSpan as span, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -18,6 +17,7 @@ import {
 import type { bindExecutionAdmissionRecoveryAnchor } from './execution-admission-recovery-anchor.js';
 import { MAX_ADMISSION_V2_SEGMENTS, migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
 import { openDetachedAdmissionV2History } from './execution-admission-v2-archive.js';
+import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSpan as span, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,

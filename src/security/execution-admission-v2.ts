@@ -1,4 +1,3 @@
-import { executionDiagnosticSync as measure } from './execution-diagnostics.js';
 /** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
 import { createHash } from 'node:crypto';
 import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -18,6 +17,7 @@ import { readDetachedArchive } from './execution-admission-archive.js';
 import { canonical } from './pq-documents.js';
 import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridSignature } from './pq.js';
 import { digestHex, hash } from './witness-v2.js';
+import { executionDiagnosticSync as measure } from './execution-diagnostics.js';
 
 export const ADMISSION_SEGMENT_CAPACITY = 512;
 export const MAX_ADMISSION_V2_SEGMENTS = 4;
