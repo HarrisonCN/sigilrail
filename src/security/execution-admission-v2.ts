@@ -1,4 +1,4 @@
-import { generationCatalogDigest } from './admission-generation-approval.js';
+import { generationCatalogDigest, verifyGenerationApproval, type GenerationApprovalPolicy } from './admission-generation-approval.js';
 /** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
 import { createHash } from 'node:crypto';
 import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -231,36 +231,41 @@ export function inspectExecutionAdmissionV2Generation(input: V2Store) {
     db.exec('BEGIN');
     checkIdentity();
     const state = replay(db, cfg);
-    const cutover = state.cutover;
-    if (cutover?.kind !== 'successor' || cutover.format !== 2 || cutover.destination !== hash(resolve(cfg.db))) {
-      throw new Error('Admission generation catalog requires its verified path-bound successor');
-    }
-    if (retained.sequence < cutover.endpoint.sequence) {
-      throw new Error('Admission generation catalog requires a retained floor at or after cutover');
-    }
-    const manifestDigests = state.manifestDigests.slice(0, cutover.archiveDigests.length);
-    if (manifestDigests.length !== cutover.archiveDigests.length) {
-      throw new Error('Admission generation catalog requires the complete signed archive prefix');
-    }
-    const catalog = {
-      format: 1 as const,
-      stream: state.migration.payload.stream,
-      admissionRoot: state.migration.payload.v1Root,
-      migrationDigest: state.migrationDigest,
-      generation: cutover.lineage?.generation ?? 1,
-      predecessorRotation: cutover.lineage?.predecessor ?? null,
-      predecessorArchiveDigests: cutover.lineage?.sourceArchiveDigests ?? [],
-      rotation: cutover.rotation,
-      destination: cutover.destination,
-      cutoverEndpoint: cutover.endpoint,
-      archives: cutover.archiveDigests.map((contentDigest, i) => ({ contentDigest, manifestDigest: manifestDigests[i]! })),
-    };
-    const catalogDigest = generationCatalogDigest(catalog);
-    const verifiedHead = { sequence: state.entries.length, digest: state.entries.at(-1)!.digest };
+    const result = physicalGenerationCatalog(state, cfg, retained);
     checkIdentity();
     db.exec('COMMIT');
-    return { status: 'Observed' as const, catalog, catalogDigest, verifiedHead };
+    return { status: 'Observed' as const, ...result };
   } finally { db.close(); }
+}
+
+function physicalGenerationCatalog(state: State, cfg: V2Store, retained: ExecutionAdmissionFloor) {
+  const cutover = state.cutover;
+  if (cutover?.kind !== 'successor' || cutover.format !== 2 || cutover.destination !== hash(resolve(cfg.db))) {
+    throw new Error('Admission generation catalog requires its verified path-bound successor');
+  }
+  if (retained.sequence < cutover.endpoint.sequence) {
+    throw new Error('Admission generation catalog requires a retained floor at or after cutover');
+  }
+  const manifestDigests = state.manifestDigests.slice(0, cutover.archiveDigests.length);
+  if (manifestDigests.length !== cutover.archiveDigests.length) {
+    throw new Error('Admission generation catalog requires the complete signed archive prefix');
+  }
+  const catalog = {
+    format: 1 as const,
+    stream: state.migration.payload.stream,
+    admissionRoot: state.migration.payload.v1Root,
+    migrationDigest: state.migrationDigest,
+    generation: cutover.lineage?.generation ?? 1,
+    predecessorRotation: cutover.lineage?.predecessor ?? null,
+    predecessorArchiveDigests: cutover.lineage?.sourceArchiveDigests ?? [],
+    rotation: cutover.rotation,
+    destination: cutover.destination,
+    cutoverEndpoint: cutover.endpoint,
+    archives: cutover.archiveDigests.map((contentDigest, i) => ({ contentDigest, manifestDigest: manifestDigests[i]! })),
+  };
+  const catalogDigest = generationCatalogDigest(catalog);
+  const verifiedHead = { sequence: state.entries.length, digest: state.entries.at(-1)!.digest };
+  return { catalog, catalogDigest, verifiedHead };
 }
 
 /** Expected digest must have been retained outside the Admission host. Never learn it from this call. */
@@ -622,7 +627,7 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
 }
 
 /** Exclusive SQLite writer, in-memory exact index rebuilt from signed receipts and segment seals at startup. */
-export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) {
+export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey, policy?: GenerationApprovalPolicy) {
   const cfg = structuredClone(input);
   const floor = executionAdmissionFloorV2.parse(cfg.migrationFloor);
   if (floor.sequence > MAX_ADMISSIONS) throw new Error('Invalid V1 terminal sequence');
@@ -636,6 +641,11 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) 
     if (state.cutover?.kind === 'frozen') throw new Error('Admission V2 source is permanently frozen');
     if (state.cutover?.kind === 'successor' && state.cutover.format === 2 && state.cutover.destination !== hash(resolve(cfg.db))) {
       throw new Error('Admission successor is not at its authorized destination');
+    }
+    if (policy) {
+      // Verify the exact state replayed under this writer's existing identity and exclusive lock.
+      const { catalog } = physicalGenerationCatalog(state, cfg, executionAdmissionFloorV2.parse(cfg.retainedFloor));
+      verifyGenerationApproval(catalog, policy.document, policy.authority, cfg.roots.publicKey, policy.retained);
     }
     db.exec('COMMIT');
   } catch (error) { db.close(); throw error; }

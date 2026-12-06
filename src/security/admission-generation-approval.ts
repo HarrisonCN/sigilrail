@@ -121,6 +121,11 @@ export function verifyGenerationApproval(candidate: unknown, document: unknown, 
   return { status: 'SignatureVerified' as const, matchedExternalPin: true, pin, catalogDigest: approved.payload.catalogDigest };
 }
 
+export interface GenerationApprovalPolicy {
+  authority: CatalogAuthority;
+  document: unknown;
+  retained: GenerationApprovalPin;
+}
 export function readCatalogPrivateKey(file: string) {
   return parseHybridPrivateKey(JSON.parse(protectedText(file, 16384, true)), 'native').privateKey;
 }
