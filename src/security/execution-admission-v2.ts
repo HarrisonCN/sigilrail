@@ -18,6 +18,7 @@ import { readDetachedArchive } from './execution-admission-archive.js';
 import { canonical } from './pq-documents.js';
 import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridSignature } from './pq.js';
 import { digestHex, hash } from './witness-v2.js';
+import { executionDiagnosticSync as measure } from './execution-diagnostics.js';
 
 export const ADMISSION_SEGMENT_CAPACITY = 512;
 export const MAX_ADMISSION_V2_SEGMENTS = 4;
@@ -702,17 +703,19 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey, 
       }
       const previous = state.entries.at(-1)!, now = Date.now();
       if (now < previous.receipt.payload.observedAt) throw new Error('Clock is behind retained admission');
-      const next = entry(issueExecutionAdmissionReceiptV2({ ...claim, format: 2, witnessId: cfg.roots.witnessId,
+      const next = measure('admission', 'receipt-signing', () => entry(issueExecutionAdmissionReceiptV2({ ...claim, format: 2, witnessId: cfg.roots.witnessId,
         sequence: state.entries.length + 1, previousReceiptDigest: previous.digest, observedAt: now,
-        migrationDigest: state.migrationDigest, sealedSegmentDigest: state.manifestHead }, cfg.roots, key));
+        migrationDigest: state.migrationDigest, sealedSegmentDigest: state.manifestHead }, cfg.roots, key)));
       const seal = (offset + 1) % ADMISSION_SEGMENT_CAPACITY === 0
         ? signed(sealBody(state, state.sealed + 1, [...state.entries.slice(-(ADMISSION_SEGMENT_CAPACITY - 1)), next]), SEGMENT_DOMAIN, key)
         : undefined;
       try {
-        db.exec('BEGIN EXCLUSIVE');
-        db.prepare('INSERT INTO admission_records VALUES (?, ?)').run(next.receipt.payload.sequence, canonical(next.receipt));
-        if (seal) db.prepare('INSERT INTO admission_seals VALUES (?, ?)').run(seal.payload.segment, canonical(seal));
-        db.exec('COMMIT');
+        measure('admission', 'sqlite-begin', () => db.exec('BEGIN EXCLUSIVE'));
+        measure('admission', 'sqlite-write', () => {
+          db.prepare('INSERT INTO admission_records VALUES (?, ?)').run(next.receipt.payload.sequence, canonical(next.receipt));
+          if (seal) db.prepare('INSERT INTO admission_seals VALUES (?, ?)').run(seal.payload.segment, canonical(seal));
+        });
+        measure('admission', 'durable-commit', () => db.exec('COMMIT'));
         checkIdentity();
         append(state, next);
         if (seal) {

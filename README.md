@@ -94,6 +94,8 @@ Version 17 was **Released by owner decision; external security review and dedica
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
 For Docker, Helm, reverse proxies and deployment hardening, see the [deployment guide](docs/deployment.md).
 
+Phase XXI targets 18.1.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
+
 ## Post-quantum security
 
 The direction is **verifiable trust per connection, per caller and per artifact**. A configured algorithm matters

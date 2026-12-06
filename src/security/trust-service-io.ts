@@ -1,3 +1,4 @@
+import { executionDiagnosticHeader, executionDiagnosticId, executionDiagnosticSpan } from './execution-diagnostics.js';
 import { checkServerIdentity } from 'node:tls';
 import { createHash, timingSafeEqual, X509Certificate } from 'node:crypto';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
@@ -83,30 +84,41 @@ export function bindTrustRequest(ep: LocalEndpoint) {
   const call = (path: string, max: number, body?: unknown, expectedStatus = 200): Promise<unknown> => {
     const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     if (data && data.length > max) throw new Error('Oversized service request');
+    const id = executionDiagnosticId();
+    const end = id && executionDiagnosticSpan('transport',
+      /^\/v[12]\/(claim|status|head|advance)$/.test(path) ? path.slice(4) : 'other');
+    const tls = id && executionDiagnosticSpan('transport', 'tls-connect');
     return new Promise((resolve, reject) => {
+      const fail = (error: Error) => { if (end) end('transport-failure'); reject(error); };
       const req = request({ host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET',
         ca: cert.toString(), checkServerIdentity: (host, peer) => checkServerIdentity(host, peer) ??
           (peer.raw.equals(cert.raw) ? undefined : new Error('Trust endpoint certificate pin mismatch')), rejectUnauthorized: true, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
         agent: false, signal: AbortSignal.timeout(4500), maxHeaderSize: 4096,
         headers: { authorization: 'Bearer ' + token, connection: 'close',
+          ...(id ? { [executionDiagnosticHeader]: id } : {}),
           ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) },
       }, res => {
-        res.once('error', reject);
+        res.once('error', fail);
         if (res.statusCode !== expectedStatus || res.headers['content-type'] !== 'application/json') {
+          if (end) end('remote-refusal', res.statusCode ?? 0);
           res.destroy(); return reject(new Error('Trust endpoint refused request'));
         }
         const parts: Buffer[] = [];
         let size = 0;
         res.on('data', (b: Buffer) => {
           size += b.length;
-          if (size > max) { res.destroy(); reject(new Error('Oversized trust response')); } else parts.push(b);
+          if (size > max) { res.destroy(); fail(new Error('Oversized trust response')); } else parts.push(b);
         });
         res.on('end', () => {
-          try { resolve(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))); }
-          catch { reject(new Error('Invalid trust response')); }
+          try {
+            const decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
+            if (end) end('ok', res.statusCode);
+            resolve(decoded);
+          } catch { fail(new Error('Invalid trust response')); }
         });
       });
-      req.once('error', reject);
+      if (tls) req.once('socket', socket => socket.once('secureConnect', () => tls()));
+      req.once('error', fail);
       req.end(data);
     });
   };

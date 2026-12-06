@@ -1,3 +1,4 @@
+import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 /** An independently held Admission V2 recovery floor, not admission, dispatch or consensus. */
 import { randomBytes } from 'node:crypto';
 import { lstatSync } from 'node:fs';
@@ -180,7 +181,7 @@ function recover(file: string) {
   function attest(nonce: string, kind: 'head' | 'advance', disposition: AdmissionRecoveryAnchorResponse['payload']['disposition'], request: string) {
     const payload = body.parse({ format: 1, anchorId: pin.anchorId, rootDigest, nonce, kind, disposition,
       requestDigest: request, floor: tip.floor, observedAt: Date.now() });
-    return { payload, signature: hybridSign(key, DOMAIN + canonical(payload), 'native') };
+    return { payload, signature: measure('anchor', 'floor-attestation', () => hybridSign(key, DOMAIN + canonical(payload), 'native')) };
   }
   return {
     c,
@@ -195,7 +196,7 @@ function recover(file: string) {
       let previous = history.get(req.expected.sequence)!;
       const batch = new Set<string>();
       const entries = req.receipts.map(input => {
-        const entry = verifiedEntry(input, pin, now);
+        const entry = measure('anchor', 'receipt-verification', () => verifiedEntry(input, pin, now));
         successor(previous, entry);
         previous = entry;
         const operation = entry.receipt.payload.operationKey;
@@ -212,10 +213,12 @@ function recover(file: string) {
       }
       if (entries.some(e => operations.has(e.receipt.payload.operationKey))) throw new AnchorConflict('Repeated operation in recovery history');
       try {
-        db.exec('BEGIN EXCLUSIVE');
-        const insert = db.prepare('INSERT INTO admission_anchor_history VALUES (?, ?)');
-        for (const e of entries) insert.run(e.floor.sequence, canonical(e.receipt));
-        db.exec('COMMIT');
+        measure('anchor', 'sqlite-begin', () => db.exec('BEGIN EXCLUSIVE'));
+        measure('anchor', 'sqlite-write', () => {
+          const insert = db.prepare('INSERT INTO admission_anchor_history VALUES (?, ?)');
+          for (const e of entries) insert.run(e.floor.sequence, canonical(e.receipt));
+        });
+        measure('anchor', 'durable-commit', () => db.exec('COMMIT'));
         checkIdentity();
       } catch (error) {
         fault = true;
@@ -236,14 +239,18 @@ export async function startExecutionAdmissionRecoveryAnchor(file: string) {
   const state = recover(file), { c } = state;
   try {
     let window = performance.now(), reads = 0, writes = 0;
-    const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, async (req, res) => {
+    const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, (req, res) => diagnosticRequest('anchor', req, res, async () => {
+      let boundary = 'request';
       try {
         const advance = req.method === 'POST' && req.url === '/v1/advance';
         if (!advance && !(req.method === 'POST' && req.url === '/v1/head')) throw new TrustHttpError(404, 'NotFound');
+        boundary = 'authentication';
         if (!bearerMatches(req.headers.authorization, advance ? c.submitTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
         const now = performance.now();
         if (now - window >= 1000) { window = now; reads = 0; writes = 0; }
+        boundary = advance ? 'advance-rate-limit' : 'head-rate-limit';
         if (advance ? ++writes > 4 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+        boundary = advance ? 'advance' : 'head';
         if (advance) {
           const parsed = advanceRequest.safeParse(await boundedBody(req, REQUEST_BYTES));
           if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
@@ -254,10 +261,12 @@ export async function startExecutionAdmissionRecoveryAnchor(file: string) {
           if (!res.destroyed && !req.socket.destroyed) trustResponse(res, 200, state.head(parsed.data));
         }
       } catch (error) {
-        if (!res.headersSent && !res.destroyed) trustResponse(res, error instanceof TrustHttpError ? error.status : error instanceof AnchorConflict ? 409 : 503,
+        const status = error instanceof TrustHttpError ? error.status : error instanceof AnchorConflict ? 409 : 503;
+        mark('anchor', boundary, 'refused', status);
+        if (!res.headersSent && !res.destroyed) trustResponse(res, status,
           { problem: error instanceof TrustHttpError ? error.code : error instanceof AnchorConflict ? 'RecoveryAnchorConflict' : 'RecoveryAnchorUnavailable' });
       }
-    });
+    }));
     await listenLocal(server, c.port);
     server.once('close', () => state.close());
     return server;

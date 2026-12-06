@@ -1,3 +1,4 @@
+import { executionDiagnosticMark as mark, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
@@ -101,16 +102,29 @@ export class WorkloadProofs {
   issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean, status: true, operationId?: string): StatusChallenge | undefined;
   issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean, status = false, operationId?: string): Challenge | undefined {
     const now = performance.now();
-    if (!this.#budget(now)) return undefined;
+    if (!this.#budget(now)) {
+      mark('gateway', 'proof-budget', 'rate-limit');
+      return undefined;
+    }
     let pendingForWorkload = 0;
     for (const [n, old] of this.#pending) {
       if (now >= old.until) this.#pending.delete(n);
       else if (old.binding.id === id) pendingForWorkload++;
     }
-    if (pendingForWorkload >= 6) return undefined;
+    if (pendingForWorkload >= 6) {
+      mark('gateway', 'proof-budget', 'pending-limit');
+      return undefined;
+    }
     const binding = this.trust.workload(id);
     const audience = this.trust.workloadAudience;
-    if (!audience || !binding || !configured(binding) || !this.trust.workloadKey(binding) || this.#pending.size >= MAX_CHALLENGES) return undefined;
+    if (this.#pending.size >= MAX_CHALLENGES) {
+      mark('gateway', 'proof-budget', 'capacity');
+      return undefined;
+    }
+    if (!audience || !binding || !configured(binding) || !this.trust.workloadKey(binding)) {
+      mark('gateway', 'challenge-authorization', 'binding-unavailable');
+      return undefined;
+    }
     if (!status && operationId && binding.format !== 2) return undefined;
     if (!status && binding.format === 2 && argumentsDigest !== binding.resource.exactArgumentsDigest) return undefined;
     const fields: ChallengeFields = { audience, domain: this.trust.workloadDomain,
@@ -131,7 +145,10 @@ export class WorkloadProofs {
   verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean, status: true): (Held & { challenge: StatusChallenge }) | undefined;
   verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean, status = false): Held | undefined {
     const now = performance.now();
-    if (!this.#budget(now)) return undefined;
+    if (!this.#budget(now)) {
+      mark('gateway', 'proof-budget', 'rate-limit');
+      return undefined;
+    }
     const held = this.#pending.get(input.nonce);
     if (!held || status !== isStatus(held.challenge) || now >= held.until || held.generation !== generation || !configured(held.binding)) return undefined;
     const key = this.trust.workloadKey(held.binding);
@@ -150,8 +167,11 @@ export class WorkloadProofs {
       const [arg, value] = entries[0] ?? [];
       if (entries.length !== 1 || arg !== held.binding.resource.argument || value !== held.binding.resource.value) return undefined;
     }
-    if (!key || digest !== held.challenge.argumentsDigest ||
-        !hybridVerify(key, workloadProofBytes(held.challenge), input.signature, 'native').ok) return undefined;
+    if (!key || digest !== held.challenge.argumentsDigest) return undefined;
+    if (!measure('gateway', 'proof-signature-verification', () => hybridVerify(key, workloadProofBytes(held.challenge), input.signature, 'native')).ok) {
+      mark('gateway', 'proof-signature-verification', 'invalid-signature');
+      return undefined;
+    }
     // Verification and consumption are synchronous: two requests cannot claim the same nonce.
     this.#pending.delete(input.nonce);
     return held;
