@@ -11,6 +11,10 @@ export function executionDiagnosticId() {
   return events.hasSubscribers ? context.getStore() : undefined;
 }
 
+export function outsideExecutionDiagnostics<T>(run: () => T): T {
+  return context.getStore() ? context.exit(run) : run();
+}
+
 export function executionDiagnosticRequest<T>(role: 'gateway' | 'admission' | 'anchor', req: IncomingMessage, res: ServerResponse, run: () => T): T {
   const id = events.hasSubscribers ? req.headers[executionDiagnosticHeader] : undefined;
   if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) return run();

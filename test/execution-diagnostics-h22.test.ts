@@ -2,7 +2,7 @@ import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, it } from 'vitest';
-import { executionDiagnosticId, executionDiagnosticRequest, executionDiagnosticSpan, executionDiagnosticSync } from '../src/security/execution-diagnostics.js';
+import { executionDiagnosticId, executionDiagnosticRequest, executionDiagnosticSpan, executionDiagnosticSync, outsideExecutionDiagnostics } from '../src/security/execution-diagnostics.js';
 
 it('keeps bounded trace IDs local across concurrent requests and emits only numeric timings and phase metadata', async () => {
   const sink = channel('sigilrail.execution.diagnostic.v1');
@@ -25,6 +25,11 @@ it('keeps bounded trace IDs local across concurrent requests and emits only nume
       const { req, res } = fake(tag);
       await executionDiagnosticRequest('anchor', req, res, async () => {
         await Promise.resolve();
+        expect(executionDiagnosticId()).toBe(tag);
+        await outsideExecutionDiagnostics(async () => {
+          await Promise.resolve();
+          expect(executionDiagnosticId()).toBeUndefined();
+        });
         expect(executionDiagnosticId()).toBe(tag);
         const end = executionDiagnosticSpan('anchor', 'durable-commit');
         expect(() => executionDiagnosticSync('anchor', 'sqlite-write', () => { throw new Error('confidential'); })).toThrow();

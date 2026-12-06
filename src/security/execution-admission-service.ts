@@ -17,7 +17,7 @@ import {
 import type { bindExecutionAdmissionRecoveryAnchor } from './execution-admission-recovery-anchor.js';
 import { MAX_ADMISSION_V2_SEGMENTS, migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
 import { openDetachedAdmissionV2History } from './execution-admission-v2-archive.js';
-import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSpan as span, executionDiagnosticSync as measure } from './execution-diagnostics.js';
+import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSpan as span, executionDiagnosticSync as measure, outsideExecutionDiagnostics } from './execution-diagnostics.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
@@ -100,7 +100,8 @@ export async function startExecutionAdmissionService(file: string) {
   }
   function scheduleCatchup() {
     if (!continuous || stopped || anchorReady || catchupTimer) return;
-    catchupTimer = setTimeout(async () => {
+    // Background reconciliation must not inherit the request that first triggered it.
+    catchupTimer = outsideExecutionDiagnostics(() => setTimeout(async () => {
       catchupTimer = undefined;
       if (stopped || anchorReady) return;
       if (anchoring) { scheduleCatchup(); return; }
@@ -117,7 +118,7 @@ export async function startExecutionAdmissionService(file: string) {
         anchoring = false;
         scheduleCatchup();
       }
-    }, backoffMs);
+    }, backoffMs));
     catchupTimer.unref();
   }
   if (anchorPolicy) {
