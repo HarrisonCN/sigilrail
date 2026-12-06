@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import { expect, it } from 'vitest';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission } from '../src/security/execution-admission.js';
@@ -12,9 +13,11 @@ import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecover
   initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
+import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] as const)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
+const modes = ['subprocess', 'live-in-process', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
+it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
   let server: Awaited<ReturnType<typeof startExecutionAdmissionRecoveryAnchor>> | undefined;
@@ -44,8 +47,10 @@ it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] a
       scopes: [scope], readTokenSha256: sha('admission-read'), claimTokenSha256: sha('admission-claim'), v2: { migrationReceiptFile } });
     const migration = migrateExecutionAdmissionService(file, legacy.db);
     const writer = openExecutionAdmissionV2({ ...legacy, db, migrationFloor, expectedMigrationDigest: migration.migrationDigest }, signer.privateKey);
+    const batching = mode === 'batch-experiment';
+    const count = batching ? 9 : 3;
     let records;
-    try { records = [1, 2, 3].map(i => writer.decide(claim(i), undefined, true).receipt!); }
+    try { records = Array.from({ length: count }, (_unused, i) => i + 1).map(i => writer.decide(claim(i), undefined, true).receipt!); }
     finally { writer.close(); }
     const [genesis, next, tip] = records;
     const genesisFloor = { sequence: 2, digest: executionAdmissionReceiptDigest(genesis!) };
@@ -67,7 +72,7 @@ it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] a
     seal(configFile, { pin, db: anchorDb, signingKeyFile: anchorKeyFile, genesisReceiptFile, port: endpoint.port, tls: anchorTls,
       submitTokenSha256: sha(submitToken), readTokenSha256: sha(readToken) });
     seal(reader, { pin, endpoint }); seal(submit, { pin, endpoint: submitEndpoint });
-    if (mode === 'subprocess') {
+    if (mode !== 'live-in-process') {
       expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', configFile, '--json')).toMatchObject({ ok: true, floor: genesisFloor });
     } else {
       expect(initializeExecutionAdmissionRecoveryAnchor(configFile)).toEqual(genesisFloor);
@@ -82,11 +87,51 @@ it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] a
         current.once('error', reject); current.once('exit', () => reject(new Error('Anchor stopped')));
       });
     }
+    if (batching) {
+      const expected = { sequence: 10, digest: executionAdmissionReceiptDigest(records.at(-1)!) };
+      const requests = records.slice(1);
+      const trials = [];
+      for (const width of [1, 8, 8, 1]) {
+        copyFileSync(stale, anchorDb);
+        await launch();
+        expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
+        const metrics = startStrictMeasurement(child!.pid!, 'Recovery Anchor subprocess; pacing included');
+        const began = performance.now(), rtts: number[] = [];
+        let floor = genesisFloor;
+        try {
+          for (let i = 0; i < requests.length; i += width) {
+            const start = performance.now();
+            const r = await advanceExecutionAdmissionRecoveryAnchor(submit, floor, requests.slice(i, i + width));
+            rtts.push(performance.now() - start);
+            expect(r.payload.disposition).toBe('advanced');
+            expect(r.payload.kind).toBe('advance');
+            expect(r.payload).not.toHaveProperty('activation');
+            floor = r.payload.floor;
+            if (i + width < requests.length) await sleep(Math.max(0, 275 - (performance.now() - start)));
+          }
+        } finally {
+          const wallMs = performance.now() - began;
+          trials.push({ width, requests: rtts.length, wallMs, rtts, anchorProcess: metrics.stop().gatewayProcess });
+        }
+        expect(floor).toEqual(expected);
+        await closePeer();
+        await launch();
+        expect((await fetchExecutionAdmissionRecoveryAnchor(reader, expected)).payload.floor).toEqual(expected);
+        await closePeer();
+      }
+      writeFileSync(process.env.SIGILRAIL_ANCHOR_BATCH_JSON!, JSON.stringify({
+        receiptsPerTrial: requests.length, node: process.version, openssl: process.versions.openssl,
+        intervalMs: 275, scope: 'historical recovery only', trials,
+      }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+      return;
+    }
     await launch();
     const before = await fetchExecutionAdmissionRecoveryAnchor(reader);
     expect(before.payload.floor).toEqual(genesisFloor);
     await expect(advanceExecutionAdmissionRecoveryAnchor(reader, genesisFloor, [next])).rejects.toThrow();
     await expect(advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [tip])).rejects.toThrow();
+    await expect(advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, next])).rejects.toThrow();
+    expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
     const committed = await advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, tip]);
     expect(committed.payload).toMatchObject({ disposition: 'advanced', floor: tipFloor });
     const retry = await advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, tip]);
@@ -101,4 +146,4 @@ it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] a
     await expect(fetchExecutionAdmissionRecoveryAnchor(reader, tipFloor)).rejects.toThrow();
     expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
   } finally { await closePeer(); rmSync(dir, { recursive: true, force: true }); }
-}, 30_000);
+}, 60_000);
