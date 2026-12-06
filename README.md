@@ -11,23 +11,45 @@ Route MCP traffic, control what each caller can do, and see what actually ran.</
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@winstonsayno/mcp-gateway"><img alt="npm stable version" src="https://img.shields.io/npm/v/@winstonsayno/mcp-gateway?label=npm&color=111827"></a>
+  <a href="https://github.com/HarrisonCN/sigilrail/releases/latest"><img alt="GitHub release" src="https://img.shields.io/github/v/release/HarrisonCN/sigilrail?label=github&color=111827"></a>
   <a href="https://github.com/HarrisonCN/sigilrail/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HarrisonCN/sigilrail/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/HarrisonCN/sigilrail/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/HarrisonCN/sigilrail/actions/workflows/codeql.yml/badge.svg"></a>
+  <img alt="Node.js 24 or newer" src="https://img.shields.io/badge/node-%E2%89%A524-0E8C76">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-111827"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> ·
+  <a href="#quick-start"><b>Quick start</b></a> · <a href="#architecture">Architecture</a> ·
   <a href="#post-quantum-security">Trust roadmap</a> · <a href="docs/README.md">Docs</a> ·
   <a href="https://harrisoncn.github.io/sigilrail/dashboard/">Dashboard demo</a> · <a href="SECURITY.md">Security</a><br>
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <sub>English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a></sub>
 </p>
+
+<br>
 
 Sigilrail is an open-source gateway for the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP).
 Instead of giving every agent direct access to every server, expose one authenticated endpoint. Sigilrail
 applies scopes, routes each tool call, rechecks permission against the final target, and records the outcome.
 Use `/mcp` for MCP clients, `/api/v1` for applications, or the [A2A bridge](docs/guides/bridges.md) for agent-to-agent traffic.
 
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🔌 Connect</h3>
+      One endpoint in front of MCP tools, resources and prompts from stdio, Streamable HTTP, legacy SSE and WebSocket upstreams.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🔐 Authorize</h3>
+      API keys, JWT and OAuth resource-server flows, with scopes, tenant roles and rate limits. The final target is rechecked after rerouting.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🧾 Verify</h3>
+      Health, Prometheus metrics, OpenTelemetry traces, audit metadata and a built-in dashboard show what actually ran.
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
 > **Previously mcp-gateway.** The npm package, CLI, image, config filename and protocol identifiers keep their
 > existing names. [Rename and compatibility guide](docs/migration/sigilrail.md).
 
@@ -38,7 +60,7 @@ an upstream. Keep the listener on loopback; configure authentication before expo
 
 ### Minimal configuration
 
-Save as `mcp-gateway.yml`:
+**1.** Save as `mcp-gateway.yml`:
 
 ```yaml
 version: 13
@@ -47,21 +69,24 @@ port: 4000
 servers: []
 ```
 
+**2.** Validate the file and start the gateway:
+
 ```bash
 npx --yes @winstonsayno/mcp-gateway validate -c mcp-gateway.yml
 npx --yes @winstonsayno/mcp-gateway start -c mcp-gateway.yml
 ```
 
-In a second terminal:
+**3.** In a second terminal, check that it is up:
 
 ```bash
 curl -fsS http://127.0.0.1:4000/api/v1/health
 ```
 
-Open [the local dashboard](http://127.0.0.1:4000/dashboard). To make your first real tool call, add a server
-from the [basic example](examples/basic/mcp-gateway.yml) and connect a client using the
-[API reference](docs/api-reference.md) or the [client guides](#documentation). Start with an upstream and directory
-you trust, not a filesystem-wide share.
+Then open [the local dashboard](http://127.0.0.1:4000/dashboard).
+
+**Next:** to make your first real tool call, add a server from the [basic example](examples/basic/mcp-gateway.yml)
+and connect a client using the [API reference](docs/api-reference.md) or the [client guides](#documentation).
+Start with an upstream and directory you trust, not a filesystem-wide share.
 
 ## Architecture
 
@@ -71,12 +96,15 @@ you trust, not a filesystem-wide share.
 
 | Need | What Sigilrail does |
 |---|---|
-| Connect tools | Aggregates MCP tools, resources and prompts from stdio, Streamable HTTP, legacy SSE and WebSocket upstreams. |
-| Control access | Supports API keys, JWT and OAuth resource-server flows, with scopes, tenant roles and rate limits. |
-| Govern a call | Rechecks the final target after rerouting. Configured enforcement modules have explicit failure policies; tool description scanning is opt-in. |
-| Operate the gateway | Exposes health, Prometheus metrics, OpenTelemetry traces, audit metadata and a built-in dashboard. |
+| **Connect tools** | Aggregates MCP tools, resources and prompts from stdio, Streamable HTTP, legacy SSE and WebSocket upstreams. |
+| **Control access** | Supports API keys, JWT and OAuth resource-server flows, with scopes, tenant roles and rate limits. |
+| **Govern a call** | Rechecks the final target after rerouting. Configured enforcement modules have explicit failure policies; tool description scanning is opt-in. |
+| **Operate the gateway** | Exposes health, Prometheus metrics, OpenTelemetry traces, audit metadata and a built-in dashboard. |
 
-The [online dashboard demo](https://harrisoncn.github.io/sigilrail/dashboard/) uses simulated traffic. It is not a live gateway.
+<p align="center">
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/"><b>Open the dashboard demo →</b></a><br>
+  <sub>The online demo uses simulated traffic. It is not a live gateway.</sub>
+</p>
 
 ## Supported versions
 
@@ -85,10 +113,10 @@ The [online dashboard demo](https://harrisoncn.github.io/sigilrail/dashboard/) u
 
 | Channel | Available release |
 |---|---|
-| GitHub | [18.0.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
-| npm | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.0.0 |
-| Container | No 18.0.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
-| Maintained lines | [Version and support policy](docs/versions.md) |
+| **GitHub** | [18.0.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
+| **npm** | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.0.0 |
+| **Container** | No 18.0.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
+| **Maintained lines** | [Version and support policy](docs/versions.md) |
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
@@ -107,9 +135,18 @@ only if the runtime can support it and the connection actually negotiated it. Si
 | **Experimental foundations** | Hybrid Ed25519 + ML-DSA signatures; scoped policy resolution; versioned in-memory public pins; offline v2 checkpoint verification with independent pins and optional external anchors. No universal runtime enforcement, distributed key rotation or audit-completeness claim. |
 | **Next** | Qualify continuous audit anchoring and make key rotation and revocation consistent across replicas. Then extend reliable evidence one hop at a time to ingress, Redis, Federation, A2A and external services. |
 
-Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
-not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
-the 18.0.0 GitHub release received a [one-time production qualification exception](docs/release-gates.md#1800-github-only-maintainer-exception). None of the three gates passed, and the exception does not carry forward.
+> [!IMPORTANT]
+> Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
+> not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
+> the 18.0.0 GitHub release received a [one-time production qualification exception](docs/release-gates.md#1800-github-only-maintainer-exception). None of the three gates passed, and the exception does not carry forward.
+
+[Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
+[PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
+
+<details>
+<summary><b>Development milestones in source (experimental, opt-in)</b></summary>
+
+<br>
 
 Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
 
@@ -128,18 +165,18 @@ This is an experimental, opt-in runtime for configured loopback Connect JSON and
 
 These paths have local integration coverage. They do not establish remote business outcomes, complete logs, cross-replica exactly-once execution, or hot rotation. The published release and independent audit gates above are unchanged.
 
-[Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
-[PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
+</details>
 
 ## Documentation
 
 | If you want to… | Start here |
 |---|---|
-| Configure servers, keys and scopes | [Configuration reference](docs/configuration.md) · [Examples](examples) |
-| Connect a client or an application | [API reference](docs/api-reference.md) · [SDKs](clients) · [LLM tools example](examples/llm-tools) |
-| Run a deployment | [Docker and Kubernetes](docs/deployment.md) · [Helm chart](deploy/helm/mcp-gateway/README.md) |
-| Understand security and report a flaw | [Security policy](SECURITY.md) · [Private reporting](https://github.com/HarrisonCN/sigilrail/security/advisories/new) · [Supply chain](docs/security/supply-chain.md) |
-| Find upcoming work or upgrade | [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Supported versions](docs/versions.md) |
+| **Configure** servers, keys and scopes | [Configuration reference](docs/configuration.md) · [Examples](examples) |
+| **Connect** a client or an application | [API reference](docs/api-reference.md) · [SDKs](clients) · [LLM tools example](examples/llm-tools) |
+| **Run** a deployment | [Docker and Kubernetes](docs/deployment.md) · [Helm chart](deploy/helm/mcp-gateway/README.md) |
+| **Secure** it and report a flaw | [Security policy](SECURITY.md) · [Private reporting](https://github.com/HarrisonCN/sigilrail/security/advisories/new) · [Supply chain](docs/security/supply-chain.md) |
+| **Upgrade** or find upcoming work | [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Supported versions](docs/versions.md) |
+| **Check** performance evidence | [Performance Ledger](docs/perf/ledger.md) |
 
 ## Contributing
 
@@ -148,4 +185,6 @@ access separate: operators can configure commands for stdio servers. Report vuln
 
 See the [Performance Ledger](docs/perf/ledger.md) for benchmark evidence and the performance review contract.
 
-[MIT license](LICENSE) · HarrisonCN
+<br>
+
+<p align="center"><sub><a href="LICENSE">MIT license</a> · HarrisonCN · <i>Connect. Authorize. Verify.</i></sub></p>

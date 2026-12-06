@@ -11,22 +11,44 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@winstonsayno/mcp-gateway"><img alt="npm 稳定版本" src="https://img.shields.io/npm/v/@winstonsayno/mcp-gateway?label=npm&color=111827"></a>
+  <a href="https://github.com/HarrisonCN/sigilrail/releases/latest"><img alt="GitHub 发行版" src="https://img.shields.io/github/v/release/HarrisonCN/sigilrail?label=github&color=111827"></a>
   <a href="https://github.com/HarrisonCN/sigilrail/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HarrisonCN/sigilrail/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/HarrisonCN/sigilrail/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/HarrisonCN/sigilrail/actions/workflows/codeql.yml/badge.svg"></a>
+  <img alt="需要 Node.js 24 或更新版本" src="https://img.shields.io/badge/node-%E2%89%A524-0E8C76">
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-111827"></a>
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#架构">架构</a> · <a href="#后量子安全">信任路线</a> ·
+  <a href="#快速开始"><b>快速开始</b></a> · <a href="#架构">架构</a> · <a href="#后量子安全">信任路线</a> ·
   <a href="docs/README.zh-CN.md">文档</a> · <a href="https://harrisoncn.github.io/sigilrail/dashboard/">面板演示</a> · <a href="SECURITY.md">安全</a><br>
-  <a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <sub><a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a></sub>
 </p>
+
+<br>
 
 Sigilrail 是面向 [模型上下文协议（MCP）](https://modelcontextprotocol.io/) 的开源网关。
 不用给每个 Agent 单独配置所有工具服务器。客户端只连接一个需要认证的入口；网关检查调用权限、选择上游，
 并在实际转发前对最终目标再次授权。MCP 客户端使用 `/mcp`，应用可走 `/api/v1`，
 Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🔌 连接</h3>
+      一个入口统一接入 stdio、Streamable HTTP、旧版 SSE 和 WebSocket 上游的工具、资源与提示模板。
+    </td>
+    <td width="33%" valign="top">
+      <h3>🔐 授权</h3>
+      API Key、JWT 或 OAuth 资源服务器模式，配合调用范围、租户角色和速率限制。路由改变后再次核对最终目标。
+    </td>
+    <td width="33%" valign="top">
+      <h3>🧾 验证</h3>
+      健康状态、Prometheus 指标、OpenTelemetry 链路、审计元数据和内置面板，看清请求最终去了哪里。
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
 > **原名 mcp-gateway。** npm 包、CLI、镜像、配置文件名和协议标识保持兼容。
 > [改名与兼容说明](docs/migration/sigilrail.md)
 
@@ -37,7 +59,7 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 ### 最小配置
 
-保存为 `mcp-gateway.yml`：
+**1.** 保存为 `mcp-gateway.yml`：
 
 ```yaml
 version: 13
@@ -46,18 +68,22 @@ port: 4000
 servers: []
 ```
 
+**2.** 校验配置并启动网关：
+
 ```bash
 npx --yes @winstonsayno/mcp-gateway validate -c mcp-gateway.yml
 npx --yes @winstonsayno/mcp-gateway start -c mcp-gateway.yml
 ```
 
-另开一个终端：
+**3.** 另开一个终端，确认它已运行：
 
 ```bash
 curl -fsS http://127.0.0.1:4000/api/v1/health
 ```
 
-打开[本机控制面板](http://127.0.0.1:4000/dashboard)。要体验真实工具调用，从[基础示例](examples/basic/mcp-gateway.yml)
+然后打开[本机控制面板](http://127.0.0.1:4000/dashboard)。
+
+**下一步：** 要体验真实工具调用，从[基础示例](examples/basic/mcp-gateway.yml)
 添加一个上游，再按[接口文档](docs/api-reference.md)接入客户端。建议先接可信服务，并只开放一个专用目录，不要共享整个文件系统。
 
 ## 架构
@@ -68,12 +94,15 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 | 你要做什么 | Sigilrail 能做什么 |
 |---|---|
-| 接入工具 | 统一聚合 stdio、Streamable HTTP、旧版 SSE 和 WebSocket 上游的工具、资源与提示模板。 |
-| 控制访问 | 使用 API Key、JWT 或 OAuth 资源服务器模式，配置调用范围、租户角色和速率限制。 |
-| 审批调用 | 路由改变后，重新检查实际目标。已配置的安全模块有明确的失败策略；工具描述扫描需要主动开启。 |
-| 排查运行问题 | 查看健康状态、Prometheus 指标、OpenTelemetry 链路、审计元数据和内置面板。 |
+| **接入工具** | 统一聚合 stdio、Streamable HTTP、旧版 SSE 和 WebSocket 上游的工具、资源与提示模板。 |
+| **控制访问** | 使用 API Key、JWT 或 OAuth 资源服务器模式，配置调用范围、租户角色和速率限制。 |
+| **审批调用** | 路由改变后，重新检查实际目标。已配置的安全模块有明确的失败策略；工具描述扫描需要主动开启。 |
+| **排查运行问题** | 查看健康状态、Prometheus 指标、OpenTelemetry 链路、审计元数据和内置面板。 |
 
-[在线面板演示](https://harrisoncn.github.io/sigilrail/dashboard/)使用模拟流量，背后没有运行真实网关。
+<p align="center">
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/"><b>打开在线面板演示 →</b></a><br>
+  <sub>在线演示使用模拟流量，背后没有运行真实网关。</sub>
+</p>
 
 ## 版本支持
 
@@ -82,10 +111,10 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 | 渠道 | 实际可用版本 |
 |---|---|
-| GitHub | [18.0.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
-| npm | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.0.0 |
-| 容器 | 18.0.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
-| 维护版本 | [版本与支持策略](docs/versions.md) |
+| **GitHub** | [18.0.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
+| **npm** | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.0.0 |
+| **容器** | 18.0.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
+| **维护版本** | [版本与支持策略](docs/versions.md) |
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
 参考[发布门禁](docs/release-gates.md)和 [v17 迁移指南](docs/migrating-to-v17.md)。
@@ -104,8 +133,17 @@ Phase XXI 面向 18.1.0。H2.2 记录现有安全策略下的接纳、独立锚�
 | **实验性基础** | 混合 Ed25519 + ML-DSA 签名、按作用域解析策略、版本化内存公钥信任库，以及依赖独立固定公钥和可选外部锚点的离线 v2 检查点验证。它们不代表全链路已执行统一策略、分布式轮换已可用，或日志已证明完整。 |
 | **下一步** | 验证持续审计锚定，并让多副本的密钥轮换和吊销保持一致。再分段把可信证据扩展到入口、Redis、Federation、A2A 和外部服务。 |
 
-混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
-项目**尚未经过独立第三方安全审计**。18.0.0 仅本次 GitHub 发行获准豁免三项[生产资格验收](docs/release-gates.md#1800-github-only-maintainer-exception)，均未记为通过；后续版本不自动沿用。
+> [!IMPORTANT]
+> 混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
+> 项目**尚未经过独立第三方安全审计**。18.0.0 仅本次 GitHub 发行获准豁免三项[生产资格验收](docs/release-gates.md#1800-github-only-maintainer-exception)，均未记为通过；后续版本不自动沿用。
+
+[Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
+[PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)
+
+<details>
+<summary><b>源码中的开发进展（实验性，需主动开启）</b></summary>
+
+<br>
 
 开发分支已加入可独立运行的混合签名见证服务。[部署、验证与恢复说明](docs/v18/security-distributed-trust-phase7.md)
 
@@ -124,18 +162,18 @@ R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架
 
 这些路径已做本地集成测试，但不代表远端业务结果得到证明、日志完整、跨副本恰好执行一次或支持热轮换。上面的发布渠道和独立审计门槛不变。
 
-[Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
-[PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)
+</details>
 
 ## 文档
 
 | 想做什么 | 从这里开始 |
 |---|---|
-| 配置上游、密钥和范围 | [配置参考](docs/configuration.md) · [示例](examples) |
-| 接入客户端或应用 | [API 参考](docs/api-reference.md) · [SDK](clients) · [LLM 工具调用示例](examples/llm-tools) |
-| 部署到真实环境 | [Docker 与 Kubernetes](docs/deployment.md) · [Helm Chart](deploy/helm/mcp-gateway/README.md) |
-| 了解安全边界、报告漏洞 | [安全策略](SECURITY.md) · [私下报告漏洞](https://github.com/HarrisonCN/sigilrail/security/advisories/new) · [供应链](docs/security/supply-chain.md) |
-| 查看进展或迁移 | [路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md) · [版本策略](docs/versions.md) |
+| **配置**上游、密钥和范围 | [配置参考](docs/configuration.md) · [示例](examples) |
+| **接入**客户端或应用 | [API 参考](docs/api-reference.md) · [SDK](clients) · [LLM 工具调用示例](examples/llm-tools) |
+| **部署**到真实环境 | [Docker 与 Kubernetes](docs/deployment.md) · [Helm Chart](deploy/helm/mcp-gateway/README.md) |
+| **了解**安全边界、报告漏洞 | [安全策略](SECURITY.md) · [私下报告漏洞](https://github.com/HarrisonCN/sigilrail/security/advisories/new) · [供应链](docs/security/supply-chain.md) |
+| **查看**进展或迁移 | [路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md) · [版本策略](docs/versions.md) |
+| **核对**性能证据 | [性能台账](docs/perf/ledger.md) |
 
 ## 参与贡献
 
@@ -144,4 +182,6 @@ R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架
 
 参见[性能台账](docs/perf/ledger.md)，了解每轮性能回归要求及实测证据。
 
-[MIT 许可证](LICENSE) · HarrisonCN
+<br>
+
+<p align="center"><sub><a href="LICENSE">MIT 许可证</a> · HarrisonCN · <i>连接、授权、验证</i></sub></p>
