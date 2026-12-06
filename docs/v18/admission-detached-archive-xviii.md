@@ -157,3 +157,5 @@ Keep the expected digest and current receipt floor in independent custody. An
 observed catalog is not an independent catalog authority, a rotation permission,
 or permission to dispatch. No wire protocol, activation sequence, writer rule
 or receipt capacity changes as part of this evidence API.
+
+Independent offline approval is available in the [Phase XXI catalog guide](admission-generation-approval-xxi.md).
