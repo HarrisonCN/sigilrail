@@ -1,3 +1,4 @@
+import { generationCatalogDigest } from './admission-generation-approval.js';
 /** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
 import { createHash } from 'node:crypto';
 import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -254,7 +255,7 @@ export function inspectExecutionAdmissionV2Generation(input: V2Store) {
       cutoverEndpoint: cutover.endpoint,
       archives: cutover.archiveDigests.map((contentDigest, i) => ({ contentDigest, manifestDigest: manifestDigests[i]! })),
     };
-    const catalogDigest = hash({ domain: 'sigilrail-admission-generation-catalog:v1', catalog });
+    const catalogDigest = generationCatalogDigest(catalog);
     const verifiedHead = { sequence: state.entries.length, digest: state.entries.at(-1)!.digest };
     checkIdentity();
     db.exec('COMMIT');

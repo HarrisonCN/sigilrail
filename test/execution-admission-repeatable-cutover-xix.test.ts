@@ -1,3 +1,4 @@
+import { approveGenerationCatalog, verifyGenerationApproval } from '../src/security/admission-generation-approval.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,6 +99,41 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
       predecessorRotation: catalog2.catalog.rotation, predecessorArchiveDigests: [pin1.digest],
       cutoverEndpoint: floor(terminalB), archives: [{ contentDigest: pin1.digest }, { contentDigest: pin2.digest }] },
       verifiedHead: floor(terminalB) });
+    const authorityKey = hybridKeygen('ml-dsa-65', 'native'), nextAuthorityKey = hybridKeygen('ml-dsa-65', 'native');
+    const authority = { authorityId: 'independent-catalog', keyId: 'catalog-1', keyVersion: 1,
+      publicKey: { ...authorityKey.publicKey, mldsa: { ...authorityKey.publicKey.mldsa, alg: 'ml-dsa-65' as const } } };
+    const rotated = { ...authority, keyVersion: 2, keyId: 'catalog-2',
+      publicKey: { ...nextAuthorityKey.publicKey, mldsa: { ...nextAuthorityKey.publicKey.mldsa, alg: 'ml-dsa-65' as const } } };
+    const original = approveGenerationCatalog(catalog2.catalog, catalog2.catalogDigest, authority, key.publicKey, authorityKey.privateKey);
+    const predecessor = { ...original, authority };
+    expect(() => approveGenerationCatalog(catalog3.catalog, catalog3.catalogDigest, rotated, key.publicKey, nextAuthorityKey.privateKey)).toThrow('predecessor');
+    expect(() => approveGenerationCatalog(catalog3.catalog, catalog3.catalogDigest,
+      { ...authority, publicKey: { ...authority.publicKey, ed25519: key.publicKey.ed25519 } },
+      key.publicKey, authorityKey.privateKey, predecessor)).toThrow('independent signing keys');
+    expect(() => approveGenerationCatalog(catalog3.catalog, catalog2.catalogDigest, rotated, key.publicKey, nextAuthorityKey.privateKey, predecessor)).toThrow('Unexpected');
+    const truncated = { ...catalog3.catalog, archives: catalog3.catalog.archives.slice(1) };
+    const { generationCatalogDigest } = await import('../src/security/admission-generation-approval.js');
+    expect(() => approveGenerationCatalog(truncated, generationCatalogDigest(truncated), rotated, key.publicKey, nextAuthorityKey.privateKey, predecessor)).toThrow('fork');
+    const authorityFile = join(custody, 'catalog-authority.json'), catalogKeyFile = join(custody, 'catalog-key.json');
+    const previousFile = join(custody, 'previous-catalog.json'), approvalFile = join(custody, 'approval.json'), floorFile = join(custody, 'catalog-floor.json');
+    seal(authorityFile, rotated); seal(catalogKeyFile, nextAuthorityKey.privateKey); seal(previousFile, predecessor);
+    const catalogArgs = [generation3.db, reader, scopes, migrationReceiptFile, retainedReceiptFile, bothPins];
+    expect(cli('pq', 'execution-admission', 'inspect-v2-catalog', ...catalogArgs, '--json'))
+      .toMatchObject({ status: 'Observed', catalogDigest: catalog3.catalogDigest });
+    const current = cli('pq', 'execution-admission', 'approve-v2-catalog', ...catalogArgs,
+      '--catalog-sha256', catalog3.catalogDigest, '--authority', authorityFile, '--catalog-key', catalogKeyFile, '--predecessor', previousFile, '--json');
+    expect(current).toMatchObject({ ok: true, pin: { sequence: 2 }, document: { payload: { previousApprovalDigest: original.pin.digest } } });
+    seal(approvalFile, current.document); seal(floorFile, current.pin);
+    expect(cli('pq', 'execution-admission', 'verify-v2-catalog', ...catalogArgs,
+      '--authority', authorityFile, '--approval', approvalFile, '--approval-pin', floorFile, '--json'))
+      .toMatchObject({ status: 'SignatureVerified', matchedExternalPin: true, pin: current.pin });
+    expect(() => verifyGenerationApproval(catalog3.catalog, current.document, authority, key.publicKey, current.pin)).toThrow('signature');
+    expect(() => verifyGenerationApproval(catalog2.catalog, original.document, authority, key.publicKey, current.pin)).toThrow('retained floor');
+    const { mldsa: _pq, ...onlyClassical } = current.document.signature;
+    expect(() => verifyGenerationApproval(catalog3.catalog, { ...current.document, signature: onlyClassical }, rotated, key.publicKey, current.pin)).toThrow();
+    const forged = { ...current.document, payload: { ...current.document.payload, approvedAt: current.document.payload.approvedAt - 1 } };
+    expect(() => verifyGenerationApproval(catalog3.catalog, forged, rotated, key.publicKey, current.pin)).toThrow('signature');
+    expect(() => verifyGenerationApproval(catalog3.catalog, current.document, rotated, key.publicKey, { ...current.pin, digest: 'c'.repeat(64) })).toThrow('retained floor');
     expect(() => verifyExecutionAdmissionV2Generation(generation3, catalog2.catalogDigest)).toThrow('catalog pin mismatch');
     expect(() => inspectExecutionAdmissionV2Generation(generation2)).toThrow('path-bound successor');
     expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, retainedFloor: floor(terminalA) }))

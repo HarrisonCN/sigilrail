@@ -1117,6 +1117,71 @@ trustCommand(executionAdmissionCmd.command('export-v2-segment <database> <reader
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionSegmentExportRefused' })); process.exitCode = 1; }
   });
 
+async function catalogInspectionInputs(db: string, reader: string, scopesFile: string, migration: string, terminal: string, pinsFile: string) {
+  const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } = await import('./security/execution-admission-service.js');
+  const { parseExecutionAdmissionV2CutoverPins } = await import('./security/execution-admission-v2-archive.js');
+  const { protectedText } = await import('./security/trust-service-io.js');
+  const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
+  return { db, roots, scopes, expectedMigrationDigest: migrationDigest,
+    archivePins: parseExecutionAdmissionV2CutoverPins(JSON.parse(protectedText(pinsFile, 24 * 1024, true))),
+    migrationFloor: readRetainedExecutionAdmissionFloor(migration, roots),
+    retainedFloor: readRetainedExecutionAdmissionFloor(terminal, roots, 2) };
+}
+
+trustCommand(executionAdmissionCmd.command('inspect-v2-catalog <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file>'))
+  .description('Read the verified physical catalog and compute its canonical digest without publishing an approval')
+  .action(async (db: string, reader: string, scopes: string, migration: string, terminal: string, pins: string) => {
+    try {
+      const { inspectExecutionAdmissionV2Generation } = await import('./security/execution-admission-v2.js');
+      console.log(JSON.stringify({ ok: true, ...inspectExecutionAdmissionV2Generation(
+        await catalogInspectionInputs(db, reader, scopes, migration, terminal, pins),
+      ) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'GenerationInspectionRejected' })); process.exitCode = 1; }
+  });
+
+trustCommand(executionAdmissionCmd.command('approve-v2-catalog <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file>'))
+  .description('Sign exactly the independently selected and locally verified physical generation catalog')
+  .requiredOption('--catalog-sha256 <digest>', 'Expected canonical catalog digest supplied by the catalog custodian')
+  .requiredOption('--authority <file>', 'Pinned public catalog authority identity and key')
+  .requiredOption('--catalog-key <file>', 'Protected, independently held hybrid signing key')
+  .option('--predecessor <file>', 'Previous approval, its trusted authority and independently retained pin')
+  .action(async (db: string, reader: string, scopes: string, migration: string, terminal: string, pins: string,
+    options: { catalogSha256: string; authority: string; catalogKey: string; predecessor?: string }) => {
+    try {
+      const { inspectExecutionAdmissionV2Generation } = await import('./security/execution-admission-v2.js');
+      const { approveGenerationCatalog, catalogAuthority, generationApprovalPin, readCatalogPrivateKey } =
+        await import('./security/admission-generation-approval.js');
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const read = (file: string) => JSON.parse(protectedText(file, 32768, true));
+      const cfg = await catalogInspectionInputs(db, reader, scopes, migration, terminal, pins);
+      const { catalog } = inspectExecutionAdmissionV2Generation(cfg);
+      const previous = options.predecessor ? read(options.predecessor) : undefined;
+      const predecessor = previous && { document: previous.document,
+        authority: catalogAuthority.parse(previous.authority), pin: generationApprovalPin.parse(previous.pin) };
+      console.log(JSON.stringify({ ok: true, ...approveGenerationCatalog(catalog, options.catalogSha256,
+        catalogAuthority.parse(read(options.authority)), cfg.roots.publicKey, readCatalogPrivateKey(options.catalogKey), predecessor) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'GenerationApprovalRefused' })); process.exitCode = 1; }
+  });
+
+trustCommand(executionAdmissionCmd.command('verify-v2-catalog <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file>'))
+  .description('Verify the physical catalog and hybrid authority signature against an independently retained pin')
+  .requiredOption('--approval <file>', 'Generation approval document')
+  .requiredOption('--authority <file>', 'Pinned public catalog authority identity and key')
+  .requiredOption('--approval-pin <file>', 'Independently retained sequence and exact signed document digest')
+  .action(async (db: string, reader: string, scopes: string, migration: string, terminal: string, pins: string,
+    options: { approval: string; authority: string; approvalPin: string }) => {
+    try {
+      const { inspectExecutionAdmissionV2Generation } = await import('./security/execution-admission-v2.js');
+      const { catalogAuthority, generationApprovalPin, verifyGenerationApproval } = await import('./security/admission-generation-approval.js');
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const read = (file: string) => JSON.parse(protectedText(file, 32768, true));
+      const cfg = await catalogInspectionInputs(db, reader, scopes, migration, terminal, pins);
+      const { catalog, verifiedHead } = inspectExecutionAdmissionV2Generation(cfg);
+      console.log(JSON.stringify({ ok: true, verifiedHead, ...verifyGenerationApproval(catalog, read(options.approval),
+        catalogAuthority.parse(read(options.authority)), cfg.roots.publicKey, generationApprovalPin.parse(read(options.approvalPin))) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'GenerationApprovalRejected' })); process.exitCode = 1; }
+  });
+
 trustCommand(executionAdmissionCmd.command('activate-v2-archive <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file> <successor>'))
   .description('Permanently freeze a stopped V2 source and publish a create-only successor from independently pinned archives')
   .option('--confirm-freeze', 'Explicitly authorize permanent source freeze')
