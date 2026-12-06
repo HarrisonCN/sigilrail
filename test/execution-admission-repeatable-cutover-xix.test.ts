@@ -144,7 +144,16 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
       scopes: [scope], witnessKeyDigest: hash(key.publicKey), retainedReceiptFile,
       claimTokenSha256: sha(write), readTokenSha256: sha(read),
-      v2: { migrationReceiptFile, migrationDigest: migration.migrationDigest, archivePins } });
+      v2: { migrationReceiptFile, migrationDigest: migration.migrationDigest, archivePins,
+        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile } } });
+    seal(floorFile, original.pin);
+    await expect(startExecutionAdmissionService(service)).rejects.toThrow('retained floor');
+    seal(floorFile, current.pin); seal(approvalFile, forged);
+    await expect(startExecutionAdmissionService(service)).rejects.toThrow('signature');
+    seal(approvalFile, current.document);
+    seal(authorityFile, authority);
+    await expect(startExecutionAdmissionService(service)).rejects.toThrow('signature');
+    seal(authorityFile, rotated);
     realServer = await startExecutionAdmissionService(service);
     expect(await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() }))
       .toEqual({ receipt: earlier, disposition: 'historical' });
@@ -157,6 +166,9 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(verifyExecutionAdmissionV2Generation(generation3, catalog3.catalogDigest)).toMatchObject({
       status: 'MatchedExternalPin', catalog: catalog3.catalog, verifiedHead: { sequence: 1026 },
     });
+    seal(approvalFile, original.document);
+    await expect(startExecutionAdmissionService(service)).rejects.toThrow('signature');
+    seal(approvalFile, current.document);
     realServer = await startExecutionAdmissionService(service);
     expect((await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() })).disposition).toBe('historical');
   } finally {

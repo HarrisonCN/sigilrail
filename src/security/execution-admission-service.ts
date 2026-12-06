@@ -1,3 +1,4 @@
+import { catalogAuthority, generationApprovalPin } from './admission-generation-approval.js';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -23,10 +24,12 @@ const config = z.object({
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
   v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional(),
     archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
+    generationApproval: z.object({ authorityFile: trustPath, documentFile: trustPath, retainedPinFile: trustPath }).strict().optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
-  }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest).optional(),
+  }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
+    .refine(v => !v.generationApproval || !!v.archivePins).optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
 function requests(format: 1 | 2) {
@@ -57,7 +60,7 @@ export function initExecutionAdmissionService(file: string) {
 
 export function migrateExecutionAdmissionService(file: string, v1: string) {
   const { c, v2, privateKey } = setup(file);
-  if (!v2 || v2.expectedMigrationDigest || c.v2?.recoveryAnchor) throw new Error('V2 migration requires a staging configuration');
+  if (!v2 || v2.expectedMigrationDigest || c.v2?.recoveryAnchor || c.v2?.generationApproval) throw new Error('V2 migration requires a staging configuration');
   return migrateExecutionAdmissionV2(v2, v1, privateKey);
 }
 
@@ -67,7 +70,14 @@ export async function startExecutionAdmissionService(file: string) {
   const archive = v2?.expectedMigrationDigest && c.v2?.archivePins
     ? openDetachedAdmissionV2History({ ...v2, expectedMigrationDigest: v2.expectedMigrationDigest }, c.v2.archivePins)
     : undefined;
-  const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey) : undefined;
+  const signedCatalog = c.v2?.generationApproval;
+  const readApprovalFile = (file: string) => JSON.parse(protectedText(file, 32768, true));
+  const approval = signedCatalog && {
+    authority: catalogAuthority.parse(readApprovalFile(signedCatalog.authorityFile)),
+    document: readApprovalFile(signedCatalog.documentFile),
+    retained: generationApprovalPin.parse(readApprovalFile(signedCatalog.retainedPinFile)),
+  };
+  const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey, approval) : undefined;
   try {
     if (!segmentStore) inspectExecutionAdmission(store);
     if (archive && segmentStore) segmentStore.requireDetachedPrefix(archive.range.segments,
