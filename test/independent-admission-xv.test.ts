@@ -18,7 +18,7 @@ import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } fro
 import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
 import { cli, deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
-import { reportStrictMeasurement, scheduleStrictRequests, startStrictMeasurement, type StrictTiming } from './helpers/strict-workload-benchmark.js';
+import { collectStrictTrace, reportStrictMeasurement, scheduleStrictRequests, startStrictMeasurement, strictChild, type StrictTiming } from './helpers/strict-workload-benchmark.js';
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
@@ -49,6 +49,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
   ];
   it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
+    const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
@@ -143,8 +144,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       ] } });
 
     const route = '/api/v1/workload/api-upstreams';
-    const post = (path: string, value: unknown) => fetch(base + route + path, { method: 'POST',
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) });
+    const post = (path: string, value: unknown, diagnosticId?: string) => fetch(base + route + path, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...(diagnosticId ? { 'x-sigilrail-diagnostic-id': diagnosticId } : {}) }, body: JSON.stringify(value) });
     const make = async (workload: string, value: unknown, operationId?: string) => {
       const issued = await until(() => post('/challenge', { workload, operationId, argumentsDigest: workloadArgumentsDigest(value) }), r => r.ok);
       const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
@@ -204,7 +205,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       return child;
     }
 
-    await startWitness();
+    const witnessProcess = await startWitness();
     const genesis = await until(() => submitExecutionWitnessCheckpointObject(writer!, bundle.checkpoints[0]!), r => r.payload.format === 2);
     expect(genesis.payload.sequence).toBe(3);
     const ad = f.directory('independent-operation-admission'), adPort = await port(), adTls = localCert(ad);
@@ -227,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(adWriter!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
     seal(adReader!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     cli('pq', 'execution-admission', 'init', adConfig!, '--json');
-    let recoveryReader: string | undefined, anchorPid: number | undefined;
+    let recoveryReader: string | undefined, anchorProcess: ChildProcess | undefined;
     if (mode === 'v2-capacity-boundary' || benchmark) {
       const fixtureClaim = (i: number) => ({ ...scopes[0]!, operationKey: hash({ fixture: i }), requestDigest: hash({ workload: i }), executionId: randomUUID() });
       const legacy = executionAdmissionTransaction({ db: adProvision.db, roots: admissionRoots, scopes },
@@ -270,20 +271,20 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         seal(serviceFile, { pin, db: join(dir, 'anchor.sqlite'), signingKeyFile, genesisReceiptFile, port: portNumber, tls,
           submitTokenSha256: sha(submit), readTokenSha256: sha(read) });
         expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', serviceFile, '--json')).toMatchObject({ ok: true, floor: genesis });
-        const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', serviceFile, '--json']);
+        const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', serviceFile, '--json'], traceEnabled);
         children.push(child);
         await new Promise<void>((ready, reject) => {
           createInterface({ input: child.stdout! }).once('line', line => JSON.parse(line).ok ? ready() : reject(new Error('Anchor startup refused')));
           child.once('error', reject); child.once('exit', code => reject(new Error('Anchor exited ' + code)));
         });
         recoveryAnchor = { readerProfile, submitProfile };
-        anchorPid = child.pid;
+        anchorProcess = child;
       }
       seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor } });
       seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
-    const peer = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json']);
+    const peer = strictChild(['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'], traceEnabled);
     children.push(peer);
     await new Promise<void>((resolve, reject) => {
       const o = createInterface({ input: peer.stdout! });
@@ -296,7 +297,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
       workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader } });
     const startStrictGateway = async () => {
-      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config]);
+      const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);
       children.push(child);
       await until(() => fetch(base + '/api/v1/health'), r => r.ok);
       return child;
@@ -313,18 +314,18 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       if (anchoredBenchmark && ![1, 2, 4, 8].includes(concurrency)) throw new Error('Expected concurrency 1, 2, 4 or 8');
       // Keep native Recovery Anchor write and signed-proof limits identical to production.
       const warmupPerProtocol = 2, cadence = anchoredBenchmark ? (concurrency === 8 ? 1100 : 650) : 160;
-      const run = async (protocol: StrictTiming['protocol']): Promise<StrictTiming> => {
+      const run = async (protocol: StrictTiming['protocol'], diagnosticId?: string): Promise<StrictTiming> => {
         const workload = protocol === 'connect' ? 'inventory-connect-v2' : 'stock-graphql';
         const arguments_ = protocol === 'connect' ? args : structured;
         const t0 = performance.now();
         let phase: StrictTiming['phase'] = 'challenge', challengeMs = 0, clientProofMs: number | undefined, callMs: number | undefined;
         let status: number | undefined;
         try {
-          const issued = await post('/challenge', { workload, operationId: randomUUID(), argumentsDigest: workloadArgumentsDigest(arguments_) });
+          const issued = await post('/challenge', { workload, operationId: randomUUID(), argumentsDigest: workloadArgumentsDigest(arguments_) }, diagnosticId);
           status = issued.status;
           const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
           challengeMs = performance.now() - t0;
-          if (!issued.ok) return { protocol, phase, status, challengeMs, endToEndMs: challengeMs, succeeded: false };
+          if (!issued.ok) return { protocol, phase, status, diagnosticId, diagnosticError: diagnosticId ? 'challenge-refused' : undefined, challengeMs, endToEndMs: challengeMs, succeeded: false };
           if (challenge.format !== 4) throw new Error('Expected typed strict workload challenge');
           phase = 'proof';
           const p0 = performance.now();
@@ -332,7 +333,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
           clientProofMs = performance.now() - p0;
           phase = 'call';
           const c0 = performance.now();
-          const response = await post('/call', { nonce: challenge.nonce, arguments: arguments_, signature });
+          const response = await post('/call', { nonce: challenge.nonce, arguments: arguments_, signature }, diagnosticId);
           status = response.status;
           const result = await response.json();
           callMs = performance.now() - c0;
@@ -341,9 +342,11 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
           const refusal = status === 429 && result.retryable === false && result.state === 'not-dispatched'
             && (result.error === 'workload-independent-admission-busy' || result.error === 'workload-queue-full')
             ? result.error as StrictTiming['refusal'] : undefined;
-          return { protocol, phase, status, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded, refusal };
+          const diagnosticError = diagnosticId && !succeeded && typeof result.error === 'string' && /^workload-[a-z-]{1,60}$/.test(result.error)
+            ? result.error : undefined;
+          return { protocol, phase, status, diagnosticId, diagnosticError, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded, refusal };
         } catch {
-          return { protocol, phase, status, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded: false };
+          return { protocol, phase, status, diagnosticId, diagnosticError: diagnosticId ? 'driver-exception' : undefined, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded: false };
         }
       };
       for (let i = 0; i < warmupPerProtocol * 2; i++) {
@@ -359,15 +362,21 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       expect(auditBefore).toBeGreaterThanOrEqual(3);
       let commit: string | null = null;
       try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* source unavailable */ }
-      const anchorMeasures = anchorPid ? startStrictMeasurement(anchorPid, 'Recovery Anchor CLI child only') : undefined;
+      const tracedChildren: Record<string, ChildProcess> = traceEnabled ? { gateway, admission: peer, anchor: anchorProcess! } : {};
+      await Promise.all(Object.values(tracedChildren).map(collectStrictTrace));
+      const anchorMeasures = anchorProcess?.pid ? startStrictMeasurement(anchorProcess.pid, 'Recovery Anchor CLI child only') : undefined;
+      const admissionMeasures = traceEnabled && peer.pid ? startStrictMeasurement(peer.pid, 'Admission CLI child only') : undefined;
+      const witnessMeasures = traceEnabled && witnessProcess.pid ? startStrictMeasurement(witnessProcess.pid, 'Execution Witness CLI child only') : undefined;
       const measures = startStrictMeasurement(gateway.pid!);
       const raw: StrictTiming[] = [];
       let measured: ReturnType<typeof measures.stop>;
       let anchorResources: ReturnType<typeof measures.stop>['gatewayProcess'] | undefined;
+      let admissionResources: ReturnType<typeof measures.stop>['gatewayProcess'] | undefined;
+      let witnessResources: ReturnType<typeof measures.stop>['gatewayProcess'] | undefined;
       let inFlight = 0, peakClientInFlight = 0;
       const timed = (protocol: StrictTiming['protocol']) => {
         peakClientInFlight = Math.max(peakClientInFlight, ++inFlight);
-        return run(protocol).finally(() => { inFlight--; });
+        return run(protocol, traceEnabled ? randomBytes(16).toString('hex') : undefined).finally(() => { inFlight--; });
       };
       const scheduleMode = anchoredBenchmark ? process.env.SIGILRAIL_ANCHORED_BENCH_MODE ?? 'waves' : 'waves';
       let scheduler: Awaited<ReturnType<typeof scheduleStrictRequests>> | undefined;
@@ -384,7 +393,12 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
           raw.push(...attempts);
           if (i + count < perProtocol * 2) await sleep(Math.max(0, cadence - (performance.now() - pace)));
         }
-      } finally { measured = measures.stop(); anchorResources = anchorMeasures?.stop().gatewayProcess; }
+      } finally { measured = measures.stop(); anchorResources = anchorMeasures?.stop().gatewayProcess;
+        admissionResources = admissionMeasures?.stop().gatewayProcess;
+        witnessResources = witnessMeasures?.stop().gatewayProcess; }
+      const trace = traceEnabled ? Object.fromEntries(await Promise.all(
+        Object.entries(tracedChildren).map(async ([name, child]) => [name, await collectStrictTrace(child)] as const),
+      )) : undefined;
       const accepted = raw.filter(t => t.succeeded).length;
       const auditTarget = 3 + (warmupPerProtocol * 2 + accepted) * 3;
       const verifiedHead = await until(async () => journal.auditState().receipt?.payload.sequence, seq => seq >= auditTarget)
@@ -395,7 +409,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const independentlyAnchored = recoveryReader ? await fetchExecutionAdmissionRecoveryAnchor(recoveryReader, afterFloor)
         .then(r => r.payload.floor.sequence === afterFloor.sequence && r.payload.floor.digest === afterFloor.digest).catch(() => false) : undefined;
       reportStrictMeasurement(raw, { ...measured, sourceCommit: commit, runOrder: concurrency === 1 || scheduler ? 'alternating' : 'alternating waves',
-        measuredPerProtocol: perProtocol, warmupPerProtocol, scheduler, startCadenceMs: scheduler ? null : cadence, admissionSequenceBefore: sequenceBefore!,
+        trace, admissionProcess: admissionResources, executionWitnessProcess: witnessResources, measuredPerProtocol: perProtocol, warmupPerProtocol, scheduler, startCadenceMs: scheduler ? null : cadence, admissionSequenceBefore: sequenceBefore!,
         admissionSequenceAfter: afterFloor.sequence, anchoredThroughBefore: auditBefore!,
         anchoredThroughAfter: verifiedHead ?? journal.auditState().receipt?.payload.sequence ?? null, auditCaughtUp: verifiedHead !== undefined,
         ...(anchoredBenchmark ? { concurrency, peakClientInFlight, recoveryAnchorProcess: anchorResources ?? null,
@@ -403,6 +417,14 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       if (anchoredBenchmark) {
         if (scheduleMode === 'open') expect(peakClientInFlight).toBeLessThanOrEqual(concurrency);
         else expect(peakClientInFlight).toBe(concurrency);
+        if (trace) {
+          expect(Object.values(trace).every(t => t.dropped === 0)).toBe(true);
+          expect(raw.every(t => trace.gateway!.events.some(e => e.id === t.diagnosticId))).toBe(true);
+          for (const t of raw.filter(t => t.succeeded)) {
+            expect(trace.admission!.events.some(e => e.id === t.diagnosticId && e.phase === 'activation-attestation')).toBe(true);
+            expect(trace.anchor!.events.some(e => e.id === t.diagnosticId && e.phase === 'durable-commit')).toBe(true);
+          }
+        }
         expect(raw.filter(t => !t.succeeded && !t.refusal)).toHaveLength(0);
         if (concurrency === 1 && scheduleMode === 'waves') expect(accepted).toBe(perProtocol * 2);
         else expect(accepted).toBeGreaterThan(0);

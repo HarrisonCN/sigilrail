@@ -1,9 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus, availableParallelism, release } from 'node:os';
 
 export type StrictTiming = {
   protocol: 'connect' | 'graphql';
+  diagnosticId?: string;
+  diagnosticError?: string;
   challengeMs: number;
   clientProofMs?: number;
   callMs?: number;
@@ -13,6 +15,27 @@ export type StrictTiming = {
   succeeded: boolean;
   refusal?: 'workload-independent-admission-busy' | 'workload-queue-full';
 };
+
+export function strictChild(args: string[], trace: boolean) {
+  return trace
+    ? spawn(process.execPath, ['--import', './test/helpers/strict-trace-child.mjs', ...args], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+    : spawn(process.execPath, args);
+}
+
+type TraceEvent = { id: string; role: string; phase: string; durationMs: number; outcome: string; status?: number; cpuUs?: number };
+export async function collectStrictTrace(child: ChildProcess) {
+  return new Promise<{ events: TraceEvent[]; dropped: number; lag: unknown }>((resolve, reject) => {
+    const received = (m: { events: TraceEvent[]; dropped: number; lag: unknown }) => { clearTimeout(timer); resolve(m); };
+    const timer = setTimeout(() => {
+      child.off('message', received);
+      reject(new Error('Strict trace child did not respond'));
+    }, 3500);
+    child.once('message', received);
+    child.send('sigilrail-read-strict-trace', error => {
+      if (error) { clearTimeout(timer); child.off('message', received); reject(error); }
+    });
+  });
+}
 
 type Arrival = {
   protocol: StrictTiming['protocol'];
@@ -151,6 +174,8 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
   anchoredThroughBefore: number; anchoredThroughAfter: number | null; auditCaughtUp: boolean; sourceCommit: string | null;
   scheduler?: Awaited<ReturnType<typeof scheduleStrictRequests>>;
   concurrency?: number; peakClientInFlight?: number; recoveryAnchorProcess?: unknown; recoveryAnchorConfirmedExactFloor?: boolean;
+  admissionProcess?: unknown; executionWitnessProcess?: unknown;
+  trace?: Record<string, Awaited<ReturnType<typeof collectStrictTrace>>>;
 }) {
   const protocols = Object.fromEntries((['connect', 'graphql'] as const).map(protocol => {
     const observations = samples.filter(s => s.protocol === protocol);
@@ -200,6 +225,6 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     writeFileSync(process.env.SIGILRAIL_STRICT_BENCH_JSON, JSON.stringify(r, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   }
   console.log('SIGILRAIL_STRICT_BENCHMARK ' + JSON.stringify({
-    ...r, samples: undefined, scheduler: r.scheduler ? { ...r.scheduler, schedule: undefined } : undefined,
+    ...r, samples: undefined, trace: undefined, scheduler: r.scheduler ? { ...r.scheduler, schedule: undefined } : undefined,
   }));
 }

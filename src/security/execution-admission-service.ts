@@ -1,3 +1,4 @@
+import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSpan as span, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -146,7 +147,8 @@ export async function startExecutionAdmissionService(file: string) {
     return decision;
   }
   let window = performance.now(), reads = 0, claims = 0;
-  const server = createServer({ ...serverLimits, ...serverTls }, async (req, res) => {
+  const server = createServer({ ...serverLimits, ...serverTls }, (req, res) => diagnosticRequest('admission', req, res, async () => {
+    let boundary = 'request';
     try {
       if (req.method === 'GET' && req.url === '/healthz') {
         return anchorReady ? trustResponse(res, 200, { ok: true })
@@ -154,10 +156,13 @@ export async function startExecutionAdmissionService(file: string) {
       }
       const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
-      if (!bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
+      boundary = 'authentication';
+      if (!measure('admission', boundary, () => bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256))) throw new TrustHttpError(401, 'Unauthorized');
       const now = performance.now();
       if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
+      boundary = 'role-rate-limit';
       if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+      boundary = 'body';
       const parsed = (claim ? schemas.claim : schemas.lookup).safeParse(await boundedBody(req, 4096));
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
       if (res.destroyed || req.socket.destroyed) return;
@@ -165,25 +170,37 @@ export async function startExecutionAdmissionService(file: string) {
       if (claim && anchor && segmentStore) {
         // Do not queue waiting claims while performing network/SQLite operations. Anchor progress may catch
         // up durable historical claims, but can never convert them into a new authorization.
+        boundary = 'writer-ownership';
         if (anchoring && !continuous) throw new TrustHttpError(429, 'Busy');
-        const historical = segmentStore.decide(input, floor, true, false);
+        boundary = 'historical-deduplication';
+        const historical = measure('admission', boundary, () => segmentStore.decide(input, floor, true, false));
         if (historical.disposition === 'historical') {
           return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
             input, floor, format, v2?.expectedMigrationDigest));
         }
-        if (!anchorReady) throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
+        if (!anchorReady) {
+          boundary = 'anchor-readiness';
+          throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
+        }
+        boundary = 'writer-ownership';
         if (anchoring) throw new TrustHttpError(429, 'Busy');
         anchoring = true;
         try {
-          const before = await synchronizeAnchor(1);
+          boundary = 'anchor-reconciliation';
+          const reconcile = span('admission', boundary);
+          let before;
+          try { before = await synchronizeAnchor(1); reconcile?.(); }
+          catch (error) { reconcile?.('failed'); throw error; }
           if (!before.complete) throw new Error('Bounded admission catch-up incomplete');
           const priorAnchor = before.floor;
           if (res.destroyed || req.socket.destroyed) return;
-          const decision = segmentStore.decide(input, floor, true);
+          boundary = 'durable-admission';
+          const decision = measure('admission', boundary, () => segmentStore.decide(input, floor, true));
           if (decision.disposition !== 'new' || !decision.receipt) throw new Error('Serialized admission did not create an exact receipt');
           const expected = { sequence: decision.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(decision.receipt) };
           // The local commit already consumed the opportunity to authorize. Any error or ambiguous response
           // below permanently denies activation for this operation. Retrying returns historical only.
+          boundary = 'anchor-confirmation';
           const confirmation = (await anchor.advance(priorAnchor, [decision.receipt])).payload;
           if (confirmation.disposition !== 'advanced' || !floorMatches(confirmation.floor, expected)) {
             throw new Error('Independent anchor did not acknowledge the exact new receipt');
@@ -192,8 +209,10 @@ export async function startExecutionAdmissionService(file: string) {
           if (!floorMatches(local.head, expected)) throw new Error('Local admission head changed during anchoring');
           retainedAnchor = confirmation.floor;
           if (res.destroyed || req.socket.destroyed) return;
-          return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, 'claim', input,
-            floor, format, v2?.expectedMigrationDigest));
+          boundary = 'activation-attestation';
+          const activation = measure('admission', boundary, () => attestExecutionAdmission(store.roots, privateKey,
+            decision, nonce, 'claim', input, floor, format, v2?.expectedMigrationDigest));
+          return trustResponse(res, 200, activation);
         } catch (error) {
           if (continuous) {
             anchorReady = false;
@@ -202,15 +221,18 @@ export async function startExecutionAdmissionService(file: string) {
           throw error;
         } finally { anchoring = false; }
       }
+      boundary = 'admission-lookup';
       const decision = crossCheckHistorical(input, segmentStore ? segmentStore.decide(input, floor, claim)
         : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined));
       // Ephemeral activation is emitted only after the required durable boundaries.
       return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor, format, v2?.expectedMigrationDigest));
     } catch (error) {
-      if (!res.headersSent && !res.destroyed) trustResponse(res, error instanceof TrustHttpError ? error.status : error instanceof ExecutionAdmissionConflict ? 409 : 503,
+      const status = error instanceof TrustHttpError ? error.status : error instanceof ExecutionAdmissionConflict ? 409 : 503;
+      mark('admission', boundary, 'refused', status);
+      if (!res.headersSent && !res.destroyed) trustResponse(res, status,
         { problem: error instanceof TrustHttpError ? error.code : error instanceof ExecutionAdmissionConflict ? 'AdmissionConflict' : 'AdmissionUnavailable' });
     }
-  });
+  }));
   try {
     await listenLocal(server, c.port);
     if (segmentStore) server.once('close', () => {
