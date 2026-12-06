@@ -206,3 +206,7 @@ Candidate was faster in one of three paired wall results. These shared-host
 samples do not isolate causality or establish a confidence interval. There
 was no repeatable throughput gain; the candidate is not in this PR's
 production source. No broader security equivalence or E2E speedup claim.
+
+### H2.2 · Strict execution attribution
+
+[Paired load, refusal evidence and component measurements](h22-strict-attribution.md).
