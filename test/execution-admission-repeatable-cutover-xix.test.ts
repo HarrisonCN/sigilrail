@@ -154,6 +154,10 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     seal(authorityFile, authority);
     await expect(startExecutionAdmissionService(service)).rejects.toThrow('signature');
     seal(authorityFile, rotated);
+    const { chmodSync } = await import('node:fs');
+    chmodSync(floorFile, 0o666);
+    await expect(startExecutionAdmissionService(service)).rejects.toThrow('Unprotected');
+    chmodSync(floorFile, 0o444);
     realServer = await startExecutionAdmissionService(service);
     expect(await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() }))
       .toEqual({ receipt: earlier, disposition: 'historical' });

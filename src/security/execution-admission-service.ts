@@ -71,7 +71,7 @@ export async function startExecutionAdmissionService(file: string) {
     ? openDetachedAdmissionV2History({ ...v2, expectedMigrationDigest: v2.expectedMigrationDigest }, c.v2.archivePins)
     : undefined;
   const signedCatalog = c.v2?.generationApproval;
-  const readApprovalFile = (file: string) => JSON.parse(protectedText(file, 32768, true));
+  const readApprovalFile = (file: string) => JSON.parse(protectedText(file, 32768, false));
   const approval = signedCatalog && {
     authority: catalogAuthority.parse(readApprovalFile(signedCatalog.authorityFile)),
     document: readApprovalFile(signedCatalog.documentFile),
