@@ -6,18 +6,18 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import { expect, it } from 'vitest';
-import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission } from '../src/security/execution-admission.js';
+import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, verifyExecutionAdmissionResponse } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { migrateExecutionAdmissionService } from '../src/security/execution-admission-service.js';
 import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
   initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
-import { experimentConfirmAdmissionBatch } from '../src/security/execution-admission-batch-experiment.js';
+import { experimentActivateOriginalAdmissionBatch, experimentConfirmAdmissionBatch } from '../src/security/execution-admission-batch-experiment.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-const modes = ['subprocess', 'live-in-process', 'live-group-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
+const modes = ['subprocess', 'live-in-process', 'live-group-experiment', 'original-activation-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
 it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
@@ -49,7 +49,8 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const migration = migrateExecutionAdmissionService(file, legacy.db);
     const writer = openExecutionAdmissionV2({ ...legacy, db, migrationFloor, expectedMigrationDigest: migration.migrationDigest }, signer.privateKey);
     const batching = mode === 'batch-experiment';
-    const liveGroup = mode === 'live-group-experiment';
+    const liveActivation = mode === 'original-activation-experiment';
+    const liveGroup = mode === 'live-group-experiment' || liveActivation;
     const count = liveGroup ? 1 : batching ? 9 : 3;
     let records;
     try { records = Array.from({ length: count }, (_unused, i) => i + 1).map(i => writer.decide(claim(i), undefined, true).receipt!); }
@@ -95,6 +96,45 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
       const originalA = claim(2), originalB = claim(3), originalC = claim(4), originalD = claim(5);
       const remote = { batchLimit: 8, advance: (floor: typeof genesisFloor, receipts: unknown[]) =>
         advanceExecutionAdmissionRecoveryAnchor(submit, floor, receipts) };
+      if (liveActivation) {
+        try {
+          const cancelledBefore = new AbortController(), cancelledAfter = new AbortController();
+          cancelledBefore.abort();
+          const original = (request: ReturnType<typeof claim>, signal = new AbortController().signal) => ({
+            claim: request, nonce: randomBytes(32).toString('base64url'), prior: genesisFloor, signal,
+            deadlineMs: performance.now() + 5000, isEligible: () => true,
+          });
+          const skipped = original(originalA, cancelledBefore.signal);
+          const completed = original(originalB);
+          const cancelled = original(originalC, cancelledAfter.signal);
+          const signerConfig = { roots, key: signer.privateKey, migrationDigest: migration.migrationDigest };
+          const result = await experimentActivateOriginalAdmissionBatch(local, {
+            ...remote,
+            async advance(floor, receipts) {
+              const acknowledged = await remote.advance(floor, receipts);
+              cancelledAfter.abort();
+              return acknowledged;
+            },
+          }, genesisFloor, [skipped, completed, cancelled], signerConfig);
+          expect(result.map(r => r.status)).toEqual(['not-committed', 'activation-issued', 'consumed-without-activation']);
+          for (const index of [0, 2]) expect(result[index]).not.toHaveProperty('response');
+          const accepted = result[1]!;
+          if (accepted.status !== 'activation-issued') throw new Error('Missing fixture activation');
+          expect(verifyExecutionAdmissionResponse(accepted.response, roots, completed.nonce, 'claim',
+            completed.claim, completed.prior, 2, migration.migrationDigest)).toMatchObject({
+            disposition: 'new', receipt: { payload: { executionId: completed.claim.executionId, sequence: 3 } },
+          });
+          expect(local.decide(originalA, genesisFloor, true, false).disposition).toBe('unknown');
+          expect(local.decide(originalC, genesisFloor, true, false).disposition).toBe('historical');
+          const latest = (await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor;
+          expect(latest.sequence).toBe(4);
+          const retried = await experimentActivateOriginalAdmissionBatch(local, remote, latest,
+            [original(originalC), { ...original(originalD), prior: { ...genesisFloor, digest: '5'.repeat(64) } }], signerConfig);
+          expect(retried).toEqual([{ status: 'not-committed' }, { status: 'not-committed' }]);
+          expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(latest);
+        } finally { local.close(); }
+        return;
+      }
       let provenTip: typeof genesisFloor;
       try {
         expect(() => local.commitFreshBatch([originalA, originalA], genesisFloor)).toThrow('distinct fresh');
