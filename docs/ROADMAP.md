@@ -1,10 +1,12 @@
 # Roadmap
 
-## 18.1.0 · Phase XXII
+## 18.2.0 · Phase XXIII
 
-GitHub 的 18.0.0 为当前正式基线，单独记录 npm 与容器发行状态。Phase XXI 先交付严格执行链路归因、独立签名的世代目录和可选的本地写入者准入。后续工作包括认证历史索引、可验证的批量接纳、跨节点写入者协调及可移植执行后端。生产资格仍需独立完成 Gate A、B、C。[H2.2 实测与架构决策](perf/h22-strict-attribution.md)
+GitHub 的 [18.1.0](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) 为当前正式基线，单独记录 npm 与容器发行状态。Phase XXI 先交付严格执行链路归因、独立签名的世代目录和可选的本地写入者准入。后续工作包括认证历史索引、可验证的批量接纳、跨节点写入者协调及可移植执行后端。生产资格仍需独立完成 Gate A、B、C。[H2.2 实测与架构决策](perf/h22-strict-attribution.md)
 
 Phase XXII 增加[有界有序批提交实验](v18/admission-group-commit-xxii.md)，不发放执行资格，也未接入生产路径。认证状态扩容、实时取消与公平调度、在线世代吊销仍待验证。
+
+Phase XXIII 的上线条件：独立签验的状态检查点、逐请求激活和取消、受限队列、在线世代治理，以及同安全条件的 H2.4 对比。18.1.0 的三项一次性豁免不适用于 18.2.0。
 
 ## 17.x 后续执行计划
 

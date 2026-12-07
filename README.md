@@ -108,21 +108,21 @@ Start with an upstream and directory you trust, not a filesystem-wide share.
 
 ## Supported versions
 
-**[Sigilrail 18.0.0 stable](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0)** (GitHub only). [Current GitHub Latest](https://github.com/HarrisonCN/sigilrail/releases/latest).
-[Download the attested standalone tarball](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz) and install it with `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz`. This installs a local file; it does not fetch 18.0.0 from npm.
+**[Sigilrail 18.1.0 stable](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)** (GitHub only). [Current GitHub Latest](https://github.com/HarrisonCN/sigilrail/releases/latest).
+[Download the attested standalone tarball](https://github.com/HarrisonCN/sigilrail/releases/download/v18.1.0/winstonsayno-sigilrail-18.1.0.tgz) and install it with `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz`. This installs a local file; it does not fetch 18.1.0 from npm.
 
 | Channel | Available release |
 |---|---|
-| **GitHub** | [18.0.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
-| **npm** | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.0.0 |
-| **Container** | No 18.0.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
+| **GitHub** | [18.1.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) |
+| **npm** | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.1.0 |
+| **Container** | No 18.1.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
 | **Maintained lines** | [Version and support policy](docs/versions.md) |
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
 For Docker, Helm, reverse proxies and deployment hardening, see the [deployment guide](docs/deployment.md).
 
-Phase XXI targets 18.1.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
+18.1.0 includes the Phase XXI attribution work. Phase XXIII targets 18.2.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
 
 Phase XXII also tests [ordered durable batches](docs/v18/admission-group-commit-xxii.md) offline from the production request path. It issues no execution permits.
 
@@ -140,7 +140,7 @@ only if the runtime can support it and the connection actually negotiated it. Si
 > [!IMPORTANT]
 > Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
 > not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
-> the 18.0.0 GitHub release received a [one-time production qualification exception](docs/release-gates.md#1800-github-only-maintainer-exception). None of the three gates passed, and the exception does not carry forward.
+> the 18.1.0 GitHub release received a [one-time production qualification exception](docs/release-gates.md#1810-github-only-maintainer-exception). None of the three gates passed, and the exception does not carry forward.
 
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
