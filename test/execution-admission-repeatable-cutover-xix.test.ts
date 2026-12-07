@@ -142,11 +142,11 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, archivePins: [pin1] })).toThrow('original archive content pins');
     const signingKeyFile = join(dir, 'key.json'), service = join(dir, 'service.json');
     seal(signingKeyFile, key.privateKey);
-    const provisionService = (maxAgeMs?: number) => seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
+    const provisionService = (maxAgeMs?: number, continuousPin?: true) => seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
       scopes: [scope], witnessKeyDigest: hash(key.publicKey), retainedReceiptFile,
       claimTokenSha256: sha(write), readTokenSha256: sha(read),
       v2: { migrationReceiptFile, migrationDigest: migration.migrationDigest, archivePins,
-        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile, maxAgeMs } } });
+        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile, maxAgeMs, continuousPin } } });
     provisionService();
     seal(floorFile, original.pin);
     await expect(startExecutionAdmissionService(service)).rejects.toThrow('retained floor');
@@ -219,6 +219,37 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     } finally { simulatedClock.mockRestore(); }
     await stop();
     expect(inspectExecutionAdmissionV2Generation(generation3).verifiedHead.sequence).toBe(1027);
+
+    // The independently managed pin is sampled through the live HTTPS writer without a restart.
+    provisionService(undefined, true);
+    realServer = await startExecutionAdmissionService(service);
+    const rejected = claim(ADMISSION_SEGMENT_CAPACITY * 2 + 3);
+    await expect(trustRequest(health, '/healthz', 1024)).resolves.toEqual({ ok: true });
+    const replacement = floorFile + '.replacement';
+    seal(replacement, { sequence: current.pin.sequence + 1, digest: hash('advanced catalog pin') });
+    renameSync(replacement, floorFile);
+    await expect(claimExecutionAdmission(claimProfile, rejected)).rejects.toThrow();
+    await expect(trustRequest(health, '/healthz', 1024, undefined, 503)).resolves.toEqual({
+      ok: false, problem: 'AdmissionGenerationPinUnavailable',
+    });
+    await expect(claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() }))
+      .resolves.toEqual({ receipt: earlier, disposition: 'historical' });
+    seal(replacement, current.pin);
+    renameSync(replacement, floorFile);
+    await expect(claimExecutionAdmission(claimProfile, rejected)).rejects.toThrow();
+    await stop();
+    expect(inspectExecutionAdmissionV2Generation(generation3).verifiedHead.sequence).toBe(1027);
+
+    realServer = await startExecutionAdmissionService(service);
+    await expect(claimExecutionAdmission(claimProfile, rejected)).resolves.toMatchObject({
+      disposition: 'new', receipt: { payload: { sequence: 1028 } },
+    });
+    renameSync(floorFile, floorFile + '.offline');
+    await expect(trustRequest(health, '/healthz', 1024, undefined, 503)).resolves.toMatchObject({
+      problem: 'AdmissionGenerationPinUnavailable',
+    });
+    await expect(claimExecutionAdmission(claimProfile, { ...rejected, executionId: randomUUID() }))
+      .resolves.toMatchObject({ disposition: 'historical' });
   } finally {
     close();
     await stop();

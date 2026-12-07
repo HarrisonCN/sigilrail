@@ -27,6 +27,7 @@ const config = z.object({
     archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
     generationApproval: z.object({ authorityFile: trustPath, documentFile: trustPath, retainedPinFile: trustPath,
       maxAgeMs: z.number().int().min(1000).max(86_400_000).optional(),
+      continuousPin: z.literal(true).optional(),
     }).strict().optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
@@ -105,8 +106,26 @@ export async function startExecutionAdmissionService(file: string) {
     }
     return true;
   }
+  let approvalPinLost = false;
+  function approvalProblem() {
+    if (!approvalFresh()) return 'AdmissionGenerationApprovalExpired';
+    if (!signedCatalog?.continuousPin) return;
+    if (!approvalPinLost) {
+      try {
+        // This is the independently retained pin, not the writer's approval document.
+        // Changes to the pin are never installed as authorization by a running writer.
+        const observed = generationApprovalPin.parse(JSON.parse(protectedText(signedCatalog.retainedPinFile, 1024, false)));
+        approvalPinLost = !approval || observed.sequence !== approval.retained.sequence ||
+          observed.digest !== approval.retained.digest;
+      } catch {
+        approvalPinLost = true;
+      }
+    }
+    if (approvalPinLost) return 'AdmissionGenerationPinUnavailable';
+  }
   function requireFreshApproval() {
-    if (!approvalFresh()) throw new TrustHttpError(503, 'AdmissionGenerationApprovalExpired');
+    const problem = approvalProblem();
+    if (problem) throw new TrustHttpError(503, problem);
   }
   const anchorPolicy = c.v2?.recoveryAnchor;
   let anchor: ReturnType<typeof bindExecutionAdmissionRecoveryAnchor> | undefined;
@@ -186,7 +205,8 @@ export async function startExecutionAdmissionService(file: string) {
     let boundary = 'request';
     try {
       if (req.method === 'GET' && req.url === '/healthz') {
-        if (!approvalFresh()) return trustResponse(res, 503, { ok: false, problem: 'AdmissionGenerationApprovalExpired' });
+        const problem = approvalProblem();
+        if (problem) return trustResponse(res, 503, { ok: false, problem });
         return anchorReady ? trustResponse(res, 200, { ok: true })
           : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
       }
@@ -264,13 +284,13 @@ export async function startExecutionAdmissionService(file: string) {
         } finally { anchoring = false; }
       }
       boundary = 'admission-lookup';
-      const expiredClaim = claim && !approvalFresh();
+      const unavailableApproval = claim ? approvalProblem() : undefined;
       const decision = crossCheckHistorical(input, segmentStore
-        ? segmentStore.decide(input, floor, claim, !expiredClaim)
+        ? segmentStore.decide(input, floor, claim, !unavailableApproval)
         : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined));
-      if (expiredClaim && decision.disposition !== 'historical') {
+      if (unavailableApproval && decision.disposition !== 'historical') {
         boundary = 'generation-approval-freshness';
-        requireFreshApproval();
+        throw new TrustHttpError(503, unavailableApproval);
       }
       // Ephemeral activation is emitted only after the required durable boundaries.
       const activation = attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup',
