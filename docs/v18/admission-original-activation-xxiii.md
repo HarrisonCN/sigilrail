@@ -26,3 +26,23 @@ Pending: bind live session/authorization generation and deadlines across
 the real Gateway handoff, implement bounded fair scheduling, and cover
 process failure at each boundary with actual dispatch and effects.
 No budgets were changed. No H2.4 performance gain is claimed.
+
+### Optional in-process queue experiment
+
+`experimentQueueOriginalAdmissions` accepts trusted, already authenticated
+originals only, with at most eight outstanding slots (queued and in flight),
+one active batch, and one bounded microtask drain. The operator chooses a
+smaller positive cap if needed. The queue snapshots each parsed claim, nonce
+and prior, rejects simultaneous duplicate operations or nonces, and drops a
+queued cancellation without committing it. Each drain obtains a new
+authenticated Anchor head and checks exact equality with the verified local
+history before calling the existing original activation experiment. An
+exception stops the whole queue without reusing consumed admissions. A
+returned activation still requires the original's current eligibility after
+acknowledgement; cancellation, close, or deadline expiry suppresses it.
+A historical retry never returns an activation.
+
+This is single-process only. It adds no Gateway or HTTP route, dispatch
+permit, startup recovery/retry behavior, or performance claim. The queue
+cannot revoke a response already handed back to its caller; downstream
+authorization is separate and still required.

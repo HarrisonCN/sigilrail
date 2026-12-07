@@ -9,15 +9,15 @@ import { expect, it } from 'vitest';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, verifyExecutionAdmissionResponse } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { migrateExecutionAdmissionService } from '../src/security/execution-admission-service.js';
-import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
+import { advanceExecutionAdmissionRecoveryAnchor, bindExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
   initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
-import { experimentActivateOriginalAdmissionBatch, experimentConfirmAdmissionBatch } from '../src/security/execution-admission-batch-experiment.js';
+import { experimentActivateOriginalAdmissionBatch, experimentConfirmAdmissionBatch, experimentQueueOriginalAdmissions } from '../src/security/execution-admission-batch-experiment.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-const modes = ['subprocess', 'live-in-process', 'live-group-experiment', 'original-activation-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
+const modes = ['subprocess', 'live-in-process', 'live-group-experiment', 'original-activation-experiment', 'original-queue-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
 it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
@@ -43,14 +43,15 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const migrationFloor = { sequence: 1, digest: executionAdmissionReceiptDigest(v1) };
     const migrationReceiptFile = join(dir, 'v1-receipt.json'), signingKeyFile = join(dir, 'admission-key.json');
     seal(migrationReceiptFile, v1); seal(signingKeyFile, signer.privateKey);
-    const db = join(dir, 'v2.db'), file = join(dir, 'admission.json'), tls = localCert(dir);
-    seal(file, { port: await port(), tls, db, signingKeyFile, witnessId: roots.witnessId, stream, witnessKeyDigest: hash(signer.publicKey),
+    const db = join(dir, 'v2.db'), file = join(dir, 'admission.json'), tls = localCert(dir), admissionPort = await port();
+    seal(file, { port: admissionPort, tls, db, signingKeyFile, witnessId: roots.witnessId, stream, witnessKeyDigest: hash(signer.publicKey),
       scopes: [scope], readTokenSha256: sha('admission-read'), claimTokenSha256: sha('admission-claim'), v2: { migrationReceiptFile } });
     const migration = migrateExecutionAdmissionService(file, legacy.db);
     const writer = openExecutionAdmissionV2({ ...legacy, db, migrationFloor, expectedMigrationDigest: migration.migrationDigest }, signer.privateKey);
     const batching = mode === 'batch-experiment';
     const liveActivation = mode === 'original-activation-experiment';
-    const liveGroup = mode === 'live-group-experiment' || liveActivation;
+    const liveQueue = mode === 'original-queue-experiment';
+    const liveGroup = mode === 'live-group-experiment' || liveActivation || liveQueue;
     const count = liveGroup ? 1 : batching ? 9 : 3;
     let records;
     try { records = Array.from({ length: count }, (_unused, i) => i + 1).map(i => writer.decide(claim(i), undefined, true).receipt!); }
@@ -96,6 +97,51 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
       const originalA = claim(2), originalB = claim(3), originalC = claim(4), originalD = claim(5);
       const remote = { batchLimit: 8, advance: (floor: typeof genesisFloor, receipts: unknown[]) =>
         advanceExecutionAdmissionRecoveryAnchor(submit, floor, receipts) };
+      if (liveQueue) {
+        const bound = bindExecutionAdmissionRecoveryAnchor(reader, submit, options, admissionPort);
+        const reached = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+        const queuedAbort = new AbortController(), committedAbort = new AbortController();
+        const original = (request: ReturnType<typeof claim>, signal = new AbortController().signal) => ({
+          claim: request, nonce: randomBytes(32).toString('base64url'), prior: genesisFloor, signal,
+          deadlineMs: performance.now() + 5000, isEligible: () => true,
+        });
+        let pauses = 0;
+        const queue = experimentQueueOriginalAdmissions(local, { ...bound, async advance(floor, receipts) {
+          const result = await bound.advance(floor, receipts);
+          if (pauses++ === 0) { reached.resolve(); await finish.promise; }
+          return result;
+        } }, genesisFloor, { roots, key: signer.privateKey, migrationDigest: migration.migrationDigest }, 3);
+        try {
+          const a = original(originalA), b = original(originalB, committedAbort.signal);
+          const first = queue.enqueue(a), second = queue.enqueue(b);
+          await Promise.race([reached.promise, first.then(() => { throw new Error('Queue must wait for original acknowledgement'); })]);
+          await expect(queue.enqueue({ ...original(originalC), nonce: a.nonce })).rejects.toThrow('already queued');
+          const waiting = queue.enqueue(original(originalC, queuedAbort.signal));
+          await expect(queue.enqueue(original(originalD))).rejects.toThrow('queue is full');
+          queuedAbort.abort();
+          expect(await waiting).toEqual({ status: 'not-committed' });
+          committedAbort.abort();
+          const d = original(originalD), following = queue.enqueue(d);
+          finish.resolve();
+          const [aResult, bResult, dResult] = await Promise.all([first, second, following]);
+          expect(bResult).toEqual({ status: 'consumed-without-activation' });
+          for (const [result, request, sequence] of [[aResult, a, 3], [dResult, d, 5]] as const) {
+            if (result.status !== 'activation-issued') throw new Error('Expected authenticated original response');
+            expect(verifyExecutionAdmissionResponse(result.response, roots, request.nonce, 'claim',
+              request.claim, request.prior, 2, migration.migrationDigest)).toMatchObject({
+              disposition: 'new', receipt: { payload: { executionId: request.claim.executionId, sequence } },
+            });
+          }
+          expect(local.decide(originalB, genesisFloor, true, false).disposition).toBe('historical');
+          expect(local.decide(originalC, genesisFloor, true, false).disposition).toBe('unknown');
+          expect((await bound.head(genesisFloor)).payload.floor.sequence).toBe(5);
+          await closePeer();
+          await expect(queue.enqueue(original(originalC))).rejects.toThrow('queue stopped; no activation returned');
+          expect(local.decide(originalC, genesisFloor, true, false).disposition).toBe('unknown');
+          await expect(queue.enqueue(original(originalC))).rejects.toThrow('queue is closed');
+        } finally { finish.resolve(); queue.close(); local.close(); }
+        return;
+      }
       if (liveActivation) {
         try {
           const cancelledBefore = new AbortController(), cancelledAfter = new AbortController();
