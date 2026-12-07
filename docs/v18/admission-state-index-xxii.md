@@ -70,3 +70,38 @@ mechanism, does not assert freshness, and cannot authorize an execution.
 Proof lookups are logarithmic after opening, but open itself still reads and
 rehashes all bounded leaves. There is no incremental writer, runtime
 dependency, capacity increase or production performance claim.
+
+### Experimental persistent projection (Phase XXIII)
+
+The SQLite-backed Patricia index is a separate offline projection, not an
+Admission writer or a replacement for the existing ordered proof format. Its
+distinct root commits to the source admission root, migration digest, exact
+verified receipt floor, and bitwise tree root. Terminal entries bind the
+operation key to the original receipt digest and sequence; fetching the signed
+receipt itself remains a separate operation. Non-membership is exact for a
+specific independently pinned complete projection, never for a newer head.
+
+Initial projection replays the complete hybrid-signed source and checks the
+separately retained exact receipt floor. An incremental update still performs
+that full signed replay, verifies the prior projected root against an externally
+retained pin, checks that the signed receipt chain extends its exact prefix,
+then inserts only the new suffix. The projection root and changed nodes publish
+in one SQLite rollback-journal transaction. For each insertion it rewrites only
+the affected path, at most 256 branch bits, without rebuilding the tree.
+Independently pinned reads verify the node digests on the requested path and
+fail on missing nodes; they don't establish availability of untouched paths.
+The live tree uses at most two nodes per operation and the sidecar has an 8 MiB
+database budget. The Admission V2 protocol and storage limits are unchanged.
+
+Use only a private canonical directory with trusted filesystem ownership.
+Custodians must validate and retain the new projection pin out of band. An old
+pin cannot establish currentness. The receipt database and this sidecar are
+not a single transaction: if a source changes, use the exact retained source
+head for a new projection pass; if initialization is interrupted, recreate the
+sidecar at a new path from signed history. An independently signed checkpoint
+publisher, startup replay reduction, and in-transaction authorization remain
+unimplemented. Do not use any result from this projection to grant execution.
+If an update commits but its returned pin was not retained, the previous pin
+fails closed on that sidecar. Rebuild at a new path from an independently
+retained exact signed source head; do not adopt a pin read only from the
+untrusted sidecar. There is no cross-custodian atomic publication in this format.
