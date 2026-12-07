@@ -7,6 +7,7 @@ import { buildExecutionAdmissionStateIndex, exportExecutionAdmissionStateCheckpo
 import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
+import { projectPersistentAdmissionIndex, provePersistentAdmissionIndex, verifyPersistentAdmissionIndex } from '../src/security/execution-admission-persistent-index.js';
 import { canonical } from '../src/security/pq-documents.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
@@ -39,6 +40,11 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
     writer = undefined;
     const retainedFloor = floor(last);
     const baseline = buildExecutionAdmissionStateIndex(source, retainedFloor);
+    const persistent = join(dir, 'persistent.db');
+    const initial = projectPersistentAdmissionIndex(persistent, source, retainedFloor);
+    expect(initial.inserted).toBe(513);
+    const previousGap = provePersistentAdmissionIndex(persistent, initial.pin, h('4'));
+    expect(verifyPersistentAdmissionIndex(initial.pin, h('4'), previousGap)).toEqual({ kind: 'absent' });
     const file = join(dir, 'segment.json');
     const pin = { file, digest: exportDetachedAdmissionV2Segment(source, 1, file).digest };
     const successor = { ...source, db: join(dir, 'successor.db'), retainedFloor, archivePins: [pin] };
@@ -67,6 +73,12 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
     expect(() => buildExecutionAdmissionStateIndex(successor, retainedFloor)).toThrow('exact external history head');
     expect(() => verifyExecutionAdmissionStateProof(baseline.commitmentDigest, h('4'), advanced.commitment, advanced.prove(h('4')))).toThrow('pin mismatch');
 
+    const updated = projectPersistentAdmissionIndex(persistent, successor, floor(fresh), initial.pin);
+    expect(updated.inserted).toBe(1);
+    expect(projectPersistentAdmissionIndex(join(dir, 'rebuilt.db'), successor, floor(fresh)).pin).toBe(updated.pin);
+    expect(() => provePersistentAdmissionIndex(persistent, initial.pin, h('4'))).toThrow('pin mismatch');
+    expect(() => verifyPersistentAdmissionIndex(updated.pin, h('4'), previousGap)).toThrow('pin mismatch');
+    expect(projectPersistentAdmissionIndex(persistent, successor, floor(fresh), updated.pin).inserted).toBe(0);
     const checkpoint = join(dir, 'proof-checkpoint.json');
     expect(() => exportExecutionAdmissionStateCheckpoint(successor, floor(fresh), baseline.commitmentDigest, checkpoint)).toThrow('pin mismatch');
     expect(exportExecutionAdmissionStateCheckpoint(successor, floor(fresh), advanced.commitmentDigest, checkpoint))
@@ -87,7 +99,10 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
     renameSync(file, file + '.offline');
     const reopened = openExecutionAdmissionStateCheckpoint(checkpoint, advanced.commitmentDigest);
     expect(reopened.status).toBe('VerifiedPinnedCheckpoint');
-    for (const op of [h('2'), h('4'), h('5'), h('f')]) {
+    for (const op of [h('2'), h('4'), h('5'), h('6'), h('f'), last.payload.operationKey]) {
+      const result = provePersistentAdmissionIndex(persistent, updated.pin, op);
+      expect(verifyPersistentAdmissionIndex(updated.pin, op, result))
+        .toEqual(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, op, advanced.commitment, advanced.prove(op)));
       expect(reopened.prove(op)).toEqual(advanced.prove(op));
       expect(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, op, reopened.commitment, reopened.prove(op)))
         .toEqual(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, op, advanced.commitment, advanced.prove(op)));
