@@ -24,3 +24,26 @@ remote revocation, a trusted timestamp, or rollback resistance across restarts.
 It does not refresh or reload signed approvals while running. Keep this option
 off unless operations can provision an independently approved eligible
 catalog and coordinate a service restart within the chosen interval.
+
+## Optional continuous retained pin
+
+Set `v2.generationApproval.continuousPin` to `true` to sample the independently
+retained pin from its protected, bounded file during readiness checks, before
+any new local commit, and again immediately before returning a new activation
+(after any required independent anchor acknowledgement). Every observed
+pin must identify the exact signed approval checked at startup. A missing,
+unreadable, malformed or different pin returns
+`AdmissionGenerationPinUnavailable` and latches the writer unready. Restoring
+the file does not clear a running writer's latch. The service never installs a
+different generation without reopening and verifying its configured archive,
+catalog approval and retained pin. Authenticated history remains historical.
+
+Keep the pin and its parent directories under independent operator custody;
+publish replacements by atomic rename on a trusted local filesystem. Do not
+put this file on a network filesystem: the checks perform bounded synchronous
+local reads and rely on the operator's filesystem visibility. The checks are
+observations, not a transactional fence against a change between the last
+read and sending a response. Changes that occur entirely between observations
+cannot be detected. This option is not a remote signing-authority protocol,
+a revocation feed, or a retained anti-rollback guarantee when both the writer
+and custodian's copy roll back. It can be enabled with the age ceiling above.
