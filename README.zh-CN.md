@@ -106,21 +106,21 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 ## 版本支持
 
-**[Sigilrail 18.0.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0)**（仅 GitHub）。[查看 GitHub 当前最新发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
-[下载已签验的独立安装包](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz)后，使用 `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz` 安装。这是从本地文件安装，不代表 npm registry 已发布 18.0.0。
+**[Sigilrail 18.1.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)**（仅 GitHub）。[查看 GitHub 当前最新发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
+[下载已签验的独立安装包](https://github.com/HarrisonCN/sigilrail/releases/download/v18.1.0/winstonsayno-sigilrail-18.1.0.tgz)后，使用 `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` 安装。这是从本地文件安装，不代表 npm registry 已发布 18.1.0。
 
 | 渠道 | 实际可用版本 |
 |---|---|
-| **GitHub** | [18.0.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
-| **npm** | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.0.0 |
-| **容器** | 18.0.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
+| **GitHub** | [18.1.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) |
+| **npm** | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.1.0 |
+| **容器** | 18.1.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
 | **维护版本** | [版本与支持策略](docs/versions.md) |
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
 参考[发布门禁](docs/release-gates.md)和 [v17 迁移指南](docs/migrating-to-v17.md)。
 Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)。
 
-Phase XXI 面向 18.1.0。H2.2 记录现有安全策略下的接纳、独立锚定及拒绝成本。[实测数据与架构决策](docs/perf/h22-strict-attribution.md)
+18.1.0 包含 Phase XXI 归因工作，Phase XXIII 的目标版本是 18.2.0。H2.2 记录现有安全策略下的接纳、独立锚定及拒绝成本。[实测数据与架构决策](docs/perf/h22-strict-attribution.md)
 
 Phase XXII 增加[有序持久化批处理实验](docs/v18/admission-group-commit-xxii.md)，不接入生产请求路径，不发放执行许可。
 
@@ -137,7 +137,7 @@ Phase XXII 增加[有序持久化批处理实验](docs/v18/admission-group-commi
 
 > [!IMPORTANT]
 > 混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
-> 项目**尚未经过独立第三方安全审计**。18.0.0 仅本次 GitHub 发行获准豁免三项[生产资格验收](docs/release-gates.md#1800-github-only-maintainer-exception)，均未记为通过；后续版本不自动沿用。
+> 项目**尚未经过独立第三方安全审计**。18.1.0 仅本次 GitHub 发行获准豁免三项[生产资格验收](docs/release-gates.md#1810-github-only-maintainer-exception)，均未记为通过；后续版本不自动沿用。
 
 [Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
 [PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)

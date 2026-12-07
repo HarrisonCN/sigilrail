@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 
+## [18.1.0] - 2026-12-07
+
+- GitHub-only stable release from `6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c`, with independent provenance and verified asset readback. npm and container channels are unchanged.
+- Includes H2.2 strict execution attribution, opt-in independently signed generation approval, and experimental offline state proofs and ordered batch persistence. Batch execution is not on the production request path.
+- Gates A–C were waived only for 18.1.0 by the maintainer. None was recorded as passed. This does not carry forward to 18.2.0.
+
 ## [18.0.0]
 
 - Publish the standalone Sigilrail tarball on GitHub only. npm and container channels are unchanged.
