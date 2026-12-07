@@ -121,6 +121,11 @@ export function verifyGenerationApproval(candidate: unknown, document: unknown, 
   return { status: 'SignatureVerified' as const, matchedExternalPin: true, pin, catalogDigest: approved.payload.catalogDigest };
 }
 
+/** Extract signed time only after the exact document passes generation approval verification. */
+export function verifiedGenerationApprovalTime(document: unknown) {
+  return approval.parse(document).payload.approvedAt;
+}
+
 export interface GenerationApprovalPolicy {
   authority: CatalogAuthority;
   document: unknown;
