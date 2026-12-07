@@ -30,7 +30,8 @@
     "maven-central",
     "Release bundle preparation",
     "Release bundle attestation",
-    "GitHub-only 18.0.0 release"
+    "GitHub-only 18.0.0 release",
+    "GitHub-only 18.1.0 release"
   ],
   "evidence": {
     "repositoryId": 1190467787,
@@ -136,7 +137,8 @@
         "informational": [
           "Release bundle preparation",
           "Release bundle attestation",
-          "GitHub-only 18.0.0 release"
+          "GitHub-only 18.0.0 release",
+          "GitHub-only 18.1.0 release"
         ]
       }
     ]

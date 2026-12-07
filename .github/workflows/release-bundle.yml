@@ -9,7 +9,7 @@ on:
         description: Packaging channel (pq-rc or latest); does not publish to npm
         required: true
       github_only:
-        description: Publish Sigilrail 18.0.0 only to GitHub by the recorded maintainer exception
+        description: Publish Sigilrail 18.1.0 only to GitHub by the recorded maintainer exception
         type: boolean
         default: false
 
@@ -84,13 +84,13 @@ jobs:
             ${{ runner.temp }}/attest-input/winstonsayno-sigilrail-*.tgz
 
   github-release:
-    name: GitHub-only 18.0.0 release
+    name: GitHub-only 18.1.0 release
     if: inputs.github_only && inputs.channel == 'latest' && github.ref == 'refs/heads/main' && github.repository == 'HarrisonCN/sigilrail'
     needs: [prepare, attest]
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     concurrency:
-      group: sigilrail-github-only-v18.0.0
+      group: sigilrail-github-only-v18.1.0
       cancel-in-progress: false
     permissions:
       contents: write
@@ -115,7 +115,7 @@ jobs:
           cd "$RELEASE_DIR"
           version="$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
             select(.format == 1 and .commit == $sha and .repository == $repo and .channel == "latest") | .version |
-            select(. == "18.0.0")' release-manifest.json)"
+            select(. == "18.1.0")' release-manifest.json)"
           archive="winstonsayno-sigilrail-$version.tgz"
           test -f "$archive"
           expected="$(jq -er --arg filename "$archive" '
@@ -148,7 +148,13 @@ jobs:
             printf 'Verified provenance: %s sha256:%s\n' "$asset" "$digest"
           done
           manifest_hash="$(sha256sum release-manifest.json | cut -d ' ' -f 1)"
-          printf 'GitHub-only stable release by maintainer exception. No npm or container image publication.\n\nProduction qualification is not claimed. Gate A (72-hour dedicated-hardware fault-injection soak), Gate B (fixed-hardware baseline comparison), and Gate C (independent security review with high findings resolved) were expressly waived for this release. None was recorded as passed.\n\nSource: `%s`\n\nTarball SHA-256: `%s`\n\nManifest SHA-256: `%s`\n\n[Workflow run and artifact](%s/%s/actions/runs/%s/artifacts/%s).\n' \
+          # This authorization is only for 18.1.0, following the expected
+          # 18.0.0 GitHub Latest. Do not supersede an unexpected release.
+          current_latest() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+          }
+          test "$(current_latest)" = v18.0.0
+          printf 'GitHub-only stable release by maintainer exception for 18.1.0. No npm or container image publication.\n\nIncludes optional H2.2 cost attribution and generation approval, and experimental offline state proofs and ordered batch persistence. The batch experiment is not connected to the production execution path; no increase in admission capacity or verified performance multiplier is claimed.\n\nProduction qualification is not claimed. Gate A (72-hour dedicated-hardware fault-injection soak), Gate B (fixed-hardware baseline comparison), and Gate C (independent security review with high findings resolved) were expressly waived for this release. None was recorded as passed.\n\nSource: `%s`\n\nTarball SHA-256: `%s`\n\nManifest SHA-256: `%s`\n\n[Workflow run and artifact](%s/%s/actions/runs/%s/artifacts/%s).\n' \
             "$GITHUB_SHA" "$expected" "$manifest_hash" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" > release-notes.txt
           # Use a new directory each time: hashing the input or trusting API
           # asset metadata would not verify the actual uploaded bytes.
@@ -188,3 +194,6 @@ jobs:
               select((.isDraft | not) and (.isPrerelease | not) and .tagName == $tag and ([.assets[].name] == [$archive]))'
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           verify_uploaded_archive
+          test "$(current_latest)" = v18.0.0
+          gh release edit "$tag" --latest --repo "$GITHUB_REPOSITORY"
+          test "$(current_latest)" = "$tag"

@@ -113,6 +113,15 @@ container is published for this version; set the workload image explicitly
 if you intend to deploy a different build. The required Actions checks, exact source binding
 and artifact attestation are not waived.
 
+### 18.1.0 GitHub-only maintainer exception
+
+The maintainer explicitly waived A, B and C for this release only.
+The 72-hour dedicated-hardware soak, equivalent fixed-hardware performance
+comparison, and independent security audit are not recorded as passed.
+The exception is not production qualification and does not carry forward.
+Require the normal CI, exact source and signing workflow, artifact attestations
+and GitHub asset download verification. The npm and container channels are unchanged.
+
 ## v15 gates
 
 15.0.0 ships only when these hold in addition to the required checks (roadmap; status in
