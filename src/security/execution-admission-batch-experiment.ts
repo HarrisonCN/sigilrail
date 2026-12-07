@@ -120,3 +120,110 @@ export async function experimentActivateOriginalAdmissionBatch(
   }
   return outcomes;
 }
+
+type ReadingAnchor = Anchor & Pick<ReturnType<typeof bindExecutionAdmissionRecoveryAnchor>, 'head'>;
+type QueueSigner = Parameters<typeof experimentActivateOriginalAdmissionBatch>[4];
+
+/**
+ * Opt-in single-process FIFO candidate. Only trusted, already authenticated
+ * originals may be enqueued. No Gateway, HTTP handler, or execution route uses it.
+ */
+export function experimentQueueOriginalAdmissions(
+  local: LiveLocal, anchor: ReadingAnchor, retained: ExecutionAdmissionFloor, signer: QueueSigner, capacity = 8,
+) {
+  const { batchLimit } = anchor;
+  if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 8 ||
+      !Number.isSafeInteger(batchLimit) || batchLimit < 1 || batchLimit > 8) {
+    throw new Error('Invalid original queue bound');
+  }
+  type Slot = {
+    original: Original; resolve(outcome: OriginalOutcome): void; reject(error: Error): void; removeAbort(): void;
+  };
+  const pending: Slot[] = [], nonces = new Set<string>(), operations = new Set<string>();
+  let floor = executionAdmissionFloorV2.parse(retained);
+  let running = false, stopped = false;
+  const release = (slot: Slot) => {
+    slot.removeAbort();
+    nonces.delete(slot.original.nonce);
+    operations.delete(slot.original.claim.operationKey);
+  };
+  function close() {
+    stopped = true;
+    for (const slot of pending.splice(0)) {
+      release(slot);
+      slot.resolve({ status: 'not-committed' });
+    }
+  }
+  function schedule() {
+    if (stopped || running || !pending.length) return;
+    running = true;
+    queueMicrotask(() => { void drain(); });
+  }
+  async function drain() {
+    try {
+      while (!stopped && pending.length) {
+        const batch = pending.splice(0, batchLimit);
+        try {
+          const fresh = await anchor.head(floor);
+          const expected = executionAdmissionFloorV2.parse(fresh.payload.floor);
+          const observed = local.recoveryHistory(expected, 1).head;
+          if (expected.sequence !== observed.sequence || expected.digest !== observed.digest) {
+            throw new Error('Admission queue histories do not match');
+          }
+          floor = expected;
+          const results = stopped ? batch.map((): OriginalOutcome => ({ status: 'not-committed' })) :
+            await experimentActivateOriginalAdmissionBatch(local, anchor, expected, batch.map(s => s.original), signer);
+          // Keep close/cancellation authoritative even across the asynchronous handoff.
+          for (const [i, slot] of batch.entries()) {
+            const result = results[i]!;
+            let current = false;
+            if (result.status === 'activation-issued') {
+              try {
+                current = !stopped && !slot.original.signal.aborted && performance.now() < slot.original.deadlineMs &&
+                  slot.original.isEligible() === true && !stopped && !slot.original.signal.aborted &&
+                  performance.now() < slot.original.deadlineMs;
+              } catch { /* The original is no longer independently eligible. */ }
+            }
+            slot.resolve(result.status === 'activation-issued' && !current ? { status: 'consumed-without-activation' } : result);
+          }
+        } catch {
+          close();
+          for (const slot of batch) slot.reject(new Error('Admission original queue stopped; no activation returned'));
+        } finally { batch.forEach(release); }
+      }
+    } finally { running = false; schedule(); }
+  }
+  return {
+    close,
+    async enqueue(input: Original): Promise<OriginalOutcome> {
+      if (stopped) return Promise.reject(new Error('Admission original queue is closed'));
+      if (nonces.size >= capacity) return Promise.reject(new Error('Admission original queue is full'));
+      const claim = executionAdmissionClaim.parse(input.claim), nonce = executionAdmissionNonce.parse(input.nonce);
+      const { signal, deadlineMs } = input;
+      if (!Number.isFinite(deadlineMs)) return Promise.reject(new Error('Invalid original deadline'));
+      if (signal.aborted || performance.now() >= deadlineMs) return Promise.resolve({ status: 'not-committed' });
+      if (nonces.has(nonce) || operations.has(claim.operationKey)) return Promise.reject(new Error('Admission original already queued'));
+      const trustedEligibility = input.isEligible.bind(input);
+      const original = {
+        claim, nonce, signal, deadlineMs,
+        prior: input.prior === undefined ? undefined : executionAdmissionFloorV2.parse(input.prior),
+        isEligible: () => !stopped && trustedEligibility(),
+      };
+      return new Promise<OriginalOutcome>((resolve, reject) => {
+        const abort = () => {
+          const at = pending.indexOf(slot);
+          if (at === -1) return; // In flight: the original check suppresses activation.
+          pending.splice(at, 1);
+          release(slot);
+          resolve({ status: 'not-committed' });
+        };
+        const slot = { original, resolve, reject, removeAbort: () => signal.removeEventListener('abort', abort) };
+        nonces.add(nonce);
+        operations.add(claim.operationKey);
+        pending.push(slot);
+        signal.addEventListener('abort', abort, { once: true });
+        schedule();
+      });
+    },
+  };
+}
