@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Experimental: atomically persist bounded ordered admission batches and verify the independent acknowledgement. No live activation or default-path change. [Experiment and limits](docs/v18/admission-group-commit-xxii.md)
+
 - Added opt-in H2.2 strict workload cost and refusal attribution across the Gateway, Admission and independent Recovery Anchor. [Measurements and limits](docs/perf/h22-strict-attribution.md)
 
 ### Changed

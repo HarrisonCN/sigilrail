@@ -122,6 +122,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 Phase XXI 面向 18.1.0。H2.2 记录现有安全策略下的接纳、独立锚定及拒绝成本。[实测数据与架构决策](docs/perf/h22-strict-attribution.md)
 
+Phase XXII 增加[有序持久化批处理实验](docs/v18/admission-group-commit-xxii.md)，不接入生产请求路径，不发放执行许可。
+
 ## 后量子安全
 
 我们要做的是：**每条连接、每次调用和每份签名产物的信任，都能被独立核验。**

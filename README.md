@@ -124,6 +124,8 @@ For Docker, Helm, reverse proxies and deployment hardening, see the [deployment 
 
 Phase XXI targets 18.1.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
 
+Phase XXII also tests [ordered durable batches](docs/v18/admission-group-commit-xxii.md) offline from the production request path. It issues no execution permits.
+
 ## Post-quantum security
 
 The direction is **verifiable trust per connection, per caller and per artifact**. A configured algorithm matters
