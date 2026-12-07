@@ -49,3 +49,24 @@ compare peak memory by mode. The experiment demonstrates small
 independently verifiable proofs, not a startup improvement. It does not
 improve capacity. Demonstrating a bounded hot view and a secure
 independently anchored checkpoint remains a separate requirement.
+
+## Phase XXIII: persisted, read-only checkpoint
+
+`exportExecutionAdmissionStateCheckpoint` derives a canonical bounded
+checkpoint by the same complete signed replay, at the exact externally
+retained head. It compares the independently held index digest before writing
+a private, create-only artifact. The destination directory must be private and
+canonical. There is no replacement or rotation of the Admission database.
+
+`openExecutionAdmissionStateCheckpoint` needs only the checkpoint and the
+separately retained commitment digest. It checks encoding and bounds, ordered
+unique keys and sequences, entry count and terminal receipt digest, and
+reconstructs the exact independently pinned tree before returning
+`VerifiedPinnedCheckpoint`. The open step does not verify signatures again:
+it relies on the provenance of the pin from independent complete replay.
+The checkpoint discloses all retained operation and receipt digests and should
+remain in private custody. It is not a backup of signed receipts or a restore
+mechanism, does not assert freshness, and cannot authorize an execution.
+Proof lookups are logarithmic after opening, but open itself still reads and
+rehashes all bounded leaves. There is no incremental writer, runtime
+dependency, capacity increase or production performance claim.
