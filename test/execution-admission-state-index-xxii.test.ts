@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { buildExecutionAdmissionStateIndex, verifyExecutionAdmissionStateProof } from '../src/security/execution-admission-state-index.js';
+import { buildExecutionAdmissionStateIndex, exportExecutionAdmissionStateCheckpoint, openExecutionAdmissionStateCheckpoint, verifyExecutionAdmissionStateProof } from '../src/security/execution-admission-state-index.js';
 import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
+import { canonical } from '../src/security/pq-documents.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 
@@ -65,5 +66,31 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
       .toMatchObject({ kind: 'present', entry: { sequence: 514 } });
     expect(() => buildExecutionAdmissionStateIndex(successor, retainedFloor)).toThrow('exact external history head');
     expect(() => verifyExecutionAdmissionStateProof(baseline.commitmentDigest, h('4'), advanced.commitment, advanced.prove(h('4')))).toThrow('pin mismatch');
+
+    const checkpoint = join(dir, 'proof-checkpoint.json');
+    expect(() => exportExecutionAdmissionStateCheckpoint(successor, floor(fresh), baseline.commitmentDigest, checkpoint)).toThrow('pin mismatch');
+    expect(exportExecutionAdmissionStateCheckpoint(successor, floor(fresh), advanced.commitmentDigest, checkpoint))
+      .toEqual({ commitment: advanced.commitment, commitmentDigest: advanced.commitmentDigest });
+    expect(() => exportExecutionAdmissionStateCheckpoint(successor, floor(fresh), advanced.commitmentDigest, checkpoint)).toThrow(/EEXIST/);
+    const invalid = join(dir, 'incomplete-checkpoint.json');
+    const decoded = JSON.parse(readFileSync(checkpoint, 'utf8'));
+    decoded.entries.pop();
+    writeFileSync(invalid, canonical(decoded), { flag: 'wx', mode: 0o600 });
+    expect(() => openExecutionAdmissionStateCheckpoint(invalid, advanced.commitmentDigest)).toThrow('incomplete history');
+    const changed = join(dir, 'unmatched-checkpoint.json');
+    const modified = JSON.parse(readFileSync(checkpoint, 'utf8'));
+    modified.entries[0].receiptDigest = h('0');
+    writeFileSync(changed, canonical(modified), { flag: 'wx', mode: 0o600 });
+    expect(() => openExecutionAdmissionStateCheckpoint(changed, advanced.commitmentDigest)).toThrow('entries do not match pinned tree');
+    expect(() => openExecutionAdmissionStateCheckpoint(checkpoint, baseline.commitmentDigest)).toThrow('pin mismatch');
+    renameSync(successor.db, successor.db + '.offline');
+    renameSync(file, file + '.offline');
+    const reopened = openExecutionAdmissionStateCheckpoint(checkpoint, advanced.commitmentDigest);
+    expect(reopened.status).toBe('VerifiedPinnedCheckpoint');
+    for (const op of [h('2'), h('4'), h('5'), h('f')]) {
+      expect(reopened.prove(op)).toEqual(advanced.prove(op));
+      expect(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, op, reopened.commitment, reopened.prove(op)))
+        .toEqual(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, op, advanced.commitment, advanced.prove(op)));
+    }
   } finally { writer?.close(); rmSync(dir, { recursive: true, force: true }); }
 }, 90_000);
