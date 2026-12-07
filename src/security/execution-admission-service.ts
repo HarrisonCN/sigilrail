@@ -1,4 +1,4 @@
-import { catalogAuthority, generationApprovalPin } from './admission-generation-approval.js';
+import { catalogAuthority, generationApprovalPin, verifiedGenerationApprovalTime } from './admission-generation-approval.js';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -25,7 +25,9 @@ const config = z.object({
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
   v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional(),
     archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
-    generationApproval: z.object({ authorityFile: trustPath, documentFile: trustPath, retainedPinFile: trustPath }).strict().optional(),
+    generationApproval: z.object({ authorityFile: trustPath, documentFile: trustPath, retainedPinFile: trustPath,
+      maxAgeMs: z.number().int().min(1000).max(86_400_000).optional(),
+    }).strict().optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
@@ -84,6 +86,28 @@ export async function startExecutionAdmissionService(file: string) {
     if (archive && segmentStore) segmentStore.requireDetachedPrefix(archive.range.segments,
       { sequence: archive.range.last, digest: archive.range.receiptDigest }, archive.range.manifestDigest);
   } catch (error) { segmentStore?.close(); throw error; }
+  // The writer opened only after verifying the exact signed catalog, authority and retained pin.
+  // Expiry is a local activation requirement, not evidence that the offline authority is current.
+  const maxApprovalAgeMs = signedCatalog?.maxAgeMs;
+  const approvalStart = performance.now();
+  const approvalWallStart = Date.now();
+  const approvalAgeAtStart = approval && maxApprovalAgeMs !== undefined
+    ? approvalWallStart - verifiedGenerationApprovalTime(approval.document)
+    : undefined;
+  let approvalExpired = false;
+  function approvalFresh() {
+    if (maxApprovalAgeMs === undefined) return true;
+    if (approvalExpired || approvalAgeAtStart === undefined || approvalAgeAtStart < 0 ||
+        approvalAgeAtStart + performance.now() - approvalStart >= maxApprovalAgeMs ||
+        approvalAgeAtStart + Date.now() - approvalWallStart >= maxApprovalAgeMs) {
+      approvalExpired = true;
+      return false;
+    }
+    return true;
+  }
+  function requireFreshApproval() {
+    if (!approvalFresh()) throw new TrustHttpError(503, 'AdmissionGenerationApprovalExpired');
+  }
   const anchorPolicy = c.v2?.recoveryAnchor;
   let anchor: ReturnType<typeof bindExecutionAdmissionRecoveryAnchor> | undefined;
   let retainedAnchor: ExecutionAdmissionFloor | undefined;
@@ -162,6 +186,7 @@ export async function startExecutionAdmissionService(file: string) {
     let boundary = 'request';
     try {
       if (req.method === 'GET' && req.url === '/healthz') {
+        if (!approvalFresh()) return trustResponse(res, 503, { ok: false, problem: 'AdmissionGenerationApprovalExpired' });
         return anchorReady ? trustResponse(res, 200, { ok: true })
           : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
       }
@@ -189,6 +214,8 @@ export async function startExecutionAdmissionService(file: string) {
           return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
             input, floor, format, v2?.expectedMigrationDigest));
         }
+        boundary = 'generation-approval-freshness';
+        requireFreshApproval();
         if (!anchorReady) {
           boundary = 'anchor-readiness';
           throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
@@ -205,6 +232,8 @@ export async function startExecutionAdmissionService(file: string) {
           if (!before.complete) throw new Error('Bounded admission catch-up incomplete');
           const priorAnchor = before.floor;
           if (res.destroyed || req.socket.destroyed) return;
+          boundary = 'generation-approval-freshness';
+          requireFreshApproval();
           boundary = 'durable-admission';
           const decision = measure('admission', boundary, () => segmentStore.decide(input, floor, true));
           if (decision.disposition !== 'new' || !decision.receipt) throw new Error('Serialized admission did not create an exact receipt');
@@ -223,6 +252,8 @@ export async function startExecutionAdmissionService(file: string) {
           boundary = 'activation-attestation';
           const activation = measure('admission', boundary, () => attestExecutionAdmission(store.roots, privateKey,
             decision, nonce, 'claim', input, floor, format, v2?.expectedMigrationDigest));
+          boundary = 'generation-approval-freshness';
+          requireFreshApproval();
           return trustResponse(res, 200, activation);
         } catch (error) {
           if (continuous) {
@@ -233,10 +264,22 @@ export async function startExecutionAdmissionService(file: string) {
         } finally { anchoring = false; }
       }
       boundary = 'admission-lookup';
-      const decision = crossCheckHistorical(input, segmentStore ? segmentStore.decide(input, floor, claim)
+      const expiredClaim = claim && !approvalFresh();
+      const decision = crossCheckHistorical(input, segmentStore
+        ? segmentStore.decide(input, floor, claim, !expiredClaim)
         : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined));
+      if (expiredClaim && decision.disposition !== 'historical') {
+        boundary = 'generation-approval-freshness';
+        requireFreshApproval();
+      }
       // Ephemeral activation is emitted only after the required durable boundaries.
-      return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor, format, v2?.expectedMigrationDigest));
+      const activation = attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup',
+        input, floor, format, v2?.expectedMigrationDigest);
+      if (decision.disposition === 'new') {
+        boundary = 'generation-approval-freshness';
+        requireFreshApproval();
+      }
+      return trustResponse(res, 200, activation);
     } catch (error) {
       const status = error instanceof TrustHttpError ? error.status : error instanceof ExecutionAdmissionConflict ? 409 : 503;
       mark('admission', boundary, 'refused', status);

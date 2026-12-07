@@ -3,13 +3,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { claimExecutionAdmission, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
 import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, inspectExecutionAdmissionV2Generation, migrateExecutionAdmissionV2, openExecutionAdmissionV2, verifyExecutionAdmissionV2Generation } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
+import { trustRequest } from '../src/security/trust-service-io.js';
 import { cli, localCert, port, seal, sha } from './helpers/witness-deployment.js';
 
 it.skipIf(process.platform === 'win32')('rotates through three physical databases without reactivating historical operations', async () => {
@@ -141,11 +142,12 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, archivePins: [pin1] })).toThrow('original archive content pins');
     const signingKeyFile = join(dir, 'key.json'), service = join(dir, 'service.json');
     seal(signingKeyFile, key.privateKey);
-    seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
+    const provisionService = (maxAgeMs?: number) => seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
       scopes: [scope], witnessKeyDigest: hash(key.publicKey), retainedReceiptFile,
       claimTokenSha256: sha(write), readTokenSha256: sha(read),
       v2: { migrationReceiptFile, migrationDigest: migration.migrationDigest, archivePins,
-        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile } } });
+        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile, maxAgeMs } } });
+    provisionService();
     seal(floorFile, original.pin);
     await expect(startExecutionAdmissionService(service)).rejects.toThrow('retained floor');
     seal(floorFile, current.pin); seal(approvalFile, forged);
@@ -175,6 +177,48 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     seal(approvalFile, current.document);
     realServer = await startExecutionAdmissionService(service);
     expect((await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() })).disposition).toBe('historical');
+    await stop();
+
+    // Opt-in expiry is enforced by the actual HTTPS service on approved physical archive history.
+    const maxAgeMs = 60_000;
+    provisionService(maxAgeMs);
+    const approvedAt = current.document.payload.approvedAt as number;
+    const startTime = Date.now();
+    expect(startTime).toBeLessThan(approvedAt + maxAgeMs);
+    const simulatedClock = vi.spyOn(Date, 'now').mockReturnValue(startTime);
+    const health = { port: servicePort, caFile: tls.certFile, tokenFile: readerToken };
+    try {
+      realServer = await startExecutionAdmissionService(service);
+      await expect(trustRequest(health, '/healthz', 1024)).resolves.toEqual({ ok: true });
+      const newBeforeExpiry = claim(ADMISSION_SEGMENT_CAPACITY * 2 + 2);
+      expect(await claimExecutionAdmission(claimProfile, newBeforeExpiry)).toMatchObject({
+        disposition: 'new', receipt: { payload: { sequence: 1027 } },
+      });
+
+      simulatedClock.mockReturnValue(approvedAt + maxAgeMs);
+      await expect(trustRequest(health, '/healthz', 1024, undefined, 503)).resolves.toEqual({
+        ok: false, problem: 'AdmissionGenerationApprovalExpired',
+      });
+      const refused = claim(ADMISSION_SEGMENT_CAPACITY * 2 + 3);
+      await expect(claimExecutionAdmission(claimProfile, refused)).rejects.toThrow();
+      expect(await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() }))
+        .toEqual({ receipt: earlier, disposition: 'historical' });
+
+      simulatedClock.mockReturnValue(startTime + 1);
+      await expect(claimExecutionAdmission(claimProfile, refused)).rejects.toThrow();
+      await stop();
+
+      simulatedClock.mockReturnValue(approvedAt + maxAgeMs);
+      realServer = await startExecutionAdmissionService(service);
+      await expect(trustRequest(health, '/healthz', 1024, undefined, 503)).resolves.toMatchObject({
+        problem: 'AdmissionGenerationApprovalExpired',
+      });
+      await expect(claimExecutionAdmission(claimProfile, refused)).rejects.toThrow();
+      expect((await claimExecutionAdmission(claimProfile, { ...newBeforeExpiry, executionId: randomUUID() })).disposition)
+        .toBe('historical');
+    } finally { simulatedClock.mockRestore(); }
+    await stop();
+    expect(inspectExecutionAdmissionV2Generation(generation3).verifiedHead.sequence).toBe(1027);
   } finally {
     close();
     await stop();
