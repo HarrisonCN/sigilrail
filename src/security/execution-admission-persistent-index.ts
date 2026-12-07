@@ -1,8 +1,8 @@
 /** Offline signed-history projection. No admission, activation, or startup authorization. */
-import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
-import { requireRollbackJournal } from './durable-trust.js';
+import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { z } from 'zod';
 import { executionAdmissionFloorV2, MAX_V2_ADMISSIONS, type ExecutionAdmissionFloor } from './execution-admission.js';
 import { readExecutionAdmissionV2IndexEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
@@ -33,16 +33,12 @@ const parent = (key: string, bit: number, child: string, sibling: string): Node 
   right(key, bit) ? { kind: 'branch', bit, left: sibling, right: child } : { kind: 'branch', bit, left: child, right: sibling };
 
 function open(file: string, mode: 'create' | 'update' | 'read') {
-  const path = resolve(file), dir = dirname(path), uid = process.getuid?.(), st = lstatSync(dir);
-  if (uid === undefined || !st.isDirectory() || st.uid !== uid || (st.mode & 0o077) || realpathSync(dir) !== dir) {
-    throw new Error('Persistent admission index requires a private canonical directory');
-  }
   const sqlite = loadSqlite();
   if (!sqlite) throw new Error('Built-in SQLite is unavailable');
-  if (mode === 'create') closeSync(openSync(path, 'wx', 0o600));
+  const path = databasePath(file, mode === 'create');
   const check = () => {
     const f = lstatSync(path);
-    if (!f.isFile() || f.uid !== uid || (f.mode & 0o077) || f.nlink !== 1 || f.size > 8 * 1024 * 1024) {
+    if (!f.isFile() || f.uid !== process.getuid?.() || (f.mode & 0o077) || f.nlink !== 1 || f.size > 8 * 1024 * 1024) {
       throw new Error('Persistent admission index file is not private or exceeds its budget');
     }
     return f;
@@ -66,14 +62,14 @@ function getRoot(db: SqliteDatabase, expected: string) {
   if (schema.length !== 2 || schema.some((row, i) => row.type !== 'table' || row.sql !== [nodesDdl, rootDdl][i])) {
     throw new Error('Unexpected persistent admission index schema');
   }
-  const row = db.prepare('SELECT value FROM root WHERE id = 1 AND length(value) <= 1024').all()[0];
+  const row = db.prepare('SELECT value FROM root WHERE id = 1 AND length(CAST(value AS BLOB)) <= 1024').all()[0];
   const root = rootSchema.parse(JSON.parse(String(row?.value)));
   if (rootHash(root) !== digestHex.parse(expected)) throw new Error('Persistent admission index pin mismatch');
   return root;
 }
 
 function reader(db: SqliteDatabase) {
-  const select = db.prepare('SELECT value FROM nodes WHERE digest = ? AND length(value) <= 256');
+  const select = db.prepare('SELECT value FROM nodes WHERE digest = ? AND length(CAST(value AS BLOB)) <= 256');
   function get(digest: string) {
     const row = select.all(digest)[0];
     if (!row) throw new Error('Missing persistent admission index node');
@@ -109,6 +105,7 @@ function reader(db: SqliteDatabase) {
 export function projectPersistentAdmissionIndex(
   file: string, source: ExecutionAdmissionV2Store, head: ExecutionAdmissionFloor, previousPin?: string,
 ) {
+  if (resolve(file) === resolve(source.db)) throw new Error('Persistent admission index must not use the admission source path');
   const history = readExecutionAdmissionV2IndexEntries(source, head);
   const db = open(file, previousPin === undefined ? 'create' : 'update');
   try {

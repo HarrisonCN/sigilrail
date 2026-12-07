@@ -41,6 +41,7 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
     const retainedFloor = floor(last);
     const baseline = buildExecutionAdmissionStateIndex(source, retainedFloor);
     const persistent = join(dir, 'persistent.db');
+    expect(() => projectPersistentAdmissionIndex(source.db, source, retainedFloor)).toThrow('admission source path');
     const initial = projectPersistentAdmissionIndex(persistent, source, retainedFloor);
     expect(initial.inserted).toBe(513);
     const previousGap = provePersistentAdmissionIndex(persistent, initial.pin, h('4'));

@@ -101,3 +101,7 @@ head for a new projection pass; if initialization is interrupted, recreate the
 sidecar at a new path from signed history. An independently signed checkpoint
 publisher, startup replay reduction, and in-transaction authorization remain
 unimplemented. Do not use any result from this projection to grant execution.
+If an update commits but its returned pin was not retained, the previous pin
+fails closed on that sidecar. Rebuild at a new path from an independently
+retained exact signed source head; do not adopt a pin read only from the
+untrusted sidecar. There is no cross-custodian atomic publication in this format.
