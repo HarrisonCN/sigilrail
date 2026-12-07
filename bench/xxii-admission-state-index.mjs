@@ -1,0 +1,85 @@
+/** Compare two complete native-signed history reads on the same local dataset. */
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { cpus, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import {
+  executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission,
+} from '../src/security/execution-admission.ts';
+import { migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.ts';
+import { buildExecutionAdmissionStateIndex, verifyExecutionAdmissionStateProof } from '../src/security/execution-admission-state-index.ts';
+import { hybridKeygen } from '../src/security/pq.ts';
+import { hash } from '../src/security/witness-v2.ts';
+
+const count = Number(process.argv[2]);
+if (![1024, 2048].includes(count) || process.platform === 'win32') {
+  throw new Error('Usage: node --import tsx bench/xxii-admission-state-index.mjs 1024|2048 (POSIX)');
+}
+const dir = mkdtempSync(join(realpathSync(tmpdir()), 'sigilrail-state-index-bench-'));
+const measure = fn => {
+  const cpu = process.cpuUsage(), start = performance.now(), value = fn();
+  const elapsed = process.cpuUsage(cpu);
+  return { wallMs: performance.now() - start, cpuMs: (elapsed.user + elapsed.system) / 1000, value };
+};
+try {
+  const key = hybridKeygen('ml-dsa-65', 'native'), stream = randomUUID();
+  const scope = { stream, tenant: 'bench', domain: 'workload', subject: 'caller', workload: 'operation',
+    operation: 'inventory.lookup', protocol: 'connect' };
+  const roots = { stream, publicKey: key.publicKey, witnessId: 'index-benchmark' };
+  const legacy = { roots, scopes: [scope], db: join(dir, 'v1.db') };
+  const claim = i => ({ ...scope, operationKey: hash({ i }), requestDigest: hash({ request: i }), executionId: randomUUID() });
+  const expectedKey = hash({ i: count - 1 }), missingKey = hash({ i: count });
+  const floorOf = receipt => ({ sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) });
+  initializeExecutionAdmission(legacy);
+  const original = executionAdmissionTransaction(legacy, claim(0), undefined, key.privateKey).receipt;
+  const migrationFloor = floorOf(original);
+  const base = { ...legacy, db: join(dir, 'v2.db'), migrationFloor };
+  const { migrationDigest: expectedMigrationDigest } = migrateExecutionAdmissionV2(base, legacy.db, key.privateKey);
+  const cfg = { ...base, expectedMigrationDigest };
+  const builder = openExecutionAdmissionV2(cfg, key.privateKey);
+  let head;
+  try {
+    let last = original;
+    for (let i = 1; i < count; i++) {
+      const current = builder.decide(claim(i), undefined, true);
+      assert.equal(current.disposition, 'new');
+      assert.equal(current.receipt.payload.sequence, i + 1);
+      last = current.receipt;
+    }
+    head = floorOf(last);
+  } finally { builder.close(); }
+  const exact = { ...cfg, retainedFloor: head };
+  const passes = [];
+  for (const mode of ['reopen', 'index', 'index', 'reopen', 'reopen', 'index']) {
+    if (mode === 'reopen') {
+      const run = measure(() => {
+        const writer = openExecutionAdmissionV2(exact, key.privateKey);
+        try { return writer.status(); } finally { writer.close(); }
+      });
+      assert.equal(run.value.sequence, count);
+      passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs });
+    } else {
+      const run = measure(() => buildExecutionAdmissionStateIndex(exact, head));
+      const { commitment, commitmentDigest, prove } = run.value;
+      const member = prove(expectedKey), absent = prove(missingKey);
+      // The fixture uses the newly derived commitment as the known verifier
+      // expectation. This does not model production independent custody.
+      const checks = measure(() => {
+        for (let i = 0; i < 128; i++) {
+          const result = verifyExecutionAdmissionStateProof(commitmentDigest, expectedKey, commitment, member);
+          assert.equal(result.kind, 'present');
+          assert.equal(result.entry.receiptDigest, head.digest);
+          assert.equal(verifyExecutionAdmissionStateProof(commitmentDigest, missingKey, commitment, absent).kind, 'absent');
+        }
+      });
+      passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs, proofChecks: 256, proofCheckWallMs: checks.wallMs,
+        membershipBytes: Buffer.byteLength(JSON.stringify(member)), nonMembershipBytes: Buffer.byteLength(JSON.stringify(absent)) });
+    }
+  }
+  console.log(JSON.stringify({ records: count, host: cpus()[0]?.model, node: process.version, openssl: process.versions.openssl,
+    commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    databaseBytes: statSync(cfg.db).size, processPeakRssKiBOnLinux: process.resourceUsage().maxRSS, passes,
+    scope: 'shared-host full signed replay, one workstream per process, no per-mode isolated RSS or production claims' }, null, 2));
+} finally { rmSync(dir, { recursive: true, force: true }); }

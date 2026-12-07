@@ -1,0 +1,69 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { buildExecutionAdmissionStateIndex, verifyExecutionAdmissionStateProof } from '../src/security/execution-admission-state-index.js';
+import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
+import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
+import { hybridKeygen } from '../src/security/pq.js';
+import { hash } from '../src/security/witness-v2.js';
+
+it.skipIf(process.platform === 'win32')('binds exact historical membership and ordered gaps to a complete signed replay across physical cutover', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-state-index-'));
+  let writer: ReturnType<typeof openExecutionAdmissionV2> | undefined;
+  try {
+    const key = hybridKeygen('ml-dsa-65', 'native'), stream = randomUUID();
+    const scope = { stream, tenant: 'tenant', domain: 'workload', subject: 'caller', workload: 'operation',
+      operation: 'inventory.lookup', protocol: 'connect' as const };
+    const roots = { stream, publicKey: key.publicKey, witnessId: 'independent-dispatch' };
+    const v1 = { db: join(dir, 'v1.db'), roots, scopes: [scope] };
+    const claim = (operationKey: string) => ({ ...scope, operationKey, requestDigest: hash({ operationKey }), executionId: randomUUID() });
+    const h = (n: string) => n.repeat(64);
+    const floor = (receipt: ExecutionAdmissionReceipt) => ({ sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) });
+    initializeExecutionAdmission(v1);
+    const legacy = executionAdmissionTransaction(v1, claim(h('2')), undefined, key.privateKey).receipt!;
+    const migrationFloor = floor(legacy);
+    const v2 = { ...v1, db: join(dir, 'source.db'), migrationFloor };
+    const migrated = migrateExecutionAdmissionV2(v2, v1.db, key.privateKey);
+    const source = { ...v2, expectedMigrationDigest: migrated.migrationDigest };
+    writer = openExecutionAdmissionV2(source, key.privateKey);
+    const first = writer.decide(claim(h('6')), undefined, true).receipt!;
+    let last = first;
+    for (let i = 2; i <= ADMISSION_SEGMENT_CAPACITY; i++) {
+      last = writer.decide(claim('b' + i.toString(16).padStart(63, '0')), undefined, true).receipt!;
+    }
+    writer.close();
+    writer = undefined;
+    const retainedFloor = floor(last);
+    const baseline = buildExecutionAdmissionStateIndex(source, retainedFloor);
+    const file = join(dir, 'segment.json');
+    const pin = { file, digest: exportDetachedAdmissionV2Segment(source, 1, file).digest };
+    const successor = { ...source, db: join(dir, 'successor.db'), retainedFloor, archivePins: [pin] };
+    activateExecutionAdmissionV2Archive({ ...source, retainedFloor, archivePins: [pin] }, successor.db);
+    const index = buildExecutionAdmissionStateIndex(successor, retainedFloor);
+    expect(index.commitmentDigest).toBe(baseline.commitmentDigest);
+    const verify = (op: string, proof = index.prove(op)) =>
+      verifyExecutionAdmissionStateProof(baseline.commitmentDigest, op, index.commitment, proof);
+    expect(verify(h('2'))).toEqual({ kind: 'present', entry: { operationKey: h('2'), sequence: 1, receiptDigest: floor(legacy).digest } });
+    expect(verify(h('6'))).toEqual({ kind: 'present', entry: { operationKey: h('6'), sequence: 2, receiptDigest: floor(first).digest } });
+    expect(verify(last.payload.operationKey)).toMatchObject({ kind: 'present', entry: { sequence: 513 } });
+    for (const gap of ['0', '4', 'f']) expect(verify(h(gap))).toEqual({ kind: 'absent' });
+    expect(() => verify(h('5'), index.prove(h('2')))).toThrow('Invalid admission membership proof');
+    expect(() => verify(h('6'), index.prove(h('4')))).toThrow('Invalid admission nonmembership proof');
+    expect(() => verifyExecutionAdmissionStateProof(h('0'), h('4'), index.commitment, index.prove(h('4')))).toThrow('pin mismatch');
+    expect(() => buildExecutionAdmissionStateIndex(successor, floor(first))).toThrow('exact external history head');
+    expect(() => buildExecutionAdmissionStateIndex({ ...successor, archivePins: [] }, retainedFloor)).toThrow();
+    writer = openExecutionAdmissionV2(successor, key.privateKey);
+    const fresh = writer.decide(claim(h('4')), undefined, true).receipt!;
+    writer.close();
+    writer = undefined;
+    const advanced = buildExecutionAdmissionStateIndex(successor, floor(fresh));
+    expect(advanced.commitmentDigest).not.toBe(baseline.commitmentDigest);
+    expect(verifyExecutionAdmissionStateProof(advanced.commitmentDigest, h('4'), advanced.commitment, advanced.prove(h('4'))))
+      .toMatchObject({ kind: 'present', entry: { sequence: 514 } });
+    expect(() => buildExecutionAdmissionStateIndex(successor, retainedFloor)).toThrow('exact external history head');
+    expect(() => verifyExecutionAdmissionStateProof(baseline.commitmentDigest, h('4'), advanced.commitment, advanced.prove(h('4')))).toThrow('pin mismatch');
+  } finally { writer?.close(); rmSync(dir, { recursive: true, force: true }); }
+}, 90_000);

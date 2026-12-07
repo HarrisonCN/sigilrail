@@ -277,6 +277,27 @@ export function verifyExecutionAdmissionV2Generation(input: V2Store, expectedCat
   return { ...evidence, status: 'MatchedExternalPin' as const };
 }
 
+/** Exact, quiescent signed replay for the experimental offline historical index. */
+export function readExecutionAdmissionV2IndexEntries(input: V2Store, expectedHead: ExecutionAdmissionFloor) {
+  const cfg = structuredClone(input);
+  digestHex.parse(cfg.expectedMigrationDigest);
+  const head = executionAdmissionFloorV2.parse(expectedHead);
+  const { db, checkIdentity } = open(cfg.db, false, true);
+  try {
+    db.exec('BEGIN');
+    checkIdentity();
+    const state = replay(db, cfg);
+    requireFloor(state, head);
+    if (state.entries.length !== head.sequence) throw new Error('Admission index requires an exact external history head');
+    const entries = state.entries.map(({ receipt, digest }) => ({
+      operationKey: receipt.payload.operationKey, sequence: receipt.payload.sequence, receiptDigest: digest,
+    }));
+    checkIdentity();
+    db.exec('COMMIT');
+    return { admissionRoot: state.migration.payload.v1Root, migrationDigest: state.migrationDigest, head, entries };
+  } finally { db.close(); }
+}
+
 /** Offline extraction: copy the original signed seal and its records from a fully verified, quiescent V2 source. */
 export function readExecutionAdmissionV2Segment(cfg: V2Store, segment: number): DetachedAdmissionV2Segment {
   if (!Number.isSafeInteger(segment) || segment < 1 || segment > MAX_SEGMENTS || !cfg.expectedMigrationDigest) {
