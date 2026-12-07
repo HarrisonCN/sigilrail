@@ -248,3 +248,35 @@ The detailed samples retain distinct offer, timing, outcome and refusal
 events. The run does not attribute all processes or storage/network
 costs, test sustained/mixed-tenant profiles, or establish a production
 capacity ceiling, speedup ratio or release gate.
+
+### H2.4 · Current-main strict diagnostic (Phase XXIII)
+
+- **Baseline:** `719e68310c512fa2cc44bf920af8e313623a5ccb`. SHA-256 of lockfile:
+  `aa366d620bc9ae611277bf377c7ea4ecbd9a9280b2114e4d1cee6369d4f5ab81`.
+  Shared Linux x64 host, AMD EPYC 9V74, Node 24.22.3, OpenSSL 3.5.9,
+  SQLite 3.54.1. No candidate or security-policy change.
+- One traced strict fixture per profile, 2 warm-ups and 8 measured offers
+  per protocol. Same command as H2.3; run order: open 2, 4, 8, closed 4,
+  open 1. No production traffic. The host was not reserved and unrelated
+  checks could contend for resources.
+
+| Profile | Success / offered | Expected refusal / unexpected error | Connect / GraphQL success P99 (ms) | Fixture result |
+|---|---:|---:|---:|---|
+| Open 1/s | 16 / 16 | 0 / 0 | 50.635 / 46.272 | Passed |
+| Open 2/s | 16 / 16 | 0 / 0 | 54.993 / 103.086 | Passed |
+| Open 4/s | 14 / 16 | 0 / 2 | 47.67 / 48.774 | Failed |
+| Open 8/s | 7 / 16 | 0 / 9 | 74.854 / 63.787 | Failed |
+| Closed width 4 | 1 / 16 | 10 / 5 | 56.741 / n/a | Failed |
+
+All 80 offers reached the driver dispatch with zero drops; this does not
+mean all were admitted or produced an upstream side effect. Exact anchor
+floor and audit catch-up were verified in all five profiles. Open 4/s and
+8/s returned 503s, including traced Anchor advance rate limiting. Closed
+width four returned documented busy refusals (429) and unexpected proof
+budget responses (403). No budget was raised or bypassed.
+
+The H2.4 queue candidate remains outside the Gateway production route,
+so this is not a before/after comparison. With at most eight successes
+per protocol, P99 is a sample maximum, not a population tail estimate.
+No sustained capacity, performance gain, or dedicated-hardware gate
+is claimed.
