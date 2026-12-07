@@ -26,3 +26,26 @@ receipt digests. Nothing here issues, renews or dispatches an admission. There
 is no network API, serving index, pruning, write integration, new capacity,
 faster restart claim or change to retention/anchoring requirements. Full
 bounded replay still runs when the index is built.
+
+## Signed-history component probe
+
+Run `node --import tsx bench/xxii-admission-state-index.mjs 1024` or
+`node --import tsx bench/xxii-admission-state-index.mjs 2048`.
+Each size uses one migrated signed V1 receipt and the remaining real
+signed V2 receipts in SQLite, evaluates both full replays against the
+same exact head, and alternates the order over three pairs. No persistent
+index, trusted checkpoint skip, or authorizing service call is involved.
+
+| Signed receipts | Existing reopen wall, median | Full index build wall, median | Membership / nonmembership proof |
+|---:|---:|---:|---:|
+| 1,024 | 452.90 ms | 457.68 ms | 918 / 1,813 bytes |
+| 2,048 | 902.34 ms | 901.16 ms | 986 / 1,948 bytes |
+
+Shared Linux AMD EPYC 9V74, Node 24.22.3, source instrumentation commit
+`ffebaffbc3b7ccaf4b5060758d050b43a0777df0`. Median CPU for reopen and
+index: 515.36 / 501.74 ms at 1,024 and 968.60 / 986.66 ms at 2,048.
+Process peak RSS includes data setup and both modes, so it does not
+compare peak memory by mode. The experiment demonstrates small
+independently verifiable proofs, not a startup improvement. It does not
+improve capacity. Demonstrating a bounded hot view and a secure
+independently anchored checkpoint remains a separate requirement.
