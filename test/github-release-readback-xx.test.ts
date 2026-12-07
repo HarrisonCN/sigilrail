@@ -13,7 +13,10 @@ it('requires a downloaded archive digest match before and after draft promotion'
   expect(checkpoints).toHaveLength(2);
   expect(checkpoints[0]!.index).toBeLessThan(promote);
   expect(checkpoints[1]!.index).toBeGreaterThan(promote);
-  expect(workflow).toContain('select(. == "18.0.0")');
+  expect(workflow).toContain('select(. == "18.1.0")');
+  expect(workflow).not.toContain('select(. == "18.0.0")');
+  const setLatest = workflow.indexOf('gh release edit "$tag" --latest --repo');
+  expect(setLatest).toBeGreaterThan(checkpoints[1]!.index!);
 });
 
 it.skipIf(process.platform !== 'linux')('hashes fresh downloaded bytes and fails closed on mismatch or download error', () => {
@@ -27,11 +30,11 @@ it.skipIf(process.platform !== 'linux')('hashes fresh downloaded bytes and fails
     const script = [
       'set -euo pipefail',
       'cd "$RUNNER_TEMP"',
-      'tag=v18.0.0 archive=package.tgz GITHUB_REPOSITORY=HarrisonCN/sigilrail',
+      'tag=v18.1.0 archive=package.tgz GITHUB_REPOSITORY=HarrisonCN/sigilrail',
       // Model only the transport. SHA-256, Bash failure handling, and workspace
       // isolation are exercised by the actual workflow implementation.
       'timeout() { shift; "$@"; }',
-      'gh() { [[ "$*" == "release download v18.0.0 --repo HarrisonCN/sigilrail --pattern package.tgz --dir "* ]]; [[ ! -e "${!#}/package.tgz" ]]; [[ "$MODE" != "unavailable" ]] || return 7; printf %s "$DOWNLOADED" > "${!#}/package.tgz"; }',
+      'gh() { [[ "$*" == "release download v18.1.0 --repo HarrisonCN/sigilrail --pattern package.tgz --dir "* ]]; [[ ! -e "${!#}/package.tgz" ]]; [[ "$MODE" != "unavailable" ]] || return 7; printf %s "$DOWNLOADED" > "${!#}/package.tgz"; }',
       fn,
       'verify_uploaded_archive',
     ].join('\n');

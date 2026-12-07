@@ -1,6 +1,6 @@
 {
   "name": "@winstonsayno/mcp-gateway",
-  "version": "18.0.0",
+  "version": "18.1.0",
   "sigilrailDistribution": {
     "stableRegistryVersion": "17.1.2",
     "operatorImageTag": "18.0.0-rc.4"
