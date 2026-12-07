@@ -681,6 +681,67 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey, 
       return { head: { sequence: head.receipt.payload.sequence, digest: head.digest },
         receipts: state.entries.slice(prior.sequence, prior.sequence + limit).map(entry => structuredClone(entry.receipt)) };
     },
+    /**
+     * Experimental atomic local persistence only. Never creates an activation.
+     * Caller must own the already-authorized originals and use an exact independently
+     * verified floor; no service route currently calls this method.
+     */
+    commitFreshBatch(input: readonly ExecutionAdmissionClaim[], expected: ExecutionAdmissionFloor): ExecutionAdmissionReceipt[] {
+      checkStore();
+      if (!Array.isArray(input) || input.length < 1 || input.length > 8) throw new Error('Admission batch outside experimental bounds');
+      const start = executionAdmissionFloorV2.parse(expected);
+      if (start.sequence !== state.entries.length) throw new Error('Admission batch does not extend the local head');
+      requireFloor(state, start);
+      const offset = state.entries.length - floor.sequence;
+      if (offset + input.length > MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY ||
+          state.entries.length + input.length > MAX_V2_ADMISSIONS) throw new Error('Admission V2 history capacity reached');
+      const claims = Array.from(input, inputClaim => executionAdmissionClaim.parse(inputClaim));
+      const operations = new Set<string>();
+      for (const claim of claims) {
+        if (!admissionScopeAllowed(cfg, claim) || operations.has(claim.operationKey) || state.byOperation.has(claim.operationKey)) {
+          throw new ExecutionAdmissionConflict('Admission batch requires distinct fresh scoped operations');
+        }
+        operations.add(claim.operationKey);
+      }
+
+      const rows: Entry[] = [];
+      let previous = state.entries.at(-1)!;
+      let manifestHead = state.manifestHead;
+      let seal: Signed<Seal> | undefined;
+      for (const [i, claim] of claims.entries()) {
+        const now = Date.now();
+        if (now < previous.receipt.payload.observedAt) throw new Error('Clock is behind retained admission');
+        const next = entry(issueExecutionAdmissionReceiptV2({ ...claim, format: 2, witnessId: cfg.roots.witnessId,
+          sequence: start.sequence + i + 1, previousReceiptDigest: previous.digest, observedAt: now,
+          migrationDigest: state.migrationDigest, sealedSegmentDigest: manifestHead }, cfg.roots, key));
+        rows.push(next);
+        if ((offset + i + 1) % ADMISSION_SEGMENT_CAPACITY === 0) {
+          const prefix = state.entries.slice(state.entries.length - (ADMISSION_SEGMENT_CAPACITY - rows.length));
+          seal = signed(sealBody(state, state.sealed + 1, [...prefix, ...rows]), SEGMENT_DOMAIN, key);
+          manifestHead = hash(seal);
+        }
+        previous = next;
+      }
+      try {
+        db.exec('BEGIN EXCLUSIVE');
+        const insert = db.prepare('INSERT INTO admission_records VALUES (?, ?)');
+        for (const row of rows) insert.run(row.receipt.payload.sequence, canonical(row.receipt));
+        if (seal) db.prepare('INSERT INTO admission_seals VALUES (?, ?)').run(seal.payload.segment, canonical(seal));
+        db.exec('COMMIT');
+        checkIdentity();
+        for (const row of rows) append(state, row);
+        if (seal) {
+          state.sealed++;
+          state.manifestHead = manifestHead!;
+          state.manifestDigests.push(manifestHead!);
+        }
+      } catch (error) {
+        failed = true;
+        try { db.exec('ROLLBACK'); } catch { /* An ambiguous commit must not issue an activation. */ }
+        throw error;
+      }
+      return rows.map(row => structuredClone(row.receipt));
+    },
     decide(q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor, write = false,
       allowNew = true): ExecutionAdmissionDecision {
       checkStore();

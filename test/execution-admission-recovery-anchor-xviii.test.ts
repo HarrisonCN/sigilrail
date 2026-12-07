@@ -11,12 +11,13 @@ import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2
 import { migrateExecutionAdmissionService } from '../src/security/execution-admission-service.js';
 import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
   initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
+import { experimentConfirmAdmissionBatch } from '../src/security/execution-admission-batch-experiment.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-const modes = ['subprocess', 'live-in-process', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
+const modes = ['subprocess', 'live-in-process', 'live-group-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
 it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
@@ -48,13 +49,13 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const migration = migrateExecutionAdmissionService(file, legacy.db);
     const writer = openExecutionAdmissionV2({ ...legacy, db, migrationFloor, expectedMigrationDigest: migration.migrationDigest }, signer.privateKey);
     const batching = mode === 'batch-experiment';
-    const count = batching ? 9 : 3;
+    const liveGroup = mode === 'live-group-experiment';
+    const count = liveGroup ? 1 : batching ? 9 : 3;
     let records;
     try { records = Array.from({ length: count }, (_unused, i) => i + 1).map(i => writer.decide(claim(i), undefined, true).receipt!); }
     finally { writer.close(); }
     const [genesis, next, tip] = records;
     const genesisFloor = { sequence: 2, digest: executionAdmissionReceiptDigest(genesis!) };
-    const tipFloor = { sequence: 4, digest: executionAdmissionReceiptDigest(tip!) };
     const custody = join(dir, 'custody');
     mkdirSync(custody, { mode: 0o700 });
     const configFile = join(custody, 'service.json'), reader = join(custody, 'reader.json'), submit = join(custody, 'submit.json');
@@ -72,7 +73,7 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     seal(configFile, { pin, db: anchorDb, signingKeyFile: anchorKeyFile, genesisReceiptFile, port: endpoint.port, tls: anchorTls,
       submitTokenSha256: sha(submitToken), readTokenSha256: sha(readToken) });
     seal(reader, { pin, endpoint }); seal(submit, { pin, endpoint: submitEndpoint });
-    if (mode !== 'live-in-process') {
+    if (mode !== 'live-in-process' && !liveGroup) {
       expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', configFile, '--json')).toMatchObject({ ok: true, floor: genesisFloor });
     } else {
       expect(initializeExecutionAdmissionRecoveryAnchor(configFile)).toEqual(genesisFloor);
@@ -80,13 +81,77 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const stale = join(custody, 'stale.db');
     copyFileSync(anchorDb, stale);
     async function launch() {
-      if (mode === 'live-in-process') { server = await startExecutionAdmissionRecoveryAnchor(configFile); return; }
+      if (mode === 'live-in-process' || liveGroup) { server = await startExecutionAdmissionRecoveryAnchor(configFile); return; }
       const current = child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', configFile, '--json']);
       await new Promise<void>((ready, reject) => {
         createInterface({ input: current.stdout! }).once('line', line => JSON.parse(line).ok ? ready() : reject(new Error('Anchor refused startup')));
         current.once('error', reject); current.once('exit', () => reject(new Error('Anchor stopped')));
       });
     }
+    if (liveGroup) {
+      await launch();
+      const options = { ...legacy, db, migrationFloor, expectedMigrationDigest: migration.migrationDigest };
+      const local = openExecutionAdmissionV2(options, signer.privateKey);
+      const originalA = claim(2), originalB = claim(3), originalC = claim(4), originalD = claim(5);
+      const remote = { batchLimit: 8, advance: (floor: typeof genesisFloor, receipts: unknown[]) =>
+        advanceExecutionAdmissionRecoveryAnchor(submit, floor, receipts) };
+      let provenTip: typeof genesisFloor;
+      try {
+        expect(() => local.commitFreshBatch([originalA, originalA], genesisFloor)).toThrow('distinct fresh');
+        expect(local.status().sequence).toBe(genesisFloor.sequence);
+        expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
+        const first = await experimentConfirmAdmissionBatch(local, remote, genesisFloor, [originalA, originalB]);
+        expect(first).toMatchObject({ status: 'confirmed', count: 2, floor: { sequence: 4 } });
+        expect(first).not.toHaveProperty('activation');
+        if (first.status !== 'confirmed') throw new Error('Exact batch confirmation required');
+        const prior = first.floor;
+        const lost = await experimentConfirmAdmissionBatch(local, {
+          ...remote,
+          async advance(floor, receipts) {
+            // Real remote commit and authenticated acknowledgement; model losing
+            // only the original handler's response after that durable boundary.
+            await remote.advance(floor, receipts);
+            throw new Error('Fixture: acknowledgement not delivered to original handler');
+          },
+        }, prior, [originalC, originalD]);
+        expect(lost).toEqual({ status: 'locally-consumed-not-confirmed', count: 2 });
+        expect(lost).not.toHaveProperty('activation');
+        const history = local.recoveryHistory(prior, 8);
+        expect(history.receipts).toHaveLength(2);
+        provenTip = history.head;
+        expect((await remote.advance(prior, history.receipts)).payload.disposition).toBe('historical');
+        await expect(experimentConfirmAdmissionBatch(local, remote, provenTip, [originalC]))
+          .rejects.toThrow('distinct fresh');
+      } finally { local.close(); }
+      await closePeer();
+      await launch();
+      expect((await fetchExecutionAdmissionRecoveryAnchor(reader, provenTip!)).payload.floor).toEqual(provenTip!);
+      const recovered = openExecutionAdmissionV2({ ...options, retainedFloor: provenTip! }, signer.privateKey);
+      try {
+        expect(recovered.status().sequence).toBe(6);
+        for (const original of [originalA, originalB, originalC, originalD]) {
+          expect(recovered.decide(original, undefined, true)).toMatchObject({ disposition: 'historical',
+            receipt: { payload: { executionId: original.executionId } } });
+        }
+        // Exercise the real segment-seal boundary in the same writer. This
+        // portion is local durability only; the anchor stays at provenTip.
+        let localFloor = provenTip!;
+        for (let i = 6; i <= 511; i++) {
+          const receipt = recovered.decide(claim(i), localFloor, true).receipt!;
+          localFloor = { sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) };
+        }
+        const crossing = recovered.commitFreshBatch([claim(512), claim(513), claim(514)], localFloor);
+        expect(crossing.map(r => r.payload.sequence)).toEqual([513, 514, 515]);
+        expect(crossing[0]!.payload).toMatchObject({ sealedSegmentDigest: null });
+        expect(crossing[1]!.payload).toMatchObject({ sealedSegmentDigest: recovered.status().manifestHead });
+        expect(recovered.status().sealedSegments).toBe(1);
+      } finally { recovered.close(); }
+      const sealed = openExecutionAdmissionV2({ ...options, retainedFloor: provenTip! }, signer.privateKey);
+      try { expect(sealed.status()).toMatchObject({ sequence: 515, sealedSegments: 1 }); }
+      finally { sealed.close(); }
+      return;
+    }
+    const tipFloor = { sequence: 4, digest: executionAdmissionReceiptDigest(tip!) };
     if (batching) {
       const expected = { sequence: 10, digest: executionAdmissionReceiptDigest(records.at(-1)!) };
       const requests = records.slice(1);
