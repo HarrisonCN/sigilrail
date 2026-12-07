@@ -210,3 +210,41 @@ production source. No broader security equivalence or E2E speedup claim.
 ### H2.2 · Strict execution attribution
 
 [Paired load, refusal evidence and component measurements](h22-strict-attribution.md).
+
+### H2.3 traced baseline replay (Phase XXII)
+
+- **Baseline:** `b6321dcfb3391d39947f04ca2d18ec126c760715` (clean production
+  runtime, no candidate); lockfile SHA-256
+  `3f8736b1c520ba925ea8b9237c4cebbdfbd01f42e83223ae0852362fbbbfe2da`.
+  Trace enabled in the strict local fixture. Shared Linux x64 host,
+  AMD EPYC 9V74, Node 24.22.3, OpenSSL 3.5.9, SQLite 3.54.1. All five
+  profiles were launched serially; the cloud host was not reserved and
+  short concurrent correctness checks may contend for resources.
+- Command: `node bench/h2-strict-concurrent.mjs --mode open --rate 4 --concurrency 4 --samples 8 --trace --out open4.json`.
+  Repeat for open rates 1, 2 and 8; use mode closed without rate for
+  the width-four closed case. All offered jobs were dispatched; no
+  driver drops. Each profile was a single 16-offer pilot.
+
+| Profile | Success / offered | Expected refusal / unexpected error | Connect / GraphQL success P99 (ms) | Fixture result |
+|---|---:|---:|---:|---|
+| Open 1/s | 16 / 16 | 0 / 0 | 83.066 / 46.492 | Passed |
+| Open 2/s | 16 / 16 | 0 / 0 | 66.958 / 73.683 | Passed |
+| Open 4/s | 16 / 16 | 0 / 0 | 74.310 / 52.958 | Passed |
+| Open 8/s | 7 / 16 | 0 / 9 | 63.780 / 46.277 | Failed (503) |
+| Closed width 4 | 2 / 16 | 9 / 5 | 74.528 / 64.897 | Failed (429 and 403) |
+
+The open 8/s trace associated 8 of 9 errors with the Anchor advance
+budget (2 after durable local admission and 6 during reconciliation),
+and 1 with the Admission role budget. The closed run reported 9
+single-owner busy refusals (429); the 5 responses at 403 were
+correlated to the Gateway proof budget. All five reported exact signed
+floor and audit catch-up, but the failing fixtures did not pass all
+assertions. No rate limits were raised or bypassed.
+
+The clean 4/s observation differs from the earlier H2.2 4/s failure;
+window alignment and short shared-host samples do not establish that
+4/s is reliably sustainable. P99 is a sample maximum at these sizes.
+The detailed samples retain distinct offer, timing, outcome and refusal
+events. The run does not attribute all processes or storage/network
+costs, test sustained/mixed-tenant profiles, or establish a production
+capacity ceiling, speedup ratio or release gate.
