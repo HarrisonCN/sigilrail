@@ -1,3 +1,4 @@
+import { experimentActivateOriginalAdmissionBatch } from './execution-admission-batch-experiment.js';
 import { catalogAuthority, generationApprovalPin, verifiedGenerationApprovalTime } from './admission-generation-approval.js';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
@@ -6,7 +7,7 @@ import { z } from 'zod';
 import { parseHybridPrivateKey } from './pq-documents.js';
 import { ed25519PublicKey, parseMlDsaKey } from './pq.js';
 import { trustId } from './trust-store.js';
-import { bearerMatches, boundedBody, listenLocal, localEndpoint, protectedText, serverLimits, servicePort, serviceTls, tlsOptions,
+import { bearerMatches, bindTrustRequest, boundedBody, listenLocal, localEndpoint, protectedText, serverLimits, servicePort, serviceTls, tlsOptions,
   TrustHttpError, trustPath, trustRequest, trustResponse } from './trust-service-io.js';
 import { digestHex, hash } from './witness-v2.js';
 import {
@@ -29,10 +30,12 @@ const config = z.object({
       maxAgeMs: z.number().int().min(1000).max(86_400_000).optional(),
       continuousPin: z.literal(true).optional(),
     }).strict().optional(),
+    originalAdmission: z.literal(true).optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
+    .refine(v => !v.originalAdmission || !!v.recoveryAnchor)
     .refine(v => !v.generationApproval || !!v.archivePins).optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
@@ -210,7 +213,8 @@ export async function startExecutionAdmissionService(file: string) {
         return anchorReady ? trustResponse(res, 200, { ok: true })
           : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
       }
-      const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
+      const original = req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true;
+      const claim = original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       boundary = 'authentication';
       if (!measure('admission', boundary, () => bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256))) throw new TrustHttpError(401, 'Unauthorized');
@@ -234,6 +238,7 @@ export async function startExecutionAdmissionService(file: string) {
           return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
             input, floor, format, v2?.expectedMigrationDigest));
         }
+        if (!original && c.v2?.originalAdmission) throw new TrustHttpError(503, 'AdmissionOriginalRequired');
         boundary = 'generation-approval-freshness';
         requireFreshApproval();
         if (!anchorReady) {
@@ -252,6 +257,26 @@ export async function startExecutionAdmissionService(file: string) {
           if (!before.complete) throw new Error('Bounded admission catch-up incomplete');
           const priorAnchor = before.floor;
           if (res.destroyed || req.socket.destroyed) return;
+          if (original) {
+            boundary = 'original-activation';
+            const lifetime = new AbortController();
+            const closed = () => lifetime.abort();
+            const eligible = () => !stopped && !res.destroyed && !req.socket.destroyed && approvalProblem() === undefined;
+            res.once('close', closed);
+            try {
+              const [result] = await experimentActivateOriginalAdmissionBatch(segmentStore, anchor, priorAnchor,
+                [{ claim: executionAdmissionClaim.parse(input), prior: floor, nonce, deadlineMs: now + 4500,
+                  signal: lifetime.signal, isEligible: eligible }],
+                { roots: store.roots, key: privateKey, migrationDigest: v2!.expectedMigrationDigest! });
+              if (result?.status !== 'activation-issued' || !eligible() || performance.now() >= now + 4500) {
+                throw new Error('No current original Admission activation');
+              }
+              const receipt = result.response.receipt!;
+              retainedAnchor = { sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) };
+              return trustResponse(res, 200, result.response);
+            } finally { res.off('close', closed); }
+          }
+
           boundary = 'generation-approval-freshness';
           requireFreshApproval();
           boundary = 'durable-admission';
@@ -390,11 +415,37 @@ async function lookupAt({ endpoint, roots, migrationDigest }: AdmissionEndpoint,
 }
 
 
+type OriginalEligibility = Readonly<{ signal: AbortSignal; deadlineMs: number; isEligible(): boolean }>;
+
+function bindOriginalClaim(writer: AdmissionEndpoint) {
+  const { endpoint, roots, migrationDigest } = writer;
+  if (!migrationDigest) throw new Error('Original Admission requires a pinned V2 migration');
+  const wire = bindTrustRequest(endpoint);
+  return async (query: ExecutionAdmissionClaim, prior: ExecutionAdmissionFloor | undefined, gate: OriginalEligibility) => {
+    const input = executionAdmissionClaim.parse(query);
+    if (input.stream !== roots.stream) throw new Error('Admission claim stream mismatch');
+    const floor = prior === undefined ? undefined : executionAdmissionFloorV2.parse(prior);
+    const remaining = Math.min(4500, Math.ceil(gate.deadlineMs - performance.now()));
+    const eligible = () => !gate.signal.aborted && performance.now() < gate.deadlineMs && gate.isEligible() === true;
+    if (!Number.isFinite(remaining) || remaining < 1 || !eligible()) throw new Error('Original Admission eligibility expired');
+    const nonce = randomBytes(32).toString('base64url');
+    const cancellation = AbortSignal.any([gate.signal, AbortSignal.timeout(remaining)]);
+    const response = await wire.call('/v2/original-claim', 16384, { nonce, input, floor }, 200, cancellation);
+    if (cancellation.aborted || !eligible()) throw new Error('Original Admission eligibility expired after confirmation');
+    const result = verifyExecutionAdmissionResponse(response, roots, nonce, 'claim', input, floor, 2, migrationDigest);
+    if (!result.receipt || result.disposition === 'unknown' || cancellation.aborted || !eligible()) {
+      throw new Error('Invalid original Admission response');
+    }
+    return { receipt: result.receipt, disposition: result.disposition };
+  };
+}
+
 /** Pin the trusted signing roots and remote configuration for the whole Gateway process generation. */
-export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint) {
+export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false) {
   if (writer.migrationDigest !== reader.migrationDigest) throw new Error('Admission reader and writer migration pins differ');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({
+    claimOriginal: original ? bindOriginalClaim(claimed) : undefined,
     claim: (q: ExecutionAdmissionClaim, prior?: ExecutionAdmissionFloor) => claimAt(claimed, q, prior),
     lookup: (q: ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor) => lookupAt(queried, q, prior),
   });

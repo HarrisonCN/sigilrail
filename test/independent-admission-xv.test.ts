@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type ExecutionAdmissionScope } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { claimExecutionAdmission } from '../src/security/execution-admission-service.js';
 import { fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { Gateway } from '../src/gateway/index.js';
 import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
@@ -42,13 +43,15 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
   ];
   it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
+    const originalAdapter = mode === 'v2-original-adapter';
+    const anchored = anchoredBenchmark || originalAdapter;
     const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
     const f = deployed = await deployment();
@@ -229,7 +232,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(adReader!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     cli('pq', 'execution-admission', 'init', adConfig!, '--json');
     let recoveryReader: string | undefined, anchorProcess: ChildProcess | undefined;
-    if (mode === 'v2-capacity-boundary' || benchmark) {
+    if (mode === 'v2-capacity-boundary' || benchmark || originalAdapter) {
       const fixtureClaim = (i: number) => ({ ...scopes[0]!, operationKey: hash({ fixture: i }), requestDigest: hash({ workload: i }), executionId: randomUUID() });
       const legacy = executionAdmissionTransaction({ db: adProvision.db, roots: admissionRoots, scopes },
         fixtureClaim(0), undefined, adKey.privateKey).receipt!;
@@ -248,11 +251,11 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
           expect(seed.status()).toMatchObject({ sequence: 511, sealedSegments: 0 });
         } else {
           expect(seed.status()).toMatchObject({ sequence: 1, sealedSegments: 0 });
-          if (anchoredBenchmark) genesisReceipt = seed.decide(fixtureClaim(1), undefined, true).receipt;
+          if (anchored) genesisReceipt = seed.decide(fixtureClaim(1), undefined, true).receipt;
         }
       } finally { seed.close(); }
       let recoveryAnchor: { readerProfile: string; submitProfile: string } | undefined;
-      if (anchoredBenchmark) {
+      if (anchored) {
         expect(genesisReceipt?.payload.sequence).toBe(2);
         const dir = f.directory('benchmark-recovery-anchor'), tls = localCert(dir), key = hybridKeygen('ml-dsa-65', 'native');
         const portNumber = await port();
@@ -280,7 +283,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         recoveryAnchor = { readerProfile, submitProfile };
         anchorProcess = child;
       }
-      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor } });
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}) } });
       seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
@@ -295,7 +298,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
-      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader } });
+      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}) } });
     const startStrictGateway = async () => {
       const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);
       children.push(child);
@@ -444,7 +447,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       return;
     }
     let gateway: ChildProcess | undefined;
-    if (mode !== 'restart-after-SIGKILL') await startGateway();
+    if (mode !== 'restart-after-SIGKILL' && !originalAdapter) await startGateway();
     else gateway = await startStrictGateway();
     const before = join(dir, 'before-independent.sqlite');
     copyFileSync(evidenceFile, before);
@@ -460,7 +463,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     await until(async () => graphqlCalls, n => n === 1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     expect((await fetchExecutionWitnessHead(reader!, genesis)).payload.sequence).toBe(3); // the operation stayed unanchored
-    if (gateway) {
+    if (gateway && !originalAdapter) {
       await stop(gateway); // SIGKILL; no graceful audit flush
       copyFileSync(before, evidenceFile);
       gateway = await startStrictGateway();
@@ -490,6 +493,21 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     expect(graphqlCalls).toBe(1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     await until(async () => calls, n => n === (mode === 'v2-capacity-boundary' ? 3 : 2));
+    if (originalAdapter) {
+      const final = journal.admissionFloor();
+      expect(final?.sequence).toBe(4);
+      expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
+      await expect(claimExecutionAdmission(adWriter!, { ...scopes[0]!, operationKey: hash('legacy-endpoint-fresh'),
+        requestDigest: hash('legacy-endpoint'), executionId: randomUUID() }, final)).rejects.toThrow();
+      expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
+      await stop(anchorProcess!);
+      const refused = await (await make('stock-graphql', structured, randomUUID()))();
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ state: 'not-dispatched', retryable: false });
+      expect(journal.admissionFloor()).toEqual(final);
+      expect(graphqlCalls).toBe(1);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+    }
     if (gateway) await stop(gateway);
   }, process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? 120_000 : 50_000);
 });

@@ -81,7 +81,7 @@ export function bindTrustRequest(ep: LocalEndpoint) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid service credential');
   const cert = new X509Certificate(protectedText(ep.caFile, 16384, false));
   const port = ep.port;
-  const call = (path: string, max: number, body?: unknown, expectedStatus = 200): Promise<unknown> => {
+  const call = (path: string, max: number, body?: unknown, expectedStatus = 200, cancellation?: AbortSignal): Promise<unknown> => {
     const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     if (data && data.length > max) throw new Error('Oversized service request');
     const id = executionDiagnosticId();
@@ -93,7 +93,7 @@ export function bindTrustRequest(ep: LocalEndpoint) {
       const req = request({ host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET',
         ca: cert.toString(), checkServerIdentity: (host, peer) => checkServerIdentity(host, peer) ??
           (peer.raw.equals(cert.raw) ? undefined : new Error('Trust endpoint certificate pin mismatch')), rejectUnauthorized: true, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
-        agent: false, signal: AbortSignal.timeout(4500), maxHeaderSize: 4096,
+        agent: false, signal: cancellation ? AbortSignal.any([cancellation, AbortSignal.timeout(4500)]) : AbortSignal.timeout(4500), maxHeaderSize: 4096,
         headers: { authorization: 'Bearer ' + token, connection: 'close',
           ...(id ? { [executionDiagnosticHeader]: id } : {}),
           ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) },
