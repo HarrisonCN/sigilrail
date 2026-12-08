@@ -278,7 +278,18 @@ export function verifyExecutionAdmissionV2Generation(input: V2Store, expectedCat
 }
 
 /** Exact, quiescent signed replay for the experimental offline historical index. */
-export function readExecutionAdmissionV2IndexEntries(input: V2Store, expectedHead: ExecutionAdmissionFloor) {
+export function readExecutionAdmissionV2IndexEntries(input: V2Store, head: ExecutionAdmissionFloor) {
+  const { physicalCatalog: _, ...history } = readIndexEntries(input, head);
+  return history;
+}
+
+export function readExecutionAdmissionV2CheckpointEntries(input: V2Store, head: ExecutionAdmissionFloor,
+  predecessor?: ExecutionAdmissionFloor) {
+  return readIndexEntries(input, head, { predecessor });
+}
+
+function readIndexEntries(input: V2Store, expectedHead: ExecutionAdmissionFloor,
+  checkpoint?: { predecessor?: ExecutionAdmissionFloor }) {
   const cfg = structuredClone(input);
   digestHex.parse(cfg.expectedMigrationDigest);
   const head = executionAdmissionFloorV2.parse(expectedHead);
@@ -292,9 +303,15 @@ export function readExecutionAdmissionV2IndexEntries(input: V2Store, expectedHea
     const entries = state.entries.map(({ receipt, digest }) => ({
       operationKey: receipt.payload.operationKey, sequence: receipt.payload.sequence, receiptDigest: digest,
     }));
+    let physicalCatalog: ReturnType<typeof physicalGenerationCatalog>['catalog'] | undefined;
+    if (checkpoint) {
+      requireFloor(state, checkpoint.predecessor);
+      if (state.cutover) physicalCatalog = physicalGenerationCatalog(state, cfg, head).catalog;
+      else if (cfg.archivePins?.length) throw new Error('Unbound admission checkpoint archive pins');
+    }
     checkIdentity();
     db.exec('COMMIT');
-    return { admissionRoot: state.migration.payload.v1Root, migrationDigest: state.migrationDigest, head, entries };
+    return { admissionRoot: state.migration.payload.v1Root, migrationDigest: state.migrationDigest, head, entries, physicalCatalog };
   } finally { db.close(); }
 }
 

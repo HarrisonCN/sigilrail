@@ -1,6 +1,10 @@
 # Roadmap
 
-## 18.2.0 · Phase XXIII
+## 18.2.0 · Phase XXIV
+
+18.2.0 仍是开发目标。[离线独立状态检查点](v18/admission-independent-checkpoint-xxiv.md) 使用完整签名历史重建现有 Patricia 投影，并绑定独立保留的历史头、目录和前序检查点。启动增量重放、在线当前性与生产接纳接入尚未验收；旧版本的发行豁免不适用。
+
+### Phase XXIII（历史基线）
 
 GitHub 的 [18.1.0](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) 为当前正式基线，单独记录 npm 与容器发行状态。Phase XXI 先交付严格执行链路归因、独立签名的世代目录和可选的本地写入者准入。后续工作包括认证历史索引、可验证的批量接纳、跨节点写入者协调及可移植执行后端。生产资格仍需独立完成 Gate A、B、C。[H2.2 实测与架构决策](perf/h22-strict-attribution.md)
 

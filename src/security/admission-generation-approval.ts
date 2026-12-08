@@ -34,7 +34,7 @@ export function generationCatalogDigest(value: Catalog) {
   return hash({ domain: 'sigilrail-admission-generation-catalog:v1', catalog: value });
 }
 
-function independentlyPinnedAuthority(input: CatalogAuthority, admissionKey: HybridPublicKey) {
+export function independentCatalogAuthority(input: CatalogAuthority, admissionKey: HybridPublicKey) {
   const trust = catalogAuthority.parse(input);
   const witness = ed25519PublicKey(trust.publicKey.ed25519);
   const ml = parseMlDsaKey(trust.publicKey.mldsa, false, 'native');
@@ -89,13 +89,13 @@ export function approveGenerationCatalog(candidate: unknown, expected: string, a
   admissionKey: HybridPublicKey, key: HybridPrivateKey,
   predecessor?: { document: unknown; authority: CatalogAuthority; pin: GenerationApprovalPin }, now = Date.now()) {
   const value = catalog.parse(candidate);
-  const trust = independentlyPinnedAuthority(authority, admissionKey);
+  const trust = independentCatalogAuthority(authority, admissionKey);
   const catalogDigest = generationCatalogDigest(value);
   if (catalogDigest !== digestHex.parse(expected) || key.mldsa.alg !== 'ml-dsa-65') throw new Error('Unexpected catalog or signer');
   const approvedAt = trustTime.parse(now);
   let prior: Approval | undefined;
   if (predecessor) {
-    const priorAuthority = independentlyPinnedAuthority(predecessor.authority, admissionKey);
+    const priorAuthority = independentCatalogAuthority(predecessor.authority, admissionKey);
     prior = readApproval(predecessor.document, priorAuthority, approvedAt);
     requirePin(prior, predecessor.pin);
     if (trust.authorityId !== priorAuthority.authorityId || trust.keyVersion < priorAuthority.keyVersion ||
@@ -115,7 +115,7 @@ export function approveGenerationCatalog(candidate: unknown, expected: string, a
 export function verifyGenerationApproval(candidate: unknown, document: unknown, authority: CatalogAuthority,
   admissionKey: HybridPublicKey, retained: GenerationApprovalPin, now = Date.now()) {
   const observed = catalog.parse(candidate);
-  const approved = readApproval(document, independentlyPinnedAuthority(authority, admissionKey), trustTime.parse(now));
+  const approved = readApproval(document, independentCatalogAuthority(authority, admissionKey), trustTime.parse(now));
   if (canonical(observed) !== canonical(approved.payload.catalog)) throw new Error('Approval does not match the verified generation catalog');
   const pin = requirePin(approved, retained);
   return { status: 'SignatureVerified' as const, matchedExternalPin: true, pin, catalogDigest: approved.payload.catalogDigest };

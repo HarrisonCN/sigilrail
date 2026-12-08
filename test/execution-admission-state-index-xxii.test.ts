@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { buildExecutionAdmissionStateIndex, exportExecutionAdmissionStateCheckpoint, openExecutionAdmissionStateCheckpoint, verifyExecutionAdmissionStateProof } from '../src/security/execution-admission-state-index.js';
-import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, inspectExecutionAdmissionV2Generation, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
 import { projectPersistentAdmissionIndex, provePersistentAdmissionIndex, verifyPersistentAdmissionIndex } from '../src/security/execution-admission-persistent-index.js';
+import { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoint } from '../src/security/execution-admission-independent-checkpoint.js';
 import { canonical } from '../src/security/pq-documents.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
@@ -40,6 +41,16 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
     writer = undefined;
     const retainedFloor = floor(last);
     const baseline = buildExecutionAdmissionStateIndex(source, retainedFloor);
+    const signer = hybridKeygen('ml-dsa-65', 'native'), now = Date.now();
+    const authority = { authorityId: 'independent-state-custodian', keyId: 'checkpoint-one', keyVersion: 1, publicKey: signer.publicKey };
+    const ctx = { authority, admission: roots, now, trustPolicyVersion: 1 };
+    const genesis = issueIndependentAdmissionCheckpoint(source, retainedFloor, join(dir, 'custody-genesis.db'),
+      authority, signer.privateKey, 1, null, undefined, now);
+    expect(() => issueIndependentAdmissionCheckpoint(source, retainedFloor, join(dir, 'shared-key.db'),
+      { ...authority, publicKey: { ...authority.publicKey, ed25519: key.publicKey.ed25519 } },
+      signer.privateKey, 1, null, undefined, now)).toThrow('independent signing keys');
+    expect(() => issueIndependentAdmissionCheckpoint(source, floor(first), join(dir, 'truncated.db'),
+      authority, signer.privateKey, 1, null, undefined, now)).toThrow('exact external history head');
     const persistent = join(dir, 'persistent.db');
     expect(() => projectPersistentAdmissionIndex(source.db, source, retainedFloor)).toThrow('admission source path');
     const initial = projectPersistentAdmissionIndex(persistent, source, retainedFloor);
@@ -76,6 +87,29 @@ it.skipIf(process.platform === 'win32')('binds exact historical membership and o
 
     const updated = projectPersistentAdmissionIndex(persistent, successor, floor(fresh), initial.pin);
     expect(updated.inserted).toBe(1);
+    const freshIndex = join(dir, 'custody-successor.db');
+    const { catalogDigest } = inspectExecutionAdmissionV2Generation({ ...successor, retainedFloor: floor(fresh) });
+    expect(() => issueIndependentAdmissionCheckpoint(successor, floor(fresh), join(dir, 'wrong-catalog.db'),
+      authority, signer.privateKey, 1, h('0'), genesis, now)).toThrow('independently retained catalog digest');
+    const signed = issueIndependentAdmissionCheckpoint(successor, floor(fresh), freshIndex,
+      authority, signer.privateKey, 1, catalogDigest, genesis, now);
+    expect(signed.document.payload.previousCheckpointDigest).toBe(genesis.pin.digest);
+    expect(signed.document.payload.physical.archives).toMatchObject([{ contentDigest: pin.digest }]);
+    expect(signed.indexPin).toBe(updated.pin);
+    const expected = { head: floor(fresh), migrationDigest: migrated.migrationDigest,
+      catalogDigest, maxAgeMs: 1000 };
+    const verified = verifyIndependentAdmissionCheckpoint(signed, ctx, expected);
+    expect(verified.indexPin).toBe(updated.pin);
+    expect(verifyPersistentAdmissionIndex(verified.indexPin, h('2'), provePersistentAdmissionIndex(freshIndex, verified.indexPin, h('2'))))
+      .toMatchObject({ kind: 'present', entry: { sequence: 1, receiptDigest: floor(legacy).digest } });
+    expect(() => verifyIndependentAdmissionCheckpoint(genesis, ctx, expected)).toThrow('selected state');
+    expect(() => verifyIndependentAdmissionCheckpoint(signed, { ...ctx, now: now + 1000 }, expected)).toThrow('stale');
+    expect(() => verifyIndependentAdmissionCheckpoint(signed, { ...ctx, trustPolicyVersion: 2 }, expected)).toThrow('signature, identity or retained pin');
+    expect(() => verifyIndependentAdmissionCheckpoint({ ...signed, pin: genesis.pin }, ctx, expected)).toThrow('retained pin');
+    expect(() => issueIndependentAdmissionCheckpoint({ ...successor, archivePins: [] }, floor(fresh), join(dir, 'missing-archive.db'),
+      authority, signer.privateKey, 1, catalogDigest, genesis, now)).toThrow();
+    expect(() => issueIndependentAdmissionCheckpoint(successor, floor(fresh), freshIndex,
+      authority, signer.privateKey, 1, catalogDigest, genesis, now)).toThrow(/EEXIST/);
     expect(projectPersistentAdmissionIndex(join(dir, 'rebuilt.db'), successor, floor(fresh)).pin).toBe(updated.pin);
     expect(() => provePersistentAdmissionIndex(persistent, initial.pin, h('4'))).toThrow('pin mismatch');
     expect(() => verifyPersistentAdmissionIndex(updated.pin, h('4'), previousGap)).toThrow('pin mismatch');

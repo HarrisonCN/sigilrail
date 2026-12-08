@@ -5,7 +5,7 @@ import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { z } from 'zod';
 import { executionAdmissionFloorV2, MAX_V2_ADMISSIONS, type ExecutionAdmissionFloor } from './execution-admission.js';
-import { readExecutionAdmissionV2IndexEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
+import { readExecutionAdmissionV2CheckpointEntries, readExecutionAdmissionV2IndexEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
 import { canonical } from './pq-documents.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -18,16 +18,16 @@ const leaf = z.object({
 const split = z.number().int().min(0).max(255);
 const branch = z.object({ kind: z.literal('branch'), bit: split, left: digestHex, right: digestHex }).strict();
 const nodeSchema = z.discriminatedUnion('kind', [leaf, branch]);
-const rootSchema = z.object({
+export const persistentAdmissionRoot = z.object({
   format: z.literal(1), admissionRoot: digestHex, migrationDigest: digestHex, head: executionAdmissionFloorV2, treeRoot: digestHex,
 }).strict();
 type Node = z.infer<typeof nodeSchema>;
 type Leaf = z.infer<typeof leaf>;
-type Root = z.infer<typeof rootSchema>;
+type Root = z.infer<typeof persistentAdmissionRoot>;
 type Step = { bit: number; sibling: string };
 
 const nodeHash = (node: Node) => hash({ domain: 'sigilrail-admission-patricia-node:v1', node });
-const rootHash = (root: Root) => hash({ domain: 'sigilrail-admission-patricia-root:v1', root });
+export const persistentAdmissionRootPin = (root: Root) => hash({ domain: 'sigilrail-admission-patricia-root:v1', root });
 const right = (key: string, bit: number) => Boolean(parseInt(key[bit >> 2]!, 16) & (8 >> (bit & 3)));
 const parent = (key: string, bit: number, child: string, sibling: string): Node =>
   right(key, bit) ? { kind: 'branch', bit, left: sibling, right: child } : { kind: 'branch', bit, left: child, right: sibling };
@@ -63,8 +63,8 @@ function getRoot(db: SqliteDatabase, expected: string) {
     throw new Error('Unexpected persistent admission index schema');
   }
   const row = db.prepare('SELECT value FROM root WHERE id = 1 AND length(CAST(value AS BLOB)) <= 1024').all()[0];
-  const root = rootSchema.parse(JSON.parse(String(row?.value)));
-  if (rootHash(root) !== digestHex.parse(expected)) throw new Error('Persistent admission index pin mismatch');
+  const root = persistentAdmissionRoot.parse(JSON.parse(String(row?.value)));
+  if (persistentAdmissionRootPin(root) !== digestHex.parse(expected)) throw new Error('Persistent admission index pin mismatch');
   return root;
 }
 
@@ -107,6 +107,19 @@ export function projectPersistentAdmissionIndex(
 ) {
   if (resolve(file) === resolve(source.db)) throw new Error('Persistent admission index must not use the admission source path');
   const history = readExecutionAdmissionV2IndexEntries(source, head);
+  return project(file, history, previousPin);
+}
+
+/** Authority-side, create-only reconstruction. Neither a writer-provided tree nor a prior local root is trusted. */
+export function rebuildAdmissionCheckpointIndex(
+  file: string, source: ExecutionAdmissionV2Store, head: ExecutionAdmissionFloor, predecessor?: ExecutionAdmissionFloor,
+) {
+  if (resolve(file) === resolve(source.db)) throw new Error('Checkpoint index must not use the admission source path');
+  const history = readExecutionAdmissionV2CheckpointEntries(source, head, predecessor);
+  return { ...project(file, history), physicalCatalog: history.physicalCatalog };
+}
+
+function project(file: string, history: ReturnType<typeof readExecutionAdmissionV2IndexEntries>, previousPin?: string) {
   const db = open(file, previousPin === undefined ? 'create' : 'update');
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -141,10 +154,10 @@ export function projectPersistentAdmissionIndex(
       }
       treeRoot = next;
     }
-    const root = rootSchema.parse({ format: 1, admissionRoot: history.admissionRoot, migrationDigest: history.migrationDigest, head: history.head, treeRoot });
+    const root = persistentAdmissionRoot.parse({ format: 1, admissionRoot: history.admissionRoot, migrationDigest: history.migrationDigest, head: history.head, treeRoot });
     db.prepare('INSERT INTO root(id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(canonical(root));
     db.exec('COMMIT');
-    return { root, pin: rootHash(root), inserted: history.entries.length - (prior?.head.sequence ?? 0) };
+    return { root, pin: persistentAdmissionRootPin(root), inserted: history.entries.length - (prior?.head.sequence ?? 0) };
   } finally { db.close(); }
 }
 
@@ -165,9 +178,9 @@ export function verifyPersistentAdmissionIndex(expectedPin: string, operationKey
   const input = value as { proof?: { path?: unknown } } | undefined;
   if (!Array.isArray(input?.proof?.path) || input.proof.path.length > 256) throw new Error('Invalid persistent admission index proof size');
   const { root, proof: { terminal, path } } = z.object({
-    root: rootSchema, proof: z.object({ terminal: leaf, path: z.array(z.object({ bit: split, sibling: digestHex }).strict()).max(256) }).strict(),
+    root: persistentAdmissionRoot, proof: z.object({ terminal: leaf, path: z.array(z.object({ bit: split, sibling: digestHex }).strict()).max(256) }).strict(),
   }).strict().parse(value);
-  if (rootHash(root) !== digestHex.parse(expectedPin)) throw new Error('Persistent admission index pin mismatch');
+  if (persistentAdmissionRootPin(root) !== digestHex.parse(expectedPin)) throw new Error('Persistent admission index pin mismatch');
   if (terminal.sequence > root.head.sequence ||
       (terminal.sequence === root.head.sequence && terminal.receiptDigest !== root.head.digest)) {
     throw new Error('Invalid persistent admission index receipt sequence or terminal digest');

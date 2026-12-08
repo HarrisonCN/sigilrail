@@ -1182,6 +1182,71 @@ trustCommand(executionAdmissionCmd.command('verify-v2-catalog <database> <reader
     } catch { console.error(JSON.stringify({ ok: false, problem: 'GenerationApprovalRejected' })); process.exitCode = 1; }
   });
 
+// The custodian supplies these files independently of the Admission Writer.
+for (const mode of ['issue', 'verify'] as const) {
+  const cmd = trustCommand(executionAdmissionCmd.command(`${mode}-v2-checkpoint <reader-profile> <scopes-file> <retained-receipt>`))
+    .requiredOption('--authority <file>', 'Independently configured checkpoint authority public key')
+    .requiredOption('--policy-version <number>', 'Independently configured checkpoint trust-policy version')
+    .requiredOption('--catalog-digest <digest-or-genesis>', 'Independently retained physical generation catalog digest');
+  if (mode === 'issue') cmd
+    .description('Independently replay exact signed history and sign a create-only Patricia checkpoint')
+    .requiredOption('--database <file>', 'Quiescent signed source snapshot')
+    .requiredOption('--migration-receipt <file>', 'Independently retained V1 terminal receipt')
+    .requiredOption('--new-index <file>', 'New private custodian SQLite index path')
+    .requiredOption('--signing-key <file>', 'Protected, independently held hybrid signing key')
+    .option('--archive-pins <file>', 'Independently retained complete detached archive evidence')
+    .option('--bootstrap', 'Explicitly begin a new custody checkpoint chain')
+    .option('--previous <file>', 'Previous signed checkpoint and independently retained exact pin');
+  else cmd
+    .description('Verify an exact retained offline checkpoint; does not establish live writer eligibility')
+    .requiredOption('--checkpoint <file>', 'Signed checkpoint document')
+    .requiredOption('--checkpoint-pin <file>', 'Independently retained exact checkpoint pin')
+    .requiredOption('--max-age-ms <number>', 'Maximum accepted offline checkpoint age (at most one day)');
+  cmd.action(async (reader: string, scopesFile: string, terminal: string, opts: {
+    authority: string; policyVersion: string; database?: string; migrationReceipt?: string; newIndex?: string;
+    signingKey?: string; archivePins?: string; previous?: string; bootstrap?: boolean; checkpoint?: string; checkpointPin?: string;
+    catalogDigest: string; maxAgeMs?: string;
+  }) => {
+    try {
+      const positiveInteger = (input: string) => {
+        if (!/^[1-9][0-9]{0,15}$/.test(input) || !Number.isSafeInteger(Number(input))) throw new Error('Invalid bounded integer');
+        return Number(input);
+      };
+      const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
+        await import('./security/execution-admission-service.js');
+      const { catalogAuthority, readCatalogPrivateKey } = await import('./security/admission-generation-approval.js');
+      const { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoint } =
+        await import('./security/execution-admission-independent-checkpoint.js');
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const read = (file: string) => JSON.parse(protectedText(file, 32768, true));
+      const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
+      if (migrationDigest === undefined) throw new Error('Checkpoint requires an independently pinned migration digest');
+      const head = readRetainedExecutionAdmissionFloor(terminal, roots, 2);
+      const authority = catalogAuthority.parse(read(opts.authority)), trustPolicyVersion = positiveInteger(opts.policyVersion);
+      const now = Date.now(), catalogDigest = opts.catalogDigest === 'genesis' ? null : opts.catalogDigest;
+      if (mode === 'issue') {
+        if (Boolean(opts.bootstrap) === Boolean(opts.previous)) throw new Error('Exactly one of --bootstrap and --previous is required');
+        const { parseExecutionAdmissionV2CutoverPins } = await import('./security/execution-admission-v2-archive.js');
+        const result = issueIndependentAdmissionCheckpoint({
+          db: opts.database!, roots, scopes, expectedMigrationDigest: migrationDigest,
+          migrationFloor: readRetainedExecutionAdmissionFloor(opts.migrationReceipt!, roots),
+          archivePins: opts.archivePins ? parseExecutionAdmissionV2CutoverPins(read(opts.archivePins)) : undefined,
+        }, head, opts.newIndex!, authority, readCatalogPrivateKey(opts.signingKey!), trustPolicyVersion, catalogDigest,
+        opts.previous ? read(opts.previous) : undefined, now);
+        console.log(JSON.stringify({ ok: true, ...result }));
+      } else {
+        const result = verifyIndependentAdmissionCheckpoint({
+          document: read(opts.checkpoint!), pin: read(opts.checkpointPin!),
+        }, { authority, admission: roots, trustPolicyVersion, now }, {
+          head, migrationDigest, catalogDigest,
+          maxAgeMs: positiveInteger(opts.maxAgeMs!),
+        });
+        console.log(JSON.stringify({ ok: true, ...result }));
+      }
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'IndependentAdmissionCheckpointRefused' })); process.exitCode = 1; }
+  });
+}
+
 trustCommand(executionAdmissionCmd.command('activate-v2-archive <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file> <successor>'))
   .description('Permanently freeze a stopped V2 source and publish a create-only successor from independently pinned archives')
   .option('--confirm-freeze', 'Explicitly authorize permanent source freeze')
