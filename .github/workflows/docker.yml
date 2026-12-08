@@ -1,14 +1,9 @@
-name: Docker image
-
-# Builds and pushes ghcr.io/<owner>/mcp-gateway when a GitHub release is published.
-# Tags: <version>, <major>.<minor>, <major>, latest (15.0.0-rc.1: a prerelease gets <version> only).
+name: Repair 18.1.0 OCI source label
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build (e.g. v1.0.0)
+        description: Must be v18.1.0
         required: true
 
 permissions:
@@ -18,17 +13,24 @@ permissions:
   security-events: write   # upload the Trivy report to code scanning
 
 concurrency:
-  group: docker-${{ github.event.release.tag_name || inputs.tag }}
+  group: docker-v18.1.0
   cancel-in-progress: false
 
 jobs:
   image:
+    if: github.repository == 'HarrisonCN/sigilrail' && github.ref == 'refs/heads/codex/repair-ghcr-181-revision' && inputs.tag == 'v18.1.0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: 6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c
+          persist-credentials: false
+      - name: Require exact released source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c"
+          test -z "$(git status --porcelain --untracked-files=all)"
 
       # QEMU (binfmt) and BuildKit images: ECR Public mirror first (Docker Hub unauthenticated pulls are
       # rate limited), Docker Hub second, then ECR Public once more after a pause. ECR Public also answers
@@ -77,30 +79,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: release_kind
-        name: Gate stable image aliases
-        env:
-          REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          IS_PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          stable=false
-          if [[ "$IS_PRERELEASE" != true && "$REQUESTED_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            stable=true
-          fi
-          echo "stable=$stable" >> "$GITHUB_OUTPUT"
-
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          # ghcr.io image names must be lowercase
-          images: ghcr.io/${{ github.repository_owner }}/mcp-gateway
-          flavor: |
-            latest=${{ steps.release_kind.outputs.stable == 'true' }}
-          tags: |
-            type=semver,pattern={{version}},value=${{ github.event.release.tag_name || inputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ steps.release_kind.outputs.stable == 'true' }}
-            type=semver,pattern={{major}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ steps.release_kind.outputs.stable == 'true' }}
-
       - id: build
         # 17.1.0: public.ecr.aws (the Dockerfile's node image) answers 429 "Data limit exceeded" under load; build-hub
         # then builds from the same official image on Docker Hub. Later steps use whichever digest was pushed.
@@ -109,9 +87,11 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/harrisoncn/mcp-gateway,push=true,push-by-digest=true,name-canonical=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/HarrisonCN/sigilrail
+            org.opencontainers.image.version=18.1.0
+            org.opencontainers.image.revision=6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: true
@@ -123,9 +103,11 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/harrisoncn/mcp-gateway,push=true,push-by-digest=true,name-canonical=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/HarrisonCN/sigilrail
+            org.opencontainers.image.version=18.1.0
+            org.opencontainers.image.revision=6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: true
@@ -144,7 +126,7 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/mcp-gateway
         run: |
           cosign verify "${IMAGE,,}@${DIGEST}" \
-            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/.github/workflows/docker.yml@" \
+            --certificate-identity "https://github.com/HarrisonCN/sigilrail/.github/workflows/docker.yml@refs/heads/codex/repair-ghcr-181-revision" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           echo "signature verified for ${IMAGE,,}@${DIGEST}"
 
@@ -169,3 +151,30 @@ jobs:
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
+
+      - name: Validate both OCI platform source labels and promote only authorized tags
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.build-hub.outputs.digest }}
+          IMAGE: ghcr.io/harrisoncn/mcp-gateway
+          SOURCE: 6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c
+          PREVIOUS: sha256:45ae196c00bad8472c1661b409cacc61c727a3f6fade7db0505c080f0be8908a
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$DIGEST" != "$PREVIOUS"
+          resolve() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er .digest
+          }
+          index="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Manifest}}')"
+          test "$(jq -er .digest <<<"$index")" = "$DIGEST"
+          for arch in amd64 arm64; do
+            child="$(jq -er --arg arch "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] | select(length == 1) | .[0]' <<<"$index")"
+            docker buildx imagetools inspect "$IMAGE@$child" --format '{{json .Image}}' |
+              jq -e --arg sha "$SOURCE" '.config.Labels["org.opencontainers.image.revision"] == $sha and .config.Labels["org.opencontainers.image.version"] == "18.1.0"'
+          done
+          test "$(resolve "$IMAGE:18.1.0")" = "$PREVIOUS"
+          test "$(resolve "$IMAGE:latest")" = "$PREVIOUS"
+          docker buildx imagetools create --tag "$IMAGE:18.1.0" --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          test "$(resolve "$IMAGE:18.1.0")" = "$DIGEST"
+          test "$(resolve "$IMAGE:latest")" = "$DIGEST"
+          printf 'Promoted and verified %s\n' "$DIGEST"
