@@ -439,6 +439,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     let independentFailure: 'unavailable' | 'conflict' | 'busy' | 'outcome-unknown' | undefined;
     let historicalId: string | undefined;
     let newIndependentDecision = false;
+    let originalTrustRevision: number | undefined;
     const targetMatches = (registered: Registered, encoded: string) => {
       const wire = JSON.parse(encoded);
       const args = registered.protocol === 'graphql' ? wire.variables : wire;
@@ -452,6 +453,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       if (ctx.workloadAudit && !reservation) throw new WorkloadAuditAdmissionRefused('Independent audit lease is unavailable');
       const { revision } = trust.status();
       if (!revision) return false;
+      if (admissionClient?.claimOriginal) originalTrustRevision = revision;
       const evidenceIntent = { protocol: registered.protocol, generation, revision, workload: binding.id,
         domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation };
       if (challenge.format === 4) {
@@ -491,8 +493,13 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
             return 'workload-admission-already-recorded';
           }
           if (!intent || !permitted() || controller.signal.aborted) return 'workload-not-authorized';
-          const claim = await admissionClient.claim({ ...owner, protocol: challenge.protocol,
-            requestDigest: workloadOperationRequest(challenge), executionId: intent.executionId }, prior);
+          const originalClaim = { ...owner, protocol: challenge.protocol, requestDigest: workloadOperationRequest(challenge),
+            executionId: intent.executionId };
+          const claim = admissionClient.claimOriginal
+            ? await admissionClient.claimOriginal(originalClaim, prior, { signal: controller.signal, deadlineMs: until,
+              isEligible: () => permitted() && ctx.reloadState?.().generation === generation &&
+                originalTrustRevision !== undefined && trust.status().revision === originalTrustRevision && targetMatches(registered, encoded) && !!ctx.workloadAudit?.reserve() })
+            : await admissionClient.claim(originalClaim, prior);
           admissionState = 'available';
           admissionObservedAt = performance.now();
           if (claim.disposition === 'historical') {
@@ -540,7 +547,10 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
             if (!journal) return challenge.format === 4 || independent ? 'workload-not-authorized' : undefined;
             try {
               if (independent) {
-                if (!newIndependentDecision || !intent) return 'workload-independent-admission-denied';
+                if (!newIndependentDecision || !intent ||
+                    (admissionClient?.claimOriginal && trust.status().revision !== originalTrustRevision)) {
+                  return 'workload-independent-admission-denied';
+                }
                 newIndependentDecision = false;
               } else if (!prepareIntent(registered) || !intent) return 'workload-admission-already-recorded';
               journal.dispatchBoundary(intent);

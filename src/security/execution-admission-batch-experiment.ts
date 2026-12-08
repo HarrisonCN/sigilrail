@@ -1,4 +1,4 @@
-/** Isolated experiments. This module is not a service, authorization check, or dispatch path. */
+/** Original Admission primitives. This module never authorizes or dispatches execution. */
 import { attestExecutionAdmission, executionAdmissionClaim, executionAdmissionFloorV2, executionAdmissionNonce,
   executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionRoots } from './execution-admission.js';
 import type { HybridPrivateKey } from './pq.js';
@@ -62,9 +62,9 @@ type OriginalOutcome =
   | { status: 'activation-issued'; response: ReturnType<typeof attestExecutionAdmission> };
 
 /**
- * Isolated candidates only: this signs the original Admission responses, not execution
- * permits. No service route calls this function. Authentication, scheduling and final
- * dispatch authorization remain the caller's separate responsibilities.
+ * This signs the original Admission responses, not execution permits. The opt-in
+ * single-original service adapter may call this function. Authentication, scheduling
+ * and final dispatch authorization remain the caller's separate responsibilities.
  */
 export async function experimentActivateOriginalAdmissionBatch(
   local: LiveLocal, anchor: Anchor, expected: ExecutionAdmissionFloor,
