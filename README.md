@@ -128,6 +128,8 @@ For Docker, Helm, reverse proxies and deployment hardening, see the [deployment 
 
 The 18.2.0 candidate can combine two separately authorized Connect or GraphQL originals into one durable Admission commit and one independent Anchor advance. It is opt-in. The lost-response test kills the Gateway before it receives the signed response and verifies that neither operation is dispatched after recovery. [Configuration and recovery](docs/v18/ordered-gateway-admission-xxv.md) · [Measured limits](docs/perf/live-original-group.md)
 
+With local pacing, two 80-offer trials completed 50 and 53 operations at an offered rate of 8/s. The other requests received busy refusals. [Paired measurements](docs/perf/paced-original-groups.md)
+
 ## Post-quantum security
 
 The direction is **verifiable trust per connection, per caller and per artifact**. A configured algorithm matters

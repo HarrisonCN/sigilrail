@@ -125,6 +125,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 18.2.0 候选支持把两项分别授权的 Connect 或 GraphQL 请求合入一次 Admission 持久化提交和一次独立 Anchor 确认，须显式启用。断线测试在 Gateway 收到签名响应前终止进程，验证恢复后两个原操作均未被重新派发。[配置与恢复](docs/v18/ordered-gateway-admission-xxv.md) · [实测边界](docs/perf/live-original-group.md)
 
+以每秒 8 个请求连续提交 80 个请求，Gateway 本地节流候选两轮分别完成 50 个和 53 个，其余请求均收到繁忙拒绝。[四轮对照与原始数据](docs/perf/paced-original-groups.md)
+
 ## 后量子安全
 
 我们要做的是：**每条连接、每次调用和每份签名产物的信任，都能被独立核验。**
