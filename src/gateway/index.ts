@@ -342,7 +342,7 @@ export class Gateway {
               reader.roots.stream !== workloadEvidence.stream || writer.endpoint.port !== reader.endpoint.port ||
               writer.endpoint.caFile !== reader.endpoint.caFile || writer.endpoint.tokenFile === reader.endpoint.tokenFile ||
               reader.endpoint.port === auditReader.endpoint.port) throw new Error('Independent admission client and audit pins conflict');
-          workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader, admission.originalAdmission === true, admission.orderedOriginalAdmission === true);
+          workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader, admission.originalAdmission === true, admission.orderedOriginalAdmission === true, admission.groupOriginalAdmission === true);
           if (admission.floorRecovery) {
             const { bindGatewayAdmissionRecovery } = await import('../security/gateway-admission-recovery.js');
             workloadAdmissionRecovery = bindGatewayAdmissionRecovery(admission.floorRecovery, writer, reader, [auditReader.endpoint.port]);

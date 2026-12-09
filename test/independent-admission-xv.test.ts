@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -52,15 +52,16 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
     const benchmarkAdmission = anchoredBenchmark ? process.env.SIGILRAIL_ANCHORED_BENCH_ADMISSION ?? 'legacy' : undefined;
     if (benchmarkAdmission && benchmarkAdmission !== 'legacy' && benchmarkAdmission !== 'original' &&
-        benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation') {
+        benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation' && benchmarkAdmission !== 'group') {
       throw new Error('Unknown anchored benchmark admission route');
     }
+    const group = mode === 'v2-live-group' || benchmarkAdmission === 'group';
     const lostAck = mode === 'v2-lost-ack';
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
-    const orderedOriginal = mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
+    const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
-    const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
+    const traceEnabled = mode === 'v2-live-group' || anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
@@ -160,8 +161,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const make = async (workload: string, value: unknown, operationId?: string) => {
       const issued = await until(() => post('/challenge', { workload, operationId, argumentsDigest: workloadArgumentsDigest(value) }), r => r.ok);
       const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
-      return () => post('/call', { nonce: challenge.nonce, arguments: value,
-        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') });
+      return (diagnosticId?: string) => post('/call', { nonce: challenge.nonce, arguments: value,
+        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, diagnosticId);
     };
     const startGateway = async () => {
       embeddedGateway = new Gateway(await loadConfig(config));
@@ -294,7 +295,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         recoveryAnchor = { readerProfile, submitProfile };
         anchorProcess = child;
       }
-      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}),
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
         ...(floorRecovery ? { recoveryHistoryTokenSha256: sha(adHistorySecret) } : {}) } });
       if (floorRecovery) seal(adHistory, { ...admissionRoots, migrationDigest,
         endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adHistoryToken } });
@@ -318,7 +319,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
-      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}),
+      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
         ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}),
         ...(benchmarkAdmission === 'tenant-rotation' ? { tenantRotation: true } : {}),
         ...(floorRecovery ? { floorRecovery: { historyFile: adHistory, anchorReaderFile: recoveryReader } } : {}) } });
@@ -519,6 +520,31 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       expect(final?.sequence).toBe(confirmed.sequence + 1);
       expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
       expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      return;
+    }
+    if (group) {
+      expect((await (await make('inventory-connect-v2', args, randomUUID()))()).status).toBe(200);
+      const prior = journal.admissionFloor();
+      expect(prior?.sequence).toBe(3);
+      await sleep(1100);
+      const operation = randomUUID();
+      const [mutation, lookup] = await Promise.all([make('stock-graphql', structured, operation),
+        make('inventory-connect-v2', args, randomUUID())]);
+      const responses = await Promise.all([mutation(randomBytes(16).toString('hex')), lookup(randomBytes(16).toString('hex'))]);
+      expect(responses.map(r => r.status)).toEqual([200, 200]);
+      expect(new Set(responses.map(r => r.headers.get('sigilrail-execution-id'))).size).toBe(2);
+      const terminal = journal.admissionFloor();
+      expect(terminal?.sequence).toBe(5);
+      expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(terminal);
+      const recorded = await collectStrictTrace(peer);
+      expect(recorded.events.filter(e => e.phase === 'original-durable-batch' && e.outcome === 'ok')).toHaveLength(1);
+      expect(recorded.events.filter(e => e.phase === 'original-anchor-confirm' && e.outcome === 'advanced')).toHaveLength(1);
+      expect(recorded.events.filter(e => e.phase === 'activation-attestation' && e.outcome === 'ok')).toHaveLength(2);
+      expect((await (await make('stock-graphql', structured, operation))()).status).toBe(202);
+      await until(async () => calls, n => n === 3);
+      expect(graphqlCalls).toBe(1);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      expect(journal.admissionFloor()).toEqual(terminal);
       return;
     }
     const before = join(dir, 'before-independent.sqlite');
