@@ -28,3 +28,26 @@ The observed registry state does not update the repository’s pinned Helm, demo
 or docs-validation defaults. Distribution availability is separate from production qualification. The original
 [one-time GitHub release exception](release-gates.md#1810-github-only-maintainer-exception)
 does not record a passed gate and does not carry forward to 18.2.0.
+
+## Provenance follow-up: 2026-12-09 UTC
+
+The original snapshot above records what was established from registry aliases.
+This follow-up correlates the current indexes with both historical build jobs.
+The two indexes are distinct even though both builds used the 18.1.0 release
+source commit, `6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c`.
+
+| Current aliases | OCI index digest | Build and registry evidence |
+|---|---|---|
+| `18`, `18.1` | `sha256:45ae196c00bad8472c1661b409cacc61c727a3f6fade7db0505c080f0be8908a` | [Docker #199](https://github.com/HarrisonCN/sigilrail/actions/runs/48026757423/job/147341250909) checked out the release tag. BuildKit logged the release SHA as the source for Linux amd64 and arm64; the OCI revision label emitted by the workflow instead contained its main SHA, `c7ad0faa583c3ef87ace2fcafeff17529febdddd`. The job signed and verified this index by digest. |
+| `18.1.0`, `latest` | `sha256:def1447c6fbf9800cb4a7df84f5dc7a37a3c9ae957707ec00f6946f80bd1989e` | [Docker #200](https://github.com/HarrisonCN/sigilrail/actions/runs/48027792518/job/147344758636) checked out the release SHA directly. Its two BuildKit source revisions match that SHA. The job signed and verified this exact index, checked both platform image configs in GHCR for the release revision and version, and promoted only these two aliases. |
+
+Direct registry readback confirmed both OCI indexes and their amd64/arm64
+descriptors. The signature and per-platform configuration verification described
+here are results from the linked jobs, not an independent rerun of cosign.
+An image revision label alone does not establish what checkout was built.
+
+Fresh downloads independently reproduced all three tarball hashes above: the
+GitHub asset and canonical npm tarball have identical bytes; the legacy tarball
+has a different hash. Both npm version records leave out `gitHead` and npm
+attestation metadata. The [GitHub attestation record](https://api.github.com/repos/HarrisonCN/sigilrail/attestations/sha256:f94d2ae357aa90e4bd148fa0de47d12dc611bfe0ed338f38612e5577b806ad4b)
+is keyed to the canonical artifact digest; that is not evidence of npm-native provenance.
