@@ -113,3 +113,20 @@ sigilrail pq execution-admission stage-v2-checkpoint reader.json scopes.json new
   --checkpoint-pin retained-pin.json --max-age-ms 60000 --transition after-first-seal \
   --previous-index /private/previous.sqlite --new-index /private/candidate.sqlite
 ```
+
+### Signed history scale
+
+`node --import tsx bench/xxii-admission-state-index.mjs 2048 --custodian`
+creates one hybrid-signed history, replays it under the custodian key, and
+verifies the resulting document, one exact membership and one exact absence.
+
+| Receipts | Full issuance wall time | Patricia bytes | Raw observation |
+|---:|---:|---:|---|
+| 1,024 | 954 ms | 663,552 | [1,024](../perf/data/checkpoint-custody/1024.json) |
+| 2,048 | 1,909 ms | 1,347,584 | [2,048](../perf/data/checkpoint-custody/2048.json) |
+
+One sample per size on shared Linux x64, Node 24.22.3. The raw local commit
+and [remote measurement source](https://github.com/HarrisonCN/sigilrail/commit/1a091a96f1d37ffcb252bbc313f6614ec7e27800)
+share tree `bca72601fb21992a3a8155a15b8bed389d073c77`. V2 permits at most
+512 V1 plus 2,048 V2 receipts per history. A 10,000-receipt run requires
+a separately versioned successor with a verified migration and recovery path.
