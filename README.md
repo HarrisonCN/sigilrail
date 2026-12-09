@@ -156,6 +156,8 @@ only if the runtime can support it and the connection actually negotiated it. Si
 
 Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
 
+An optional TLS witness can attest to an independently pinned Admission catalog. [Reader setup and trust limits](docs/v18/catalog-observation.md)
+
 Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP tool calls. [Scope and limitations](docs/v18/security-runtime-enforcement-phase8.md)
 
 R1.1 extracts a shared final dispatch boundary and adds a runnable non-MCP example. [Architecture and limits](docs/architecture/runtime-execution-r1.md)

@@ -152,6 +152,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 开发分支已加入可独立运行的混合签名见证服务。[部署、验证与恢复说明](docs/v18/security-distributed-trust-phase7.md)
 
+独立 Witness 可对读者指定的 Admission 签名目录提供带随机挑战的在线回执。[配置与验证边界](docs/v18/catalog-observation.md)
+
 VIII.1 为直连的 REST 和 MCP 工具调用提供实验性运行时信任校验。[覆盖范围与限制](docs/v18/security-runtime-enforcement-phase8.md)
 
 R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架构与限制](docs/architecture/runtime-execution-r1.md)

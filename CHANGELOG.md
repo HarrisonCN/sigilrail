@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added opt-in H2.2 strict workload cost and refusal attribution across the Gateway, Admission and independent Recovery Anchor. [Measurements and limits](docs/perf/h22-strict-attribution.md)
 
+
+- Added an opt-in TLS witness observation for an exact catalog generation and a reader CLI. [Protocol](docs/v18/catalog-observation.md)
 ### Changed
 
 - The project is now called **Sigilrail** (formerly mcp-gateway). New logo and brand assets in `assets/brand/`,

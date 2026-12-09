@@ -34,3 +34,5 @@ The writer checks the exact replayed catalog under its startup transaction and e
 Rotate or revoke by stopping the service and provisioning the authority, document and latest retained pin together. A process retains its startup decision until restart. This control assumes the administrator enforces the approval policy. Restoring the configuration and trust material along with the writer database can defeat rollback detection. Protect the independently selected pin from coordinated rollback. The SQLite and path checks cover a local POSIX filesystem. Cross-host writer fencing, live policy reload and online currentness require separate verification.
 
 Existing services can opt in without rewriting their databases. To recover a configured deployment, restore the exact authorized successor and its policy files. Keep the existing retained pins and permanently frozen source.
+
+A separately provisioned reader can [observe an exact signed catalog over witness TLS](catalog-observation.md).
