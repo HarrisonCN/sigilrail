@@ -125,7 +125,7 @@ export function verifyIndependentAdmissionCheckpoint(retained: Retained, ctx: Co
 export function stageIndependentAdmissionCheckpointTail(
   source: ExecutionAdmissionV2Store, exactHead: ExecutionAdmissionFloor, previousIndex: string, candidateIndex: string,
   previous: Retained, ctx: Context, key: HybridPrivateKey, maxAgeMsInput: number,
-  transition: 'unsealed' | 'first-seal' = 'unsealed',
+  transition: 'unsealed' | 'first-seal' | 'after-first-seal' = 'unsealed',
 ) {
   const prior = verifyRetained(previous, ctx), p = prior.payload;
   const trust = independentCatalogAuthority(ctx.authority, ctx.admission.publicKey);

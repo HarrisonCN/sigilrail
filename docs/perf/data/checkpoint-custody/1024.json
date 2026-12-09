@@ -1,0 +1,22 @@
+{
+  "records": 1024,
+  "host": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+  "node": "v24.22.3",
+  "openssl": "3.5.9",
+  "commit": "4a0bc26db2d2528e268093fbfb24be9108e51b83",
+  "databaseBytes": 5619712,
+  "indexBytes": 663552,
+  "processPeakRssKiBOnLinux": 183132,
+  "wallMs": 953.5824620000003,
+  "cpuMs": 1032.811,
+  "receiptFloor": {
+    "sequence": 1024,
+    "digest": "7c686d9768a5eafd157eab5d097b78b8c23e7cc0e6b5acb51e60e92cdeec80d2"
+  },
+  "checkpointPin": {
+    "sequence": 1024,
+    "digest": "f475f3309d5de22125f0b491658ee694f11fe0acf5a99fbf6f45d50de97d42ee"
+  },
+  "status": "VerifiedOfflineCheckpoint",
+  "scope": "one fresh local fixture; independently keyed offline full replay and Patricia build; exact membership and absence verified"
+}

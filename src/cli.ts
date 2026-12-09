@@ -1183,29 +1183,34 @@ trustCommand(executionAdmissionCmd.command('verify-v2-catalog <database> <reader
   });
 
 // The custodian supplies these files independently of the Admission Writer.
-for (const mode of ['issue', 'verify'] as const) {
+for (const mode of ['issue', 'stage', 'verify'] as const) {
   const cmd = trustCommand(executionAdmissionCmd.command(`${mode}-v2-checkpoint <reader-profile> <scopes-file> <retained-receipt>`))
     .requiredOption('--authority <file>', 'Independently configured checkpoint authority public key')
     .requiredOption('--policy-version <number>', 'Independently configured checkpoint trust-policy version')
     .requiredOption('--catalog-digest <digest-or-genesis>', 'Independently retained physical generation catalog digest');
-  if (mode === 'issue') cmd
-    .description('Independently replay exact signed history and sign a create-only Patricia checkpoint')
+  if (mode !== 'verify') cmd
     .requiredOption('--database <file>', 'Quiescent signed source snapshot')
     .requiredOption('--migration-receipt <file>', 'Independently retained V1 terminal receipt')
     .requiredOption('--new-index <file>', 'New private custodian SQLite index path')
-    .requiredOption('--signing-key <file>', 'Protected, independently held hybrid signing key')
+    .requiredOption('--signing-key <file>', 'Protected, independently held hybrid signing key');
+  if (mode === 'issue') cmd
+    .description('Independently replay exact signed history and sign a create-only Patricia checkpoint')
     .option('--archive-pins <file>', 'Independently retained complete detached archive evidence')
     .option('--bootstrap', 'Explicitly begin a new custody checkpoint chain')
     .option('--previous <file>', 'Previous signed checkpoint and independently retained exact pin');
   else cmd
-    .description('Verify an exact retained offline checkpoint; does not establish live writer eligibility')
     .requiredOption('--checkpoint <file>', 'Signed checkpoint document')
     .requiredOption('--checkpoint-pin <file>', 'Independently retained exact checkpoint pin')
     .requiredOption('--max-age-ms <number>', 'Maximum accepted offline checkpoint age (at most one day)');
+  if (mode === 'stage') cmd
+    .description('Stage a bounded signed tail in a fresh custodian index')
+    .requiredOption('--previous-index <file>', 'Private index for the retained checkpoint')
+    .requiredOption('--transition <mode>', 'unsealed, first-seal or after-first-seal');
+  if (mode === 'verify') cmd.description('Verify an exact retained offline checkpoint; does not establish live writer eligibility');
   cmd.action(async (reader: string, scopesFile: string, terminal: string, opts: {
     authority: string; policyVersion: string; database?: string; migrationReceipt?: string; newIndex?: string;
     signingKey?: string; archivePins?: string; previous?: string; bootstrap?: boolean; checkpoint?: string; checkpointPin?: string;
-    catalogDigest: string; maxAgeMs?: string;
+    catalogDigest: string; maxAgeMs?: string; previousIndex?: string; transition?: string;
   }) => {
     try {
       const positiveInteger = (input: string) => {
@@ -1215,7 +1220,7 @@ for (const mode of ['issue', 'verify'] as const) {
       const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
         await import('./security/execution-admission-service.js');
       const { catalogAuthority, readCatalogPrivateKey } = await import('./security/admission-generation-approval.js');
-      const { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoint } =
+      const { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoint, stageIndependentAdmissionCheckpointTail } =
         await import('./security/execution-admission-independent-checkpoint.js');
       const { protectedText } = await import('./security/trust-service-io.js');
       const read = (file: string) => JSON.parse(protectedText(file, 32768, true));
@@ -1224,15 +1229,26 @@ for (const mode of ['issue', 'verify'] as const) {
       const head = readRetainedExecutionAdmissionFloor(terminal, roots, 2);
       const authority = catalogAuthority.parse(read(opts.authority)), trustPolicyVersion = positiveInteger(opts.policyVersion);
       const now = Date.now(), catalogDigest = opts.catalogDigest === 'genesis' ? null : opts.catalogDigest;
-      if (mode === 'issue') {
+      if (mode !== 'verify') {
+        const source = { db: opts.database!, roots, scopes, expectedMigrationDigest: migrationDigest,
+          migrationFloor: readRetainedExecutionAdmissionFloor(opts.migrationReceipt!, roots) };
+        const key = readCatalogPrivateKey(opts.signingKey!);
+        if (mode === 'stage') {
+          const transition = opts.transition;
+          if (catalogDigest !== null || (transition !== 'unsealed' && transition !== 'first-seal' && transition !== 'after-first-seal')) {
+            throw new Error('Unsupported checkpoint staging mode or physical generation');
+          }
+          const result = stageIndependentAdmissionCheckpointTail(source, head, opts.previousIndex!, opts.newIndex!,
+            { document: read(opts.checkpoint!), pin: read(opts.checkpointPin!) }, { authority, admission: roots, trustPolicyVersion, now },
+            key, positiveInteger(opts.maxAgeMs!), transition);
+          console.log(JSON.stringify({ ok: true, ...result }));
+          return;
+        }
         if (Boolean(opts.bootstrap) === Boolean(opts.previous)) throw new Error('Exactly one of --bootstrap and --previous is required');
         const { parseExecutionAdmissionV2CutoverPins } = await import('./security/execution-admission-v2-archive.js');
-        const result = issueIndependentAdmissionCheckpoint({
-          db: opts.database!, roots, scopes, expectedMigrationDigest: migrationDigest,
-          migrationFloor: readRetainedExecutionAdmissionFloor(opts.migrationReceipt!, roots),
+        const result = issueIndependentAdmissionCheckpoint({ ...source,
           archivePins: opts.archivePins ? parseExecutionAdmissionV2CutoverPins(read(opts.archivePins)) : undefined,
-        }, head, opts.newIndex!, authority, readCatalogPrivateKey(opts.signingKey!), trustPolicyVersion, catalogDigest,
-        opts.previous ? read(opts.previous) : undefined, now);
+        }, head, opts.newIndex!, authority, key, trustPolicyVersion, catalogDigest, opts.previous ? read(opts.previous) : undefined, now);
         console.log(JSON.stringify({ ok: true, ...result }));
       } else {
         const result = verifyIndependentAdmissionCheckpoint({
