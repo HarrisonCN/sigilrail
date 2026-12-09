@@ -213,7 +213,8 @@ export async function startExecutionAdmissionService(file: string) {
         return anchorReady ? trustResponse(res, 200, { ok: true })
           : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
       }
-      const original = req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true;
+      const orderedOriginal = req.method === 'POST' && req.url === '/v2/ordered-original-claim' && c.v2?.originalAdmission === true;
+      const original = orderedOriginal || (req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true);
       const claim = original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       boundary = 'authentication';
@@ -257,6 +258,9 @@ export async function startExecutionAdmissionService(file: string) {
           if (!before.complete) throw new Error('Bounded admission catch-up incomplete');
           const priorAnchor = before.floor;
           if (res.destroyed || req.socket.destroyed) return;
+          if (orderedOriginal && !floorMatches(priorAnchor, floor ?? anchor.genesis)) {
+            throw new TrustHttpError(503, 'AdmissionOrderedFloorBehind');
+          }
           if (original) {
             boundary = 'original-activation';
             const lifetime = new AbortController();
@@ -417,7 +421,7 @@ async function lookupAt({ endpoint, roots, migrationDigest }: AdmissionEndpoint,
 
 type OriginalEligibility = Readonly<{ signal: AbortSignal; deadlineMs: number; isEligible(): boolean }>;
 
-function bindOriginalClaim(writer: AdmissionEndpoint) {
+function bindOriginalClaim(writer: AdmissionEndpoint, ordered: boolean) {
   const { endpoint, roots, migrationDigest } = writer;
   if (!migrationDigest) throw new Error('Original Admission requires a pinned V2 migration');
   const wire = bindTrustRequest(endpoint);
@@ -430,22 +434,27 @@ function bindOriginalClaim(writer: AdmissionEndpoint) {
     if (!Number.isFinite(remaining) || remaining < 1 || !eligible()) throw new Error('Original Admission eligibility expired');
     const nonce = randomBytes(32).toString('base64url');
     const cancellation = AbortSignal.any([gate.signal, AbortSignal.timeout(remaining)]);
-    const response = await wire.call('/v2/original-claim', 16384, { nonce, input, floor }, 200, cancellation);
+    const response = await wire.call(ordered ? '/v2/ordered-original-claim' : '/v2/original-claim', 16384, { nonce, input, floor }, 200, cancellation);
     if (cancellation.aborted || !eligible()) throw new Error('Original Admission eligibility expired after confirmation');
     const result = verifyExecutionAdmissionResponse(response, roots, nonce, 'claim', input, floor, 2, migrationDigest);
     if (!result.receipt || result.disposition === 'unknown' || cancellation.aborted || !eligible()) {
       throw new Error('Invalid original Admission response');
+    }
+    if (ordered && floor && result.disposition === 'new' &&
+        (result.receipt.payload.sequence !== floor.sequence + 1 || result.receipt.payload.previousReceiptDigest !== floor.digest)) {
+      throw new Error('Original Admission response does not extend the exact ordered floor');
     }
     return { receipt: result.receipt, disposition: result.disposition };
   };
 }
 
 /** Pin the trusted signing roots and remote configuration for the whole Gateway process generation. */
-export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false) {
+export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false, ordered = false) {
   if (writer.migrationDigest !== reader.migrationDigest) throw new Error('Admission reader and writer migration pins differ');
+  if (ordered && !original) throw new Error('Ordered admission requires original V2 admission');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({
-    claimOriginal: original ? bindOriginalClaim(claimed) : undefined,
+    claimOriginal: original ? bindOriginalClaim(claimed, ordered) : undefined,
     claim: (q: ExecutionAdmissionClaim, prior?: ExecutionAdmissionFloor) => claimAt(claimed, q, prior),
     lookup: (q: ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor) => lookupAt(queried, q, prior),
   });

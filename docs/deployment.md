@@ -6,11 +6,15 @@ plain manifests and the Helm chart), so what you copy here is known to start.
 
 ## Images and tags
 
+For the 18.1.0 channel readback and differing tag digests, see the
+[dated distribution record](release-18.1.0-distribution.md). A tag can move;
+only a digest fixes the image identity. Older tag examples below are historical.
+
 Images are published to GitHub Container Registry for every release (`linux/amd64`, `linux/arm64`), signed with
 cosign (keyless, GitHub Actions identity) and shipped with an SBOM:
 
 ```
-ghcr.io/harrisoncn/mcp-gateway:17.1.2   # exact release — immutable, use this (or a digest) in production
+ghcr.io/harrisoncn/mcp-gateway:17.1.2   # historical exact-version tag; prefer a digest in production
 ghcr.io/harrisoncn/mcp-gateway:17.1     # latest patch of 17.1
 ghcr.io/harrisoncn/mcp-gateway:17       # latest 17.x (current line, config schema v13 only; `config migrate --to v13` rewrites older files)
 ghcr.io/harrisoncn/mcp-gateway:latest   # newest release of the current line

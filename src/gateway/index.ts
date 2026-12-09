@@ -341,7 +341,7 @@ export class Gateway {
               reader.roots.stream !== workloadEvidence.stream || writer.endpoint.port !== reader.endpoint.port ||
               writer.endpoint.caFile !== reader.endpoint.caFile || writer.endpoint.tokenFile === reader.endpoint.tokenFile ||
               reader.endpoint.port === auditReader.endpoint.port) throw new Error('Independent admission client and audit pins conflict');
-          workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader, admission.originalAdmission === true);
+          workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader, admission.originalAdmission === true, admission.orderedOriginalAdmission === true);
         }
         if (continuity.continuous) {
           if (startupHead.payload.format !== 2) throw new Error('Continuous audit requires a live-signer witness receipt');

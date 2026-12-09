@@ -49,16 +49,11 @@ None of the steps below has been carried out. Each needs the maintainer's decisi
 
 ### npm: `@winstonsayno/sigilrail`
 
-1. Publish `@winstonsayno/sigilrail` from the same source, with the same version numbers, after the stable 18.0 gates pass.
-2. Keep publishing `@winstonsayno/mcp-gateway` with identical builds for at least one major version, so `latest` and
-   `v14-lts` users are never broken.
-3. Only after the new package has been available for a full release cycle, consider an `npm deprecate` *message* on the
-   old name that points to the new one. Never unpublish old versions.
-4. Until step 1 has happened, documentation installs `@winstonsayno/mcp-gateway`. The new package name is not advertised
-   as available.
-
-Both names were checked as unregistered on npm on 4 December 2026 (`@winstonsayno/sigilrail` and the unscoped
-`sigilrail`). Nothing has been published under either.
+Both npm package names now have version 18.1.0. Existing installs and lockfiles may
+keep using `@winstonsayno/mcp-gateway`; a switch to the new name is optional.
+For a planned migration, install `@winstonsayno/sigilrail@18.1.0` explicitly
+and verify the package name and version in your lockfile. See the
+[dated distribution readback](../release-18.1.0-distribution.md).
 
 #### How the two packages are built and published
 
@@ -71,8 +66,7 @@ the normal `@winstonsayno/mcp-gateway` package, and the same files with only `na
 For the gated CI bundle and its read-only attestation/registry verifier, see
 [release integrity](../security/release-integrity-r1-3-1.md). The local packer no longer accepts publishing or
 gate overrides. A local historical archive may only be inspected and repacked, not published by this tool.
-First publication or migration requires separate authorization and verification of the default install tag.
-The new package is not advertised as available until the registry confirms this.
+A future publication or channel migration requires separate authorization and verification of the default install tag.
 
 ### CLI
 
@@ -120,6 +114,6 @@ as no new repository named `mcp-gateway` is created under the same account.** Do
 
 - Nothing is required.
 - Optional: update git remotes with `git remote set-url origin https://github.com/HarrisonCN/sigilrail.git`.
-- Optional: once the new npm package is published, switch to it in a planned upgrade.
+- Optional: switch to the new npm package in a planned upgrade.
 - If you verify images with an exact `--certificate-identity`, switch to the regular expression above before upgrading
   to an image built after the rename.

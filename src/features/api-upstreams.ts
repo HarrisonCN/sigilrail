@@ -1,3 +1,4 @@
+import { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.js';
 import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as diagnosticMark, executionDiagnosticSpan as diagnosticSpan, executionDiagnosticSync as diagnosticSync } from '../security/execution-diagnostics.js';
 import { callHookPlan } from '../gateway/hooks.js';
 import { authorize, clientPrincipal } from '../auth/authorizer.js';
@@ -307,6 +308,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     throw new Error('Strict independent admission was configured but not initialized');
   }
   let admitting = false, recovering = 0;
+  const orderedAdmission = independent?.orderedOriginalAdmission ? new OrderedAdmissionCoordinator(4) : undefined;
   let admissionState: 'unobserved' | 'available' | 'unavailable' = 'unobserved';
   let admissionObservedAt = -Infinity;
   const proofs = new WorkloadProofs(trust);
@@ -471,17 +473,28 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       async (registered, encoded) => {
         if (!targetMatches(registered, encoded) || !permitted() || controller.signal.aborted ||
             ctx.reloadState?.().generation !== generation) return 'workload-not-authorized';
-        if (admitting) {
+        const owner = { stream: journal.stream, domain: challenge.domain, tenant: binding.tenant, workload: binding.id,
+          subject: binding.subject, operation: challenge.operation, operationKey: workloadOperationKey(challenge, challenge.operationId) };
+        let release: (() => void) | undefined;
+        if (orderedAdmission) {
+          const wait = diagnosticSpan('gateway', 'admission-ownership-wait');
+          const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal);
+          wait?.(turn.status);
+          if (turn.status === 'expired') return 'workload-not-authorized';
+          if (turn.status === 'owned') release = turn.release;
+        } else if (!admitting) {
+          admitting = true;
+          release = () => { admitting = false; };
+        }
+        if (!release) {
           diagnosticMark('gateway', 'admission-ownership', 'busy');
           independentFailure = 'busy';
           return 'workload-admission-busy';
         }
-        admitting = true;
         try {
-          const owner = { stream: journal.stream, domain: challenge.domain, tenant: binding.tenant, workload: binding.id,
-            subject: binding.subject, operation: challenge.operation, operationKey: workloadOperationKey(challenge, challenge.operationId) };
           const prior = journal.admissionFloor();
-          if (!permitted() || controller.signal.aborted || ctx.reloadState?.().generation !== generation) return 'workload-not-authorized';
+          if (!targetMatches(registered, encoded) || !permitted() || controller.signal.aborted ||
+              ctx.reloadState?.().generation !== generation) return 'workload-not-authorized';
           journal.checkAdmissionCapacity();
           if (!diagnosticSync('gateway', 'execution-intent', () => prepareIntent(registered))) {
             if (admission.result?.state === 'conflict') independentFailure = 'conflict';
@@ -520,7 +533,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           independentFailure = typeof error === 'object' && error && 'status' in error && error.status === 409
             ? 'conflict' : intent ? 'outcome-unknown' : 'unavailable';
           return 'workload-independent-admission-denied';
-        } finally { admitting = false; }
+        } finally { release(); }
       } : undefined;
     try {
       const scheduled = diagnosticSpan('gateway', 'scheduler-wait');
