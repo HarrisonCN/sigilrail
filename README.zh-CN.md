@@ -123,6 +123,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 18.1.0 包含 Phase XXI 归因工作，Phase XXIII 的目标版本是 18.2.0。H2.2 记录现有安全策略下的接纳、独立锚定及拒绝成本。[实测数据与架构决策](docs/perf/h22-strict-attribution.md)
 
+独立 Witness 可对读者指定的 Admission 签名目录提供带随机挑战的在线回执。[配置与验证边界](docs/v18/catalog-observation.md)
+
 Phase XXII 增加[有序持久化批处理实验](docs/v18/admission-group-commit-xxii.md)，不接入生产请求路径，不发放执行许可。
 
 ## 后量子安全

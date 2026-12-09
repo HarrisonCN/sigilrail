@@ -1009,6 +1009,18 @@ for (const [command, subcommand] of [
       } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessUnavailable' })); process.exitCode = 1; }
     });
 }
+pqWitness.command('observe-catalog <reader-config>').description('Observe an independently pinned Admission catalog over witness TLS')
+  .option('--json', 'Print machine-readable status').action(async (file: string) => {
+    try {
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const { independentWitness } = await import('./security/authority-publication.js');
+      const { catalogSelection, fetchPinnedCatalog } = await import('./security/catalog-observation.js');
+      const cfg = independentWitness.extend({ selection: catalogSelection }).parse(JSON.parse(protectedText(file, 32768, true)));
+      const document = await fetchPinnedCatalog(cfg.endpoint, cfg.selection, cfg.roots);
+      console.log(JSON.stringify({ ok: true, status: 'PinnedCatalogObserved', pin: cfg.selection.retained,
+        catalogDigest: document.payload.catalogDigest, stream: document.payload.catalog.stream }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'CatalogObservationRejected' })); process.exitCode = 1; }
+  });
 pqWitness.command('status <reader-config>').description('Query the authenticated witness with a read credential')
   .option('--json', 'Print machine-readable status').action(async (file: string) => {
     try {

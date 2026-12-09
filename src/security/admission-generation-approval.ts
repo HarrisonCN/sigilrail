@@ -115,10 +115,18 @@ export function approveGenerationCatalog(candidate: unknown, expected: string, a
 export function verifyGenerationApproval(candidate: unknown, document: unknown, authority: CatalogAuthority,
   admissionKey: HybridPublicKey, retained: GenerationApprovalPin, now = Date.now()) {
   const observed = catalog.parse(candidate);
-  const approved = readApproval(document, independentCatalogAuthority(authority, admissionKey), trustTime.parse(now));
+  const approved = pinnedCatalogPublication(document, authority, admissionKey, retained, now);
   if (canonical(observed) !== canonical(approved.payload.catalog)) throw new Error('Approval does not match the verified generation catalog');
-  const pin = requirePin(approved, retained);
+  const pin = approvalPin(approved);
   return { status: 'SignatureVerified' as const, matchedExternalPin: true, pin, catalogDigest: approved.payload.catalogDigest };
+}
+
+/** Authenticate the selected publication without treating it as permission for a new claim. */
+export function pinnedCatalogPublication(document: unknown, authority: CatalogAuthority,
+  admissionKey: HybridPublicKey, retained: GenerationApprovalPin, now = Date.now()) {
+  const d = readApproval(document, independentCatalogAuthority(authority, admissionKey), trustTime.parse(now));
+  requirePin(d, retained);
+  return d;
 }
 
 /** Extract signed time only after the exact document passes generation approval verification. */
