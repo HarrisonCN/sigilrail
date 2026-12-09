@@ -111,8 +111,8 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 | 渠道 | 实际可用版本 |
 |---|---|
 | **GitHub** | [18.1.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)；下载后用 `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` 从本地文件安装。 |
-| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` 或 `npm install -g @winstonsayno/mcp-gateway@18.1.0`。核验时两个包的 `latest` 均指向 18.1.0。 |
-| **容器** | [`ghcr.io/harrisoncn/mcp-gateway:18.1.0`](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0)；不同标签不一定指向同一镜像，部署时请固定摘要。 |
+| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` ，或安装兼容包 `@winstonsayno/mcp-gateway` 的 18.1.0 版本。核验时两个包的 `latest` 均指向 18.1.0。 |
+| **容器** | [`ghcr.io/harrisoncn/mcp-gateway` 的 18.1.0 标签](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0)；不同标签不一定指向同一镜像，部署时请固定摘要。 |
 | **维护版本** | [版本与支持策略](docs/versions.md) |
 
 [发行渠道核验记录](docs/release-18.1.0-distribution.md)列出了摘要、标签、来源证明的限制，以及最初仅适用于 GitHub 发布的豁免。

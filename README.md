@@ -113,8 +113,8 @@ Start with an upstream and directory you trust, not a filesystem-wide share.
 | Channel | Available release |
 |---|---|
 | **GitHub** | [18.1.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0); download the tarball and run `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` for a local-file install. |
-| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` or `npm install -g @winstonsayno/mcp-gateway@18.1.0`. Both packages have `latest` set to 18.1.0 at readback. |
-| **Container** | [`ghcr.io/harrisoncn/mcp-gateway:18.1.0`](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0); pin a digest because aliases need not point to the same image. |
+| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` or install version 18.1.0 of the compatible `@winstonsayno/mcp-gateway` package. Both packages have `latest` set to 18.1.0 at readback. |
+| **Container** | [18.1.0 under `ghcr.io/harrisoncn/mcp-gateway`](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0); pin a digest because aliases need not point to the same image. |
 | **Maintained lines** | [Version and support policy](docs/versions.md) |
 
 See the [dated distribution readback](docs/release-18.1.0-distribution.md) for hashes,
