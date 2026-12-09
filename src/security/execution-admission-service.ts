@@ -31,11 +31,13 @@ const config = z.object({
       continuousPin: z.literal(true).optional(),
     }).strict().optional(),
     originalAdmission: z.literal(true).optional(),
+    recoveryHistoryTokenSha256: digestHex.optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
     .refine(v => !v.originalAdmission || !!v.recoveryAnchor)
+    .refine(v => !v.recoveryHistoryTokenSha256 || (v.originalAdmission && !v.archivePins && !v.generationApproval))
     .refine(v => !v.generationApproval || !!v.archivePins).optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
@@ -48,7 +50,9 @@ function requests(format: 1 | 2) {
 function setup(file: string) {
   const c = config.parse(JSON.parse(protectedText(file, 64 * 1024, true)));
   const { privateKey, publicKey } = parseHybridPrivateKey(JSON.parse(protectedText(c.signingKeyFile, 16384, true)), 'native');
-  if (c.claimTokenSha256 === c.readTokenSha256 || hash(publicKey) !== c.witnessKeyDigest || publicKey.mldsa.alg !== 'ml-dsa-65') {
+  const recoveryToken = c.v2?.recoveryHistoryTokenSha256;
+  if ((recoveryToken && (recoveryToken === c.claimTokenSha256 || recoveryToken === c.readTokenSha256)) ||
+      c.claimTokenSha256 === c.readTokenSha256 || hash(publicKey) !== c.witnessKeyDigest || publicKey.mldsa.alg !== 'ml-dsa-65') {
     throw new Error('Invalid admission service provisioning');
   }
   const roots = { stream: c.stream, witnessId: c.witnessId, publicKey };
@@ -212,6 +216,20 @@ export async function startExecutionAdmissionService(file: string) {
         if (problem) return trustResponse(res, 503, { ok: false, problem });
         return anchorReady ? trustResponse(res, 200, { ok: true })
           : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
+      }
+      const recoveryToken = c.v2?.recoveryHistoryTokenSha256;
+      if (req.method === 'POST' && req.url === '/v2/recovery-history' && recoveryToken && segmentStore) {
+        if (!bearerMatches(req.headers.authorization, recoveryToken)) throw new TrustHttpError(401, 'Unauthorized');
+        const now = performance.now();
+        if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
+        if (++reads > 12) throw new TrustHttpError(429, 'Busy');
+        const body = z.object({ prior: executionAdmissionFloorV2, limit: z.number().int().min(1).max(8) }).strict()
+          .safeParse(await boundedBody(req, 2048));
+        if (!body.success) throw new TrustHttpError(400, 'InvalidInput');
+        if (res.destroyed || req.socket.destroyed) return;
+        if (stopped || segmentStore.status().sealedSegments !== 0) throw new TrustHttpError(503, 'HistoryGenerationUnsupported');
+        const { receipts } = segmentStore.recoveryHistory(body.data.prior, body.data.limit);
+        return trustResponse(res, 200, { receipts });
       }
       const orderedOriginal = req.method === 'POST' && req.url === '/v2/ordered-original-claim' && c.v2?.originalAdmission === true;
       const original = orderedOriginal || (req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true);

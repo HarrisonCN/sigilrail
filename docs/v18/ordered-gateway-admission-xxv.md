@@ -22,7 +22,9 @@ The response must extend the previous floor by one, with matching previous
 receipt digest; the journal installs it by CAS. If a durable remote claim
 loses its response before floor install, later fresh claims refuse until
 operator recovery rather than skipping the missing receipt. A recovery and
-verified floor-installation workflow for this case is not included in A2.1. Status and
+verified floor-installation workflow for this case is not included in A2.1.
+See [R1/R2 verified floor reconciliation](gateway-floor-reconciliation-xxvi.md)
+for the later, explicitly enabled narrow case. Status and
 historical responses continue to carry no execution authority. No automatic
 re-execution is performed. The final dispatch, current trust and audit
 checks are unchanged.

@@ -11,9 +11,9 @@ import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2
 import { bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots } from '../src/security/execution-admission-service.js';
 import { fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { Gateway } from '../src/gateway/index.js';
-import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
+import { WorkloadExecutionJournal, workloadOperationKey } from '../src/security/workload-execution-journal.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
-import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
+import { workloadArgumentsDigest, workloadOperationRequest, workloadProofBytes } from '../src/security/workload-proof.js';
 import { ExecutionWitnessSignerTrust } from '../src/security/execution-witness-signer-trust.js';
 import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } from '../src/security/execution-witness-service.js';
 import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -54,7 +54,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     if (benchmarkAdmission && benchmarkAdmission !== 'legacy' && benchmarkAdmission !== 'original') {
       throw new Error('Unknown anchored benchmark admission route');
     }
-    const orderedOriginal = mode === 'v2-ordered-original';
+    const floorRecovery = mode === 'v2-verified-floor-recovery';
+    const orderedOriginal = mode === 'v2-ordered-original' || floorRecovery;
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
     const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
@@ -220,6 +221,9 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const adKey = hybridKeygen('ml-dsa-65', 'native'), adId = 'operations-continuity';
     const [adKeyFile, adConfig, adWriterToken, adReaderToken, adWriter, adReader] =
       ['service-key','service-config','writer-token','reader-token','writer-config','reader-config'].map(n => join(ad,n));
+    const adHistory = join(ad, 'recovery-history-config'), adHistoryToken = join(ad, 'recovery-history-token');
+    const adHistorySecret = randomBytes(32).toString('base64url');
+    if (floorRecovery) writeFileSync(adHistoryToken, adHistorySecret, { mode: 0o600 });
     const adWriteSecret = randomBytes(32).toString('base64url'), adReadSecret = randomBytes(32).toString('base64url');
     writeFileSync(adWriterToken!, adWriteSecret, { mode: 0o600 });
     writeFileSync(adReaderToken!, adReadSecret, { mode: 0o600 });
@@ -288,7 +292,10 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         recoveryAnchor = { readerProfile, submitProfile };
         anchorProcess = child;
       }
-      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}) } });
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}),
+        ...(floorRecovery ? { recoveryHistoryTokenSha256: sha(adHistorySecret) } : {}) } });
+      if (floorRecovery) seal(adHistory, { ...admissionRoots, migrationDigest,
+        endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adHistoryToken } });
       seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
@@ -304,7 +311,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
       workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}),
-        ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}) } });
+        ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}),
+        ...(floorRecovery ? { floorRecovery: { historyFile: adHistory, anchorReaderFile: recoveryReader } } : {}) } });
     const startStrictGateway = async () => {
       const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);
       children.push(child);
@@ -511,7 +519,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         await until(async () => graphqlCalls, n => n === 2);
         await until(async () => calls, n => n === 3);
       }
-      const final = journal.admissionFloor();
+      let final = journal.admissionFloor(), expectedEffects = orderedOriginal ? 2 : 1;
       expect(final?.sequence).toBe(orderedOriginal ? 6 : 4);
       expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
       await expect(claimExecutionAdmission(adWriter!, { ...scopes[0]!, operationKey: hash('legacy-endpoint-fresh'),
@@ -523,8 +531,13 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         await sleep(1100); // Keep the synthetic remote-only receipt outside the real Anchor write window.
         const writerClient = bindExecutionAdmissionClients(executionAdmissionClientRoots(adWriter!),
           executionAdmissionClientRoots(adReader!), true);
-        const remote = await writerClient.claimOriginal!({ ...scopes[0]!, operationKey: hash('retained-remote-only'),
-          requestDigest: hash('retained-remote-only-input'), executionId: randomUUID() }, final,
+        const remoteId = randomUUID();
+        const issued = await post('/challenge', { workload: 'stock-graphql', operationId: remoteId, argumentsDigest: workloadArgumentsDigest(structured) });
+        expect(issued.status).toBe(200);
+        const remoteChallenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
+        if (remoteChallenge.format !== 4) throw Error('Expected a correlated workload challenge');
+        const remote = await writerClient.claimOriginal!({ ...scopes[1]!, operationKey: workloadOperationKey(remoteChallenge, remoteId),
+          requestDigest: workloadOperationRequest(remoteChallenge), executionId: randomUUID() }, final,
         { signal: new AbortController().signal, deadlineMs: performance.now() + 3000, isEligible: () => true });
         expect(remote.disposition).toBe('new');
         const retained = { sequence: remote.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(remote.receipt) };
@@ -533,14 +546,55 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         expect(await gapRequest.json()).toMatchObject({ state: 'not-dispatched', retryable: false });
         expect(journal.admissionFloor()).toEqual(final);
         expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(retained);
+        if (floorRecovery) {
+          // A genuine process restart with the still-stale journal, not an
+          // injected network loss or a crash in the original response handler.
+          expect(gateway).toBeDefined();
+          await stop(gateway!);
+          gateway = await startStrictGateway();
+          expect(journal.admissionFloor()).toEqual(final);
+          const recover = (credential: string | undefined, confirm = true) => fetch(base +
+            '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST', headers: {
+              'content-type': 'application/json', ...(credential ? { authorization: 'Bearer ' + credential } : {}),
+            }, body: JSON.stringify({ confirm }) });
+          const unauth = await recover(undefined);
+          expect([401, 403]).toContain(unauth.status);
+          expect((await recover(adminKey, false)).status).toBe(400);
+          expect(journal.admissionFloor()).toEqual(final);
+          const recovered = await recover(adminKey);
+          expect(recovered.status).toBe(200);
+          expect(await recovered.json()).toEqual({ state: 'reconciled', historicalOnly: true, verifiedReceipts: 1, floor: retained });
+          expect(journal.admissionFloor()).toEqual(retained);
+          expect((await recover(adminKey)).status).toBe(200);
+          const historical = await (await make('stock-graphql', structured, remoteId))();
+          expect(historical.status).toBe(202);
+          expect(await historical.json()).toMatchObject({ executionId: remote.receipt.payload.executionId,
+            admission: 'independent-historical', duplicate: true, retryable: false });
+          expect(graphqlCalls).toBe(expectedEffects);
+          const next = await (await make('stock-graphql', structured, randomUUID()))();
+          expect(next.status).toBe(200);
+          await until(async () => graphqlCalls, n => n === expectedEffects + 1);
+          expectedEffects++;
+          final = journal.admissionFloor();
+          expect(final?.sequence).toBe(retained.sequence + 1);
+          expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
+        }
+
       }
       await stop(anchorProcess!);
+      if (floorRecovery) {
+        const offline = await fetch(base + '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + adminKey }, body: JSON.stringify({ confirm: true }) });
+        expect(offline.status).toBe(503);
+        expect(await offline.json()).toMatchObject({ state: 'recovery-blocked', historicalOnly: true });
+        expect(journal.admissionFloor()).toEqual(final);
+      }
       const refused = await (await make('stock-graphql', structured, randomUUID()))();
       expect(refused.status).toBe(503);
       expect(await refused.json()).toMatchObject({ state: 'not-dispatched', retryable: false });
       expect(journal.admissionFloor()).toEqual(final);
-      expect(graphqlCalls).toBe(orderedOriginal ? 2 : 1);
-      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n'.repeat(orderedOriginal ? 2 : 1));
+      expect(graphqlCalls).toBe(expectedEffects);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n'.repeat(expectedEffects));
     }
     if (gateway) await stop(gateway);
   }, process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? 120_000 : 50_000);

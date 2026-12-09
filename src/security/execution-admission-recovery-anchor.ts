@@ -291,10 +291,10 @@ function clientOf(file: string) {
   return { pin: pinOf(pin), transport: bindTrustRequest(endpoint) };
 }
 type Client = ReturnType<typeof clientOf>;
-async function headAt({ pin, transport }: Client, retained?: ExecutionAdmissionFloor) {
+async function headAt({ pin, transport }: Client, retained?: ExecutionAdmissionFloor, signal?: AbortSignal) {
   const nonce = randomBytes(32).toString('base64url');
   const req = headRequest.parse({ nonce, retained });
-  return verifiedResponse(await transport.call('/v1/head', 8192, req), pin, nonce, 'head',
+  return verifiedResponse(await transport.call('/v1/head', 8192, req, 200, signal), pin, nonce, 'head',
     requestDigest('head', req.retained), req.retained ?? pin.genesis);
 }
 
@@ -323,6 +323,22 @@ export function bindExecutionAdmissionRecoveryAnchor(readerFile: string, submitF
     head: (retained?: ExecutionAdmissionFloor) => headAt(read, retained),
     advance: (expected: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, expected, receipts),
   });
+}
+
+/** Dedicated read-only binding for Gateway recovery; no submission capability. */
+export function bindGatewayRecoveryAnchor(file: string, roots: ExecutionAdmissionStore['roots'], migrationDigest: string, admissionPort: number,
+  excludedPorts: readonly number[]) {
+  const { pin, transport } = clientOf(file);
+  if (!equalAdmissionRoots(roots, pin.admission) || pin.migrationDigest !== migrationDigest ||
+      transport.port === admissionPort || excludedPorts.includes(transport.port)) throw new Error('Gateway recovery anchor pin differs');
+  return {
+    genesis: structuredClone(pin.genesis), start: pin.migrationFloor.sequence,
+    head: (retained: ExecutionAdmissionFloor, signal: AbortSignal) => headAt({ pin, transport }, retained, signal),
+    scoped: (receipt: ExecutionAdmissionReceipt) => admissionScopeAllowed(admissionConfig(pin), receipt.payload),
+  };
+}
+function equalAdmissionRoots(a: ExecutionAdmissionStore['roots'], b: Pin['admission']) {
+  return a.stream === b.stream && a.witnessId === b.witnessId && hash(publicKey(a.publicKey)) === hash(b.publicKey);
 }
 
 /** Supplying a previously retained independent floor detects server rollback below that floor. */

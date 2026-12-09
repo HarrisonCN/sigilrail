@@ -19,6 +19,7 @@ import { loadFeature, loadRecord, dependencyOrder, dependentsOf, failureOf as mo
 export type { Principal };
 
 export interface FeatureContext {
+  workloadAdmissionRecovery?: ReturnType<typeof import('../security/gateway-admission-recovery.js').bindGatewayAdmissionRecovery>;
   workloadAdmissionClient?: ReturnType<typeof import('../security/execution-admission-service.js').bindExecutionAdmissionClients>;
   setWorkloadAdmissionStatus?: (read: () => 'unobserved' | 'available' | 'unavailable') => void;
   workloadAssurance?: () => Readonly<Record<string, unknown>>;
@@ -143,7 +144,7 @@ export interface FeatureModule {
   /** Routes for any authenticated client (not only operators) under `/api/v1/features/<id>` (7.7). */
   mountClient?: (router: Router, ctx: FeatureContext) => void;
   /** Reserved built-in workload ingress; the adapter owns proof authentication. */
-  mountWorkload?: (router: Router, ctx: FeatureContext) => void;
+  mountWorkload?: (router: Router, ctx: FeatureContext, admin: Router) => void;
   /**
    * Lifecycle (13.0, all optional). The kernel calls them in dependency order — `init` once when the module becomes
    * active (before its routes are mounted), `reconfigure` on every config reload while it stays active, `disable`
@@ -394,7 +395,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     }
     if (m.id === 'api-upstreams' && ctx.workloadTrust?.workloadAudience && m.mountWorkload) {
       const proofRoutes = express.Router();
-      m.mountWorkload(proofRoutes, ctxFor(m.id));
+      m.mountWorkload(proofRoutes, ctxFor(m.id), admin);
       h.workload.use(proofRoutes);
     }
     mounted.add(m.id);

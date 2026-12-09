@@ -49,7 +49,7 @@ import { parseSignedJson, readBoundedJson, ResponseBodyUnavailable, ResponseTooL
  * @module features/api-upstreams
  */
 
-import type { z } from 'zod';
+import { z } from 'zod';
 import { registerFeature, objectBody, badRequest, principalOf } from '../gateway/features.js';
 import type { GatewayConfig } from '../utils/types.js';
 import { type ApiUpstreamsConfig, ApiUpstreamsSchema } from './schemas/api-upstreams.js';
@@ -298,7 +298,7 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   return { success: true, result: json, durationMs: Date.now() - t0 };
 }
 
-function mountWorkload(router: Router, ctx: FeatureContext) {
+function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
   const trust = ctx.workloadTrust;
   const network = ctx.net;
   if (!trust?.workloadAudience || !network) return;
@@ -333,6 +333,35 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     return registered.protocol === 'connect' && registered.service === bind.service && registered.rpc === bind.method;
   };
   ctx.setWorkloadAdmissionStatus?.(() => performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved');
+  const recover = ctx.workloadAdmissionRecovery, recoveryJournal = ctx.workloadEvidence;
+  if (orderedAdmission && recover && recoveryJournal) admin.post('/admission/reconcile', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!loopback(req.socket.remoteAddress) || req.get('origin') !== undefined) return void res.sendStatus(403);
+    if (!z.object({ confirm: z.literal(true) }).strict().safeParse(req.body).success) return void res.sendStatus(400);
+    const controller = new AbortController(), deadline = AbortSignal.timeout(4500);
+    const close = () => controller.abort();
+    res.once('close', close);
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    const turn = await orderedAdmission.enter('operator-floor-reconciliation', performance.now() + 4500, signal);
+    try {
+      if (turn.status !== 'owned') return void res.sendStatus(turn.status === 'busy' ? 429 : 503);
+      const config = ctx.config(), generation = ctx.reloadState?.().generation, start = trust.status();
+      if (signal.aborted || generation === undefined || !start.fresh) return void res.sendStatus(503);
+      const expected = recoveryJournal.admissionFloor();
+      const verified = await recover(expected, signal);
+      const now = trust.status();
+      if (signal.aborted || ctx.config() !== config || ctx.reloadState?.().generation !== generation ||
+          !now.fresh || now.revision !== start.revision) return void res.sendStatus(503);
+      if (verified.verifiedReceipts) recoveryJournal.installAdmissionFloor(verified.floor, expected);
+      res.json({ state: verified.verifiedReceipts ? 'reconciled' : 'already-current', floor: verified.floor,
+        verifiedReceipts: verified.verifiedReceipts, historicalOnly: true });
+    } catch {
+      if (!res.destroyed) res.status(503).json({ state: 'recovery-blocked', historicalOnly: true });
+    } finally {
+      if (turn.status === 'owned') turn.release();
+      res.off('close', close);
+    }
+  });
   router.post('/challenge', (req, res) => diagnosticRequest('gateway', req, res, () => {
     res.set('Cache-Control', 'no-store');
     if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);

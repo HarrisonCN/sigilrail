@@ -315,6 +315,7 @@ export class Gateway {
       ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile, false, runtimeTrust?.workloadEvidenceStream) : undefined;
     const continuity = runtimeTrust?.workloadAuditContinuity();
     let workloadAdmissionClient: ReturnType<typeof import('../security/execution-admission-service.js').bindExecutionAdmissionClients> | undefined;
+    let workloadAdmissionRecovery: ReturnType<typeof import('../security/gateway-admission-recovery.js').bindGatewayAdmissionRecovery> | undefined;
     let acceptingAudit = true;
     let auditTick: NodeJS.Timeout | undefined;
     let auditController: import('../security/workload-audit-controller.js').WorkloadAuditController | undefined;
@@ -342,6 +343,10 @@ export class Gateway {
               writer.endpoint.caFile !== reader.endpoint.caFile || writer.endpoint.tokenFile === reader.endpoint.tokenFile ||
               reader.endpoint.port === auditReader.endpoint.port) throw new Error('Independent admission client and audit pins conflict');
           workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader, admission.originalAdmission === true, admission.orderedOriginalAdmission === true);
+          if (admission.floorRecovery) {
+            const { bindGatewayAdmissionRecovery } = await import('../security/gateway-admission-recovery.js');
+            workloadAdmissionRecovery = bindGatewayAdmissionRecovery(admission.floorRecovery, writer, reader, [auditReader.endpoint.port]);
+          }
         }
         if (continuity.continuous) {
           if (startupHead.payload.format !== 2) throw new Error('Continuous audit requires a live-signer witness receipt');
@@ -770,7 +775,7 @@ export class Gateway {
         isOperator: (req) => this.router!.isOperator(req),
         context: {
           instanceScope: this.instanceScope,
-          workloadTrust: runtimeTrust, workloadEvidence, workloadAudit, workloadAssurance, noteWorkloadSigning, workloadAdmissionClient,
+          workloadTrust: runtimeTrust, workloadEvidence, workloadAudit, workloadAssurance, noteWorkloadSigning, workloadAdmissionClient, workloadAdmissionRecovery,
           setWorkloadAdmissionStatus: read => { workloadAdmissionStatus = read; },
           config: () => this.config,
           upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
