@@ -1,4 +1,4 @@
-import { bindGatewayOriginalGroup } from '../runtime/group-original-admission.js';
+import { bindGatewayOriginalGroup } from '../security/gateway-original-group.js';
 import { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.js';
 import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as diagnosticMark, executionDiagnosticSpan as diagnosticSpan, executionDiagnosticSync as diagnosticSync } from '../security/execution-diagnostics.js';
 import { callHookPlan } from '../gateway/hooks.js';

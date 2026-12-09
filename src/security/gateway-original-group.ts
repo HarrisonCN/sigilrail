@@ -1,7 +1,7 @@
-import type { bindExecutionAdmissionClients } from '../security/execution-admission-service.js';
-import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from '../security/execution-admission.js';
-import type { WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
-import type { OrderedAdmissionCoordinator } from './ordered-admission.js';
+import type { bindExecutionAdmissionClients } from './execution-admission-service.js';
+import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
+import type { WorkloadExecutionJournal } from './workload-execution-journal.js';
+import type { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.js';
 
 type Submit = NonNullable<ReturnType<typeof bindExecutionAdmissionClients>['claimGroup']>;
 type Decision = Awaited<ReturnType<Submit>>[number];
