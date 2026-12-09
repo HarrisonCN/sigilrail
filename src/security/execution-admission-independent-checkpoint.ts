@@ -2,8 +2,8 @@
 import { z } from 'zod';
 import { catalogAuthority, generationCatalogDigest, independentCatalogAuthority } from './admission-generation-approval.js';
 import { executionAdmissionFloorV2, type ExecutionAdmissionFloor, type ExecutionAdmissionRoots } from './execution-admission.js';
-import { persistentAdmissionRoot, persistentAdmissionRootPin, rebuildAdmissionCheckpointIndex } from './execution-admission-persistent-index.js';
-import type { ExecutionAdmissionV2Store } from './execution-admission-v2.js';
+import { persistentAdmissionRoot, persistentAdmissionRootPin, rebuildAdmissionCheckpointIndex, stageAdmissionCheckpointIndex } from './execution-admission-persistent-index.js';
+import { readExecutionAdmissionV2CheckpointTail, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
 import { canonical, signDocument, verifyDocument } from './pq-documents.js';
 import type { HybridPrivateKey } from './pq.js';
 import { trustId, trustTime, trustVersion } from './trust-store.js';
@@ -115,4 +115,38 @@ export function verifyIndependentAdmissionCheckpoint(retained: Retained, ctx: Co
     throw new Error('Independent checkpoint is stale or does not bind the selected state');
   }
   return { status: 'VerifiedOfflineCheckpoint' as const, indexPin: persistentAdmissionRootPin(p.state), state: p.state };
+}
+
+/**
+ * Stage an independently signed candidate from a bounded verified continuation.
+ * No retained file or external pin is written. Independently retain the returned
+ * pair only after qualification; a lost response leaves the candidate inert.
+ */
+export function stageIndependentAdmissionCheckpointTail(
+  source: ExecutionAdmissionV2Store, exactHead: ExecutionAdmissionFloor, previousIndex: string, candidateIndex: string,
+  previous: Retained, ctx: Context, key: HybridPrivateKey, maxAgeMsInput: number,
+) {
+  const prior = verifyRetained(previous, ctx), p = prior.payload;
+  const trust = independentCatalogAuthority(ctx.authority, ctx.admission.publicKey);
+  const maxAgeMs = z.number().int().min(1).max(86_400_000).parse(maxAgeMsInput);
+  const now = trustTime.parse(ctx.now);
+  if (!equal(ctx.admission, source.roots) || key.mldsa.alg !== 'ml-dsa-65' || now - p.signedAt >= maxAgeMs) {
+    throw new Error('Checkpoint tail authority, state identity or freshness does not match');
+  }
+  if (p.physical.ordinal !== 0 || p.physical.catalogDigest !== null) {
+    throw new Error('Checkpoint tail requires the unrotated generation; use full replay');
+  }
+  const history = readExecutionAdmissionV2CheckpointTail(source, p.state.head, exactHead, now);
+  if (history.admissionRoot !== p.state.admissionRoot || history.migrationDigest !== p.state.migrationDigest) {
+    throw new Error('Checkpoint tail did not preserve the independently retained Admission roots');
+  }
+  const { root: state, pin: indexPin, inserted } = stageAdmissionCheckpointIndex(
+    candidateIndex, previousIndex, source.db, p.state, history,
+  );
+  const document = documentSchema.parse(signDocument({
+    ...p, state, signedAt: now, previousCheckpointDigest: pinFor(prior).digest,
+  }, trust.keyId, key, DOMAIN, 'native'));
+  const pin = pinFor(document);
+  verifyRetained({ document, pin }, ctx);
+  return { document, pin, indexPin, inserted, status: 'IndependentlyVerifiedTailCandidate' as const };
 }

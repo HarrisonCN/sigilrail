@@ -24,3 +24,37 @@ sigilrail pq execution-admission verify-v2-checkpoint reader.json scopes.json te
 For a physical successor, supply the independently selected canonical generation catalog digest instead of `genesis`. Verification requires an exact external pin, the selected receipt and migration, the authority and policy, a native dual signature, and a bounded age measured using a trusted clock. Freshness here is an offline age bound, not a live lease or revocation check. The verified index pin may be used for offline Patricia proofs only; non-membership is relative to that exact historical root and must not authorize new execution.
 
 The cost of issuance remains a complete replay plus Patricia construction; verification authenticates the document, not availability of every index node. Missing or invalid nodes on a proof path fail closed. No startup or throughput improvement, expanded history capacity, or distributed consistency is claimed.
+
+## Phase XXV: bounded offline tail candidate
+
+`stageIndependentAdmissionCheckpointTail` takes the current, independently
+retained checkpoint document/pin and its authority-owned Patricia SQLite file,
+plus a separately retained **exact new signed receipt floor**. It verifies
+checkpoint age, trust-policy version, authority/key epoch and Admission identity,
+then reads only the old boundary receipt and at most 32 new receipts in one
+read-only SQLite snapshot. Each receipt must pass native Ed25519 and ML-DSA-65
+verification with exact sequence/chain, scope, timestamp, migration and the
+first segment's null seal reference. Both boundary receipt digests must
+match. This does not discover an authoritative latest head.
+
+For now only generation zero and its first unsealed V2 segment are supported.
+Missing anchors, seal creation/crossing, physical rotation, detached archives,
+or unmatched retained floors fail closed; use the existing independent full
+replay/rebuild path when they change. Pre-checkpoint history is trusted only
+through the already retained independent checkpoint, not a local unsigned
+claim that an older prefix exists.
+
+The operation copies the bounded, quiescent retained projection to a distinct
+new private file, verifies the copied prior root against the signed checkpoint,
+and inserts the verified tail in one SQLite transaction. Existing Patricia
+paths are authenticated before insertion and exact duplicate keys are rejected.
+The trust authority signs the resulting candidate with the prior document
+digest; caller/operator custody still decides whether to retain the returned
+candidate pin. Neither the old SQLite file nor retained pin is updated, and
+an abandoned file after loss or failure has no authority. The implementation
+does not provide independent online currentness, runtime startup/authorization,
+a copy-free persistent tree, or an end-to-end performance claim.
+An unrelated damaged or missing copied node outside the insertion paths is
+not repaired or attested as available by this step; a later proof fails
+closed on that node. Use full replay to independently reconstruct the entire
+projection when availability or file integrity is in doubt.

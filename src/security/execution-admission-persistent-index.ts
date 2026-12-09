@@ -1,11 +1,12 @@
 /** Offline signed-history projection. No admission, activation, or startup authorization. */
-import { lstatSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, openSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { z } from 'zod';
 import { executionAdmissionFloorV2, MAX_V2_ADMISSIONS, type ExecutionAdmissionFloor } from './execution-admission.js';
 import { readExecutionAdmissionV2CheckpointEntries, readExecutionAdmissionV2IndexEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
+import { readDetachedArchive } from './execution-admission-archive.js';
 import { canonical } from './pq-documents.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -119,14 +120,34 @@ export function rebuildAdmissionCheckpointIndex(
   return { ...project(file, history), physicalCatalog: history.physicalCatalog };
 }
 
-function project(file: string, history: ReturnType<typeof readExecutionAdmissionV2IndexEntries>, previousPin?: string) {
+/** Stage only from an authority-verified tail. The trusted prior file remains untouched. */
+export function stageAdmissionCheckpointIndex(
+  candidate: string, retained: string, sourcePath: string, previous: Root,
+  history: ReturnType<typeof readExecutionAdmissionV2IndexEntries>,
+) {
+  if (resolve(candidate) === resolve(retained) || resolve(candidate) === resolve(sourcePath) || resolve(retained) === resolve(sourcePath)) {
+    throw new Error('Checkpoint candidate, retained index and admission source require distinct paths');
+  }
+  const priorPin = persistentAdmissionRootPin(previous);
+  // Same bounded private snapshot as detached archives; refuses any SQLite sidecars.
+  const snapshot = readDetachedArchive(retained);
+  const target = databasePath(candidate, true);
+  const fd = openSync(target, 'r+');
+  try { writeFileSync(fd, snapshot); fsyncSync(fd); } finally { closeSync(fd); }
+  return project(candidate, history, priorPin, previous.head);
+}
+
+function project(file: string, history: ReturnType<typeof readExecutionAdmissionV2IndexEntries>, previousPin?: string,
+  tailPrior?: ExecutionAdmissionFloor,
+) {
   const db = open(file, previousPin === undefined ? 'create' : 'update');
   try {
     db.exec('BEGIN IMMEDIATE');
     if (previousPin === undefined) db.exec(nodesDdl + '; ' + rootDdl);
     const prior = previousPin === undefined ? undefined : getRoot(db, previousPin);
     if (prior && (prior.admissionRoot !== history.admissionRoot || prior.migrationDigest !== history.migrationDigest ||
-      history.entries[prior.head.sequence - 1]?.receiptDigest !== prior.head.digest)) {
+      (tailPrior ? canonical(tailPrior) !== canonical(prior.head) :
+        history.entries[prior.head.sequence - 1]?.receiptDigest !== prior.head.digest))) {
       throw new Error('Persistent admission index history does not extend the retained root');
     }
     let treeRoot = prior?.treeRoot;
@@ -138,7 +159,8 @@ function project(file: string, history: ReturnType<typeof readExecutionAdmission
       insert.run(digest, canonical(node));
       return digest;
     };
-    for (const entry of history.entries.slice(prior?.head.sequence ?? 0)) {
+    const entries = tailPrior ? history.entries : history.entries.slice(prior?.head.sequence ?? 0);
+    for (const entry of entries) {
       if (!treeRoot) { treeRoot = put({ kind: 'leaf', ...entry }); continue; }
       const { terminal, path } = trace(treeRoot, entry.operationKey);
       if (terminal.operationKey === entry.operationKey) throw new Error('Duplicate persistent admission index key');
@@ -157,7 +179,7 @@ function project(file: string, history: ReturnType<typeof readExecutionAdmission
     const root = persistentAdmissionRoot.parse({ format: 1, admissionRoot: history.admissionRoot, migrationDigest: history.migrationDigest, head: history.head, treeRoot });
     db.prepare('INSERT INTO root(id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(canonical(root));
     db.exec('COMMIT');
-    return { root, pin: persistentAdmissionRootPin(root), inserted: history.entries.length - (prior?.head.sequence ?? 0) };
+    return { root, pin: persistentAdmissionRootPin(root), inserted: entries.length };
   } finally { db.close(); }
 }
 
