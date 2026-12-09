@@ -33,3 +33,17 @@ physical rotation, separately sealed archive, or catalog approval mode. Larger
 gaps or unsupported generations remain fail-closed. No distributed external
 atomicity, automatic retry, all-window SIGKILL qualification, or production
 qualification is claimed.
+
+
+## Lost-response recovery test
+
+The POSIX integration case `v2-lost-ack` pauses the actual Admission process
+inside its signing span after the Anchor confirmed the receipt and before
+the TLS response can be written. The test observes the independently advanced
+head and the unchanged Gateway journal, then kills the Gateway with SIGKILL.
+Restart uses the same protected files. After a fresh runtime trust lease, the
+operator reconciles exactly one receipt. A second request for the interrupted
+operation returns historical status and the GraphQL effects file is empty.
+A distinct authorized mutation subsequently creates exactly one effect.
+The fault hook is loaded only into the test child. Other commit and dispatch
+windows and extended soak qualification require separate runs.

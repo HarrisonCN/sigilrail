@@ -3,7 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type ExecutionAdmissionScope } from '../src/security/execution-admission.js';
@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -55,7 +55,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation') {
       throw new Error('Unknown anchored benchmark admission route');
     }
-    const floorRecovery = mode === 'v2-verified-floor-recovery';
+    const lostAck = mode === 'v2-lost-ack';
+    const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
@@ -300,7 +301,13 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
-    const peer = strictChild(['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'], traceEnabled);
+    const admissionArgs = ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'];
+    const pauseFile = join(dir, 'confirmed-before-response');
+    const interruptedId = randomBytes(16).toString('hex');
+    const peer = lostAck
+      ? spawn(process.execPath, ['--import', './test/helpers/pause-admission-response.mjs', ...admissionArgs],
+          { env: { ...process.env, TEST_ADMISSION_PAUSE_FILE: pauseFile, TEST_ADMISSION_DIAGNOSTIC_ID: interruptedId } })
+      : strictChild(admissionArgs, traceEnabled);
     children.push(peer);
     await new Promise<void>((resolve, reject) => {
       const o = createInterface({ input: peer.stdout! });
@@ -316,7 +323,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         ...(benchmarkAdmission === 'tenant-rotation' ? { tenantRotation: true } : {}),
         ...(floorRecovery ? { floorRecovery: { historyFile: adHistory, anchorReaderFile: recoveryReader } } : {}) } });
     const startStrictGateway = async () => {
-      const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);
+      const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled || lostAck);
       children.push(child);
       await until(() => fetch(base + '/api/v1/health'), r => r.ok);
       return child;
@@ -467,6 +474,53 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     let gateway: ChildProcess | undefined;
     if (mode !== 'restart-after-SIGKILL' && !originalAdapter) await startGateway();
     else gateway = await startStrictGateway();
+    if (lostAck) {
+      // Interrupt a real original after independent confirmation and signing,
+      // before Admission can write its response to the Gateway's TLS socket.
+      expect((await (await make('inventory-connect-v2', args, randomUUID()))()).status).toBe(200);
+      const initial = journal.admissionFloor();
+      expect(initial?.sequence).toBe(3);
+      await sleep(1100);
+      const id = randomUUID();
+      const issued = await post('/challenge', { workload: 'stock-graphql', operationId: id,
+        argumentsDigest: workloadArgumentsDigest(structured) });
+      expect(issued.status).toBe(200);
+      const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
+      const call = post('/call', { nonce: challenge.nonce, arguments: structured,
+        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, interruptedId)
+        .then(r => r.status, () => 'disconnected');
+      try {
+        await until(async () => existsSync(pauseFile), Boolean, 3500);
+        const confirmed = (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor;
+        expect(confirmed.sequence).toBe(initial!.sequence + 1);
+        expect(journal.admissionFloor()).toEqual(initial);
+        await stop(gateway!);
+        expect(gateway!.signalCode).toBe('SIGKILL');
+        expect(await call).toBe('disconnected');
+      } finally { peer.kill('SIGCONT'); }
+      gateway = await startStrictGateway();
+      // Health is available before the restarted process obtains a fresh trust lease.
+      // Issue a challenge without dispatching any workload.
+      await make('stock-graphql', structured, randomUUID());
+      expect(journal.admissionFloor()).toEqual(initial);
+      const confirmed = (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor;
+      const repair = await fetch(base + '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + adminKey }, body: JSON.stringify({ confirm: true }) });
+      expect(repair.status, await repair.clone().text()).toBe(200);
+      expect(await repair.json()).toEqual({ state: 'reconciled', historicalOnly: true, verifiedReceipts: 1, floor: confirmed });
+      const replay = await (await make('stock-graphql', structured, id))();
+      expect(replay.status).toBe(202);
+      expect(await replay.json()).toMatchObject({ duplicate: true, retryable: false });
+      expect(journal.admissionFloor()).toEqual(confirmed);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('');
+      expect((await (await make('stock-graphql', structured, randomUUID()))()).status).toBe(200);
+      await until(async () => graphqlCalls, n => n === 1);
+      const final = journal.admissionFloor();
+      expect(final?.sequence).toBe(confirmed.sequence + 1);
+      expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      return;
+    }
     const before = join(dir, 'before-independent.sqlite');
     copyFileSync(evidenceFile, before);
     expect((await post('/challenge', { workload: 'stock-graphql', argumentsDigest: workloadArgumentsDigest(structured) })).status).toBe(403);
@@ -554,6 +608,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
           expect(gateway).toBeDefined();
           await stop(gateway!);
           gateway = await startStrictGateway();
+          await make('stock-graphql', structured, randomUUID()); // Wait for the runtime trust lease.
           expect(journal.admissionFloor()).toEqual(final);
           const recover = (credential: string | undefined, confirm = true) => fetch(base +
             '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST', headers: {
