@@ -126,8 +126,6 @@ For Docker, Helm, reverse proxies and deployment hardening, see the [deployment 
 
 18.1.0 includes the Phase XXI attribution work. Phase XXIII targets 18.2.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
 
-An optional TLS witness can attest to an independently pinned Admission catalog. [Reader setup and trust limits](docs/v18/catalog-observation.md)
-
 Phase XXII also tests [ordered durable batches](docs/v18/admission-group-commit-xxii.md) offline from the production request path. It issues no execution permits.
 
 ## Post-quantum security
@@ -155,6 +153,8 @@ only if the runtime can support it and the connection actually negotiated it. Si
 <br>
 
 Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
+
+An optional TLS witness can attest to an independently pinned Admission catalog. [Reader setup and trust limits](docs/v18/catalog-observation.md)
 
 Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP tool calls. [Scope and limitations](docs/v18/security-runtime-enforcement-phase8.md)
 
