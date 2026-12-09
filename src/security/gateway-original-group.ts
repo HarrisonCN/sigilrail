@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { executionDiagnosticId, executionDiagnosticSpan } from './execution-diagnostics.js';
 import type { bindExecutionAdmissionClients } from './execution-admission-service.js';
 import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
@@ -18,6 +19,9 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
   const keys = new Set<string>();
   const pending: Slot[] = [];
   let running = false, faulted = false, timer: NodeJS.Timeout | undefined;
+  // Local conservative pacing only; Admission and Anchor retain their independent limits.
+  // Timestamp at acknowledgement so time spent inside the peer is included.
+  const confirmedGroups: { observedAt: number; originals: number }[] = [];
   let previousArrival: number | undefined, previousInterval: number | undefined;
   async function flush() {
     clearTimeout(timer);
@@ -36,11 +40,24 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       if (turn.status !== 'owned') throw Error('Admission floor owner unavailable');
       release = turn.release;
       const prior = journal.admissionFloor();
+      const activeAfter = performance.now() - 1000;
+      while (confirmedGroups.length && confirmedGroups[0]!.observedAt <= activeAfter) confirmedGroups.shift();
+      let count = confirmedGroups.length, cost = confirmedGroups.reduce((sum, item) => sum + item.originals, 0);
+      let resumeAt = 0;
+      for (const observed of confirmedGroups) {
+        if (count < 4 && cost + batch.length <= 8) break;
+        resumeAt = observed.observedAt + 1001;
+        count--;
+        cost -= observed.originals;
+      }
+      if (resumeAt >= until) throw Error('Insufficient time remaining for paced group');
+      if (resumeAt > performance.now()) await delay(Math.ceil(resumeAt - performance.now()), undefined, { signal });
       if (!current() || !batch.every(s => sameFloor(s.prior, prior))) throw Error('Original group or floor changed');
       for (const slot of batch) slot.wait?.('acquired');
       const batchDiagnosticId = executionDiagnosticId();
       sent = true;
       const decisions = await submit(batch.map(s => s.claim), prior, signal);
+      confirmedGroups.push({ observedAt: performance.now(), originals: batch.length });
       if (!current() || decisions.length !== batch.length) throw Error('Unconfirmed or expired original group');
       const last = decisions.at(-1)!.receipt;
       journal.installAdmissionFloor({ sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) }, prior);
