@@ -54,10 +54,14 @@ candidate pin. Neither the old SQLite file nor retained pin is updated, and
 an abandoned file after loss or failure has no authority. The implementation
 does not provide independent online currentness, runtime startup/authorization,
 a copy-free persistent tree, or an end-to-end performance claim.
-An unrelated damaged or missing copied node outside the insertion paths is
-not repaired or attested as available by this step; a later proof fails
-closed on that node. Use full replay to independently reconstruct the entire
-projection when availability or file integrity is in doubt.
+Before applying a tail, staging now verifies every node reachable from the
+independently pinned root inside the private candidate's write transaction.
+It recomputes node digests, rejects repeat visits, and checks the exact
+`2 × receipt count − 1` node count against the table. A missing sibling
+outside the append path therefore stops publication. This costs a linear
+index scan per staged copy. Receipt signature verification remains bounded
+to the selected tail or segment. On failure, discard the unpinned candidate
+and rebuild from the signed history and separately held pins.
 
 ## Phase XXVI: explicit first-seal transition
 
@@ -82,3 +86,16 @@ This is unrotated generation zero only. No detached segment, second seal,
 physical rotation, cross-generation authority or runtime admission is supported.
 It skips replay of the V1 prefix but deliberately re-verifies the first V2
 segment; this is not a storage-startup or throughput improvement claim.
+
+
+## Continuing inside the second logical segment
+
+Select `after-first-seal` for two heads strictly after the first seal and
+strictly before the second. The new head may advance by 1–32 receipts.
+The authority verifies the original signed predecessor against its separately
+retained checkpoint. That receipt authenticates the hash of the exact signed
+first manifest in the one-entry seal directory. Each new signed receipt must
+name that same manifest, extend the exact chain, and meet the existing scope
+and time checks. Replacing the first manifest fails this step. This mode
+inherits the independently verified prefix and does not reread its 512
+signatures. The caller still supplies an independently retained terminal head.

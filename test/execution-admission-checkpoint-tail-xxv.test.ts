@@ -78,6 +78,14 @@ it.skipIf(process.platform === 'win32').each(['unsealed', 'first-seal'] as const
       expect(() => stageIndependentAdmissionCheckpointTail({ ...source, archivePins: [{ file: '/unused', digest: '0'.repeat(64) }] },
         next, retainedIndex, output, retained, ctx, signer.privateKey, 60_000, transition)).toThrow('use full replay');
     }
+    const broken = join(dir, 'missing-leaf.db'), rejected = join(dir, 'rejected.db');
+    copyFileSync(retainedIndex, broken);
+    const brokenDb = new (loadSqlite()!.DatabaseSync)(broken);
+    try {
+      brokenDb.exec("DELETE FROM nodes WHERE digest = (SELECT digest FROM nodes WHERE json_extract(value, '$.kind') = 'leaf' LIMIT 1)");
+    } finally { brokenDb.close(); }
+    expect(() => stageIndependentAdmissionCheckpointTail(source, next, broken, rejected, retained, ctx,
+      signer.privateKey, 60_000, transition)).toThrow('Missing persistent admission index node');
     const candidate = stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained, ctx, signer.privateKey, 60_000, transition);
     expect(candidate.status).toBe('IndependentlyVerifiedTailCandidate');
     expect(candidate.inserted).toBe(cross ? 3 : 2);
@@ -94,6 +102,22 @@ it.skipIf(process.platform === 'win32').each(['unsealed', 'first-seal'] as const
     expect(() => provePersistentAdmissionIndex(output, retained.indexPin, operation.operationKey)).toThrow('pin mismatch');
     expect(() => stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained,
       ctx, signer.privateKey, 60_000, transition)).toThrow(/EEXIST/);
+    if (cross) {
+      writer = openExecutionAdmissionV2(source, key.privateKey);
+      const terminal = floor(writer.decide(claim(oldCount + 4), undefined, true).receipt!);
+      writer.close(); writer = undefined;
+      const follow = (input: typeof source, target: string) => stageIndependentAdmissionCheckpointTail(input, terminal,
+        output, target, candidate, { ...ctx, now: Date.now() }, signer.privateKey, 60_000, 'after-first-seal');
+      const changed = join(dir, 'changed-manifest.db');
+      copyFileSync(source.db, changed);
+      const changedDb = new (loadSqlite()!.DatabaseSync)(changed);
+      try { changedDb.exec("UPDATE admission_seals SET body = '{}' WHERE segment = 1"); } finally { changedDb.close(); }
+      expect(() => follow({ ...source, db: changed }, join(dir, 'invalid-seal-index.db'))).toThrow('retained signed history');
+      const continued = follow(source, join(dir, 'continued-index.db'));
+      expect(continued.inserted).toBe(1);
+      expect(continued.document.payload.previousCheckpointDigest).toBe(candidate.pin.digest);
+      expect(continued.indexPin).toBe(rebuildAdmissionCheckpointIndex(join(dir, 'rebuilt-continuation.db'), source, terminal, next).pin);
+    }
     expect(readFileSync(retainedIndex)).toEqual(oldBytes);
     expect(provePersistentAdmissionIndex(retainedIndex, retained.indexPin, operation.operationKey)).toEqual(priorGap);
   } finally { writer?.close(); rmSync(dir, { recursive: true, force: true }); }
