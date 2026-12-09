@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type ExecutionAdmissionScope } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
-import { bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots } from '../src/security/execution-admission-service.js';
+import { startExecutionAdmissionService, bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots } from '../src/security/execution-admission-service.js';
 import { fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { Gateway } from '../src/gateway/index.js';
 import { WorkloadExecutionJournal, workloadOperationKey } from '../src/security/workload-execution-journal.js';
@@ -24,9 +24,12 @@ import { collectStrictTrace, reportStrictMeasurement, scheduleStrictRequests, st
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
 let embeddedGateway: Gateway | undefined;
+let embeddedAdmission: Awaited<ReturnType<typeof startExecutionAdmissionService>> | undefined;
 afterEach(async () => {
   await embeddedGateway?.stop();
   embeddedGateway = undefined;
+  if (embeddedAdmission) await new Promise<void>(resolve => embeddedAdmission!.close(() => resolve()));
+  embeddedAdmission = undefined;
   await Promise.all(children.splice(0).map(stop));
   await deployed?.close();
   deployed = undefined;
@@ -43,7 +46,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit', 'v2-embedded-group-outage'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -57,7 +60,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     }
     const cancelMember = mode === 'v2-group-cancel', localCommit = mode === 'v2-group-local-commit';
     const groupFault = mode === 'v2-group-lost-ack' || cancelMember || localCommit;
-    const group = mode === 'v2-live-group' || groupFault || benchmarkAdmission === 'group';
+    const embeddedGroup = mode === 'v2-embedded-group-outage';
+    const group = embeddedGroup || mode === 'v2-live-group' || groupFault || benchmarkAdmission === 'group';
     const lostAck = mode === 'v2-lost-ack' || groupFault;
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
@@ -307,17 +311,21 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const admissionArgs = ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'];
     const pauseFile = join(dir, 'confirmed-before-response');
     const interruptedId = randomBytes(16).toString('hex');
-    const peer = lostAck
-      ? spawn(process.execPath, ['--import', './test/helpers/pause-admission-response.mjs', ...admissionArgs],
-          { env: { ...process.env, TEST_ADMISSION_PAUSE_FILE: pauseFile, TEST_ADMISSION_DIAGNOSTIC_ID: interruptedId,
-              TEST_ADMISSION_PAUSE_PHASE: localCommit ? 'original-durable-batch' : 'activation-attestation' } })
-      : strictChild(admissionArgs, traceEnabled);
-    children.push(peer);
-    await new Promise<void>((resolve, reject) => {
-      const o = createInterface({ input: peer.stdout! });
-      o.once('line', l => JSON.parse(l).ok ? resolve() : reject(new Error('Admission startup refused')));
-      peer.once('error', reject); peer.once('exit', code => reject(new Error('Admission exited ' + code)));
-    });
+    let peer: ChildProcess | undefined;
+    if (embeddedGroup) embeddedAdmission = await startExecutionAdmissionService(adConfig!);
+    else {
+      peer = lostAck
+        ? spawn(process.execPath, ['--import', './test/helpers/pause-admission-response.mjs', ...admissionArgs],
+            { env: { ...process.env, TEST_ADMISSION_PAUSE_FILE: pauseFile, TEST_ADMISSION_DIAGNOSTIC_ID: interruptedId,
+                TEST_ADMISSION_PAUSE_PHASE: localCommit ? 'original-durable-batch' : 'activation-attestation' } })
+        : strictChild(admissionArgs, traceEnabled);
+      children.push(peer);
+      await new Promise<void>((resolve, reject) => {
+        const o = createInterface({ input: peer!.stdout! });
+        o.once('line', l => JSON.parse(l).ok ? resolve() : reject(new Error('Admission startup refused')));
+        peer!.once('error', reject); peer!.once('exit', code => reject(new Error('Admission exited ' + code)));
+      });
+    }
     const settings = JSON.parse(readFileSync(file, 'utf8'));
     seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
@@ -393,10 +401,10 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       expect(auditBefore).toBeGreaterThanOrEqual(3);
       let commit: string | null = null;
       try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* source unavailable */ }
-      const tracedChildren: Record<string, ChildProcess> = traceEnabled ? { gateway, admission: peer, anchor: anchorProcess! } : {};
+      const tracedChildren: Record<string, ChildProcess> = traceEnabled ? { gateway, admission: peer!, anchor: anchorProcess! } : {};
       await Promise.all(Object.values(tracedChildren).map(collectStrictTrace));
       const anchorMeasures = anchorProcess?.pid ? startStrictMeasurement(anchorProcess.pid, 'Recovery Anchor CLI child only') : undefined;
-      const admissionMeasures = traceEnabled && peer.pid ? startStrictMeasurement(peer.pid, 'Admission CLI child only') : undefined;
+      const admissionMeasures = traceEnabled && peer?.pid ? startStrictMeasurement(peer.pid, 'Admission CLI child only') : undefined;
       const witnessMeasures = traceEnabled && witnessProcess.pid ? startStrictMeasurement(witnessProcess.pid, 'Execution Witness CLI child only') : undefined;
       const measures = startStrictMeasurement(gateway.pid!);
       const raw: StrictTiming[] = [];
@@ -487,7 +495,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       return;
     }
     let gateway: ChildProcess | undefined;
-    if (mode !== 'restart-after-SIGKILL' && !originalAdapter) await startGateway();
+    if (embeddedGroup || (mode !== 'restart-after-SIGKILL' && !originalAdapter)) await startGateway();
     else gateway = await startStrictGateway();
     if (lostAck) {
       // Interrupt a real original after independent confirmation and signing,
@@ -515,7 +523,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         await stop(gateway!);
         expect(gateway!.signalCode).toBe('SIGKILL');
         if (!cancelMember) expect(await callsInFlight).toEqual(ids.map(() => 'disconnected'));
-      } finally { peer.kill('SIGCONT'); }
+      } finally { peer!.kill('SIGCONT'); }
       gateway = await startStrictGateway();
       // Health is available before the restarted process obtains a fresh trust lease.
       // Issue a challenge without dispatching any workload.
@@ -556,15 +564,27 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const terminal = journal.admissionFloor();
       expect(terminal?.sequence).toBe(5);
       expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(terminal);
-      const recorded = await collectStrictTrace(peer);
-      expect(recorded.events.filter(e => e.phase === 'original-durable-batch' && e.outcome === 'ok')).toHaveLength(1);
-      expect(recorded.events.filter(e => e.phase === 'original-anchor-confirm' && e.outcome === 'advanced')).toHaveLength(1);
-      expect(recorded.events.filter(e => e.phase === 'activation-attestation' && e.outcome === 'ok')).toHaveLength(2);
+      if (peer) {
+        const recorded = await collectStrictTrace(peer);
+        expect(recorded.events.filter(e => e.phase === 'original-durable-batch' && e.outcome === 'ok')).toHaveLength(1);
+        expect(recorded.events.filter(e => e.phase === 'original-anchor-confirm' && e.outcome === 'advanced')).toHaveLength(1);
+        expect(recorded.events.filter(e => e.phase === 'activation-attestation' && e.outcome === 'ok')).toHaveLength(2);
+      }
       expect((await (await make('stock-graphql', structured, operation))()).status).toBe(202);
       await until(async () => calls, n => n === 3);
       expect(graphqlCalls).toBe(1);
       expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
       expect(journal.admissionFloor()).toEqual(terminal);
+      if (embeddedGroup) {
+        await stop(anchorProcess!);
+        for (const error of ['workload-independent-admission-outcome-unknown', 'workload-independent-admission-unavailable']) {
+          const denied = await (await make('stock-graphql', structured, randomUUID()))();
+          expect(denied.status).toBe(503);
+          expect(await denied.json()).toMatchObject({ error, retryable: false });
+          expect(journal.admissionFloor()).toEqual(terminal);
+        }
+        expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      }
       return;
     }
     const before = join(dir, 'before-independent.sqlite');
