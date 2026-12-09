@@ -126,7 +126,7 @@ For Docker, Helm, reverse proxies and deployment hardening, see the [deployment 
 
 18.1.0 includes the Phase XXI attribution work. Phase XXIII targets 18.2.0. The strict workload attribution records the Admission and Recovery Anchor costs under the existing security controls. [H2.2 measurements and architecture](docs/perf/h22-strict-attribution.md)
 
-Phase XXII also tests [ordered durable batches](docs/v18/admission-group-commit-xxii.md) offline from the production request path. It issues no execution permits.
+The 18.2.0 candidate can combine two separately authorized Connect or GraphQL originals into one durable Admission commit and one independent Anchor advance. It is opt-in. The lost-response test kills the Gateway before it receives the signed response and verifies that neither operation is dispatched after recovery. [Configuration and recovery](docs/v18/ordered-gateway-admission-xxv.md) · [Measured limits](docs/perf/live-original-group.md)
 
 ## Post-quantum security
 

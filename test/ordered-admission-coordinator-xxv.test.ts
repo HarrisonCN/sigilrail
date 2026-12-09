@@ -39,3 +39,27 @@ it('expires queued originals without transferring ownership or extending the dea
   expect(await expired).toEqual({ status: 'expired' });
   owner.release();
 });
+
+it('counts active and queued tenant slots, rotates at release and immediately reclaims cancelled capacity', async () => {
+  const coordinator = new OrderedAdmissionCoordinator(4, true);
+  const until = performance.now() + 2000;
+  const cancel = new AbortController();
+  const enter = (key: string, tenant: string | null, signal = new AbortController().signal) =>
+    coordinator.enter(key, until, signal, tenant);
+  const first = await enter('a1', 'a');
+  if (first.status !== 'owned') throw Error('Missing first owner');
+  const a2 = enter('a2', 'a');
+  expect(await enter('a3', 'a')).toEqual({ status: 'busy' });
+  const b1 = enter('b1', 'b', cancel.signal);
+  const op = enter('reconcile', null);
+  expect(await enter('c1', 'c')).toEqual({ status: 'busy' });
+  cancel.abort();
+  expect(await b1).toEqual({ status: 'expired' });
+  const b2 = enter('b2', 'b');
+  first.release();
+  for (const turn of [op, b2, a2]) {
+    const owner = await turn;
+    expect(owner.status).toBe('owned');
+    if (owner.status === 'owned') owner.release();
+  }
+});

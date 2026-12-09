@@ -33,3 +33,28 @@ physical rotation, separately sealed archive, or catalog approval mode. Larger
 gaps or unsupported generations remain fail-closed. No distributed external
 atomicity, automatic retry, all-window SIGKILL qualification, or production
 qualification is claimed.
+
+
+## Lost-response recovery test
+
+The POSIX integration case `v2-lost-ack` pauses the actual Admission process
+inside its signing span after the Anchor confirmed the receipt and before
+the TLS response can be written. The test observes the independently advanced
+head and the unchanged Gateway journal, then kills the Gateway with SIGKILL.
+Restart uses the same protected files. After a fresh runtime trust lease, the
+operator reconciles exactly one receipt. A second request for the interrupted
+operation returns historical status and the GraphQL effects file is empty.
+A distinct authorized mutation subsequently creates exactly one effect.
+The fault hook is loaded only into the test child. Other commit and dispatch
+windows and extended soak qualification require separate runs.
+
+The `v2-group-lost-ack` case repeats this interruption on two distinct,
+concurrent GraphQL originals. The independent head advances by two in one
+group, while the Gateway is still at the prior head. Recovery installs
+exactly two verified receipts. Retrying either operation returns a historical
+duplicate with no upstream mutation; a distinct new operation succeeds once.
+
+| Additional two-original boundary | Observation before restart | Post-recovery observation |
+|---|---|---|
+| Local Admission commit, before independent advance | Both receipts are locally durable. Anchor and Gateway are still at the prior head when Gateway is killed. | Anchor later confirms both receipts. Operator recovers two entries; neither historical original dispatches. |
+| Independent confirmation, before TLS response, one caller cancels | The cancelled socket disconnects; the other original receives 503. Gateway retains the old floor and the external effects file stays empty. | Both originals resolve as historical after restart and reconciliation. Only the subsequent distinct mutation produces an effect. |

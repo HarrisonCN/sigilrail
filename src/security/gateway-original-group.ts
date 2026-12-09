@@ -1,0 +1,73 @@
+import { executionDiagnosticId, executionDiagnosticSpan } from './execution-diagnostics.js';
+import type { bindExecutionAdmissionClients } from './execution-admission-service.js';
+import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
+import type { WorkloadExecutionJournal } from './workload-execution-journal.js';
+import type { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.js';
+
+type Submit = NonNullable<ReturnType<typeof bindExecutionAdmissionClients>['claimGroup']>;
+type Decision = Awaited<ReturnType<Submit>>[number];
+type Gate = { signal: AbortSignal; deadlineMs: number; isEligible(): boolean };
+type GroupDecision = Decision & { batchDiagnosticId?: string };
+type Slot = { claim: ExecutionAdmissionClaim; prior?: ExecutionAdmissionFloor; gate: Gate;
+  wait: ReturnType<typeof executionDiagnosticSpan>; resolve(value: GroupDecision): void; reject(error: Error): void };
+const sameFloor = (a?: ExecutionAdmissionFloor, b?: ExecutionAdmissionFloor) =>
+  a?.digest === b?.digest && a?.sequence === b?.sequence;
+
+/** A single Gateway's transient originals. An uncertain RPC requires explicit operator recovery. */
+export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecutionJournal, owner: OrderedAdmissionCoordinator) {
+  const keys = new Set<string>();
+  const pending: Slot[] = [];
+  let running = false, faulted = false, timer: NodeJS.Timeout | undefined;
+  async function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    const batch = pending.splice(0);
+    running = true;
+    let release: (() => void) | undefined;
+    let sent = false;
+    try {
+      const until = Math.min(...batch.map(s => s.gate.deadlineMs));
+      const remaining = Math.min(4500, Math.floor(until - performance.now()));
+      if (!Number.isFinite(remaining) || remaining < 1) throw Error('Expired original group');
+      const signal = AbortSignal.any([...batch.map(s => s.gate.signal), AbortSignal.timeout(remaining)]);
+      const current = () => !signal.aborted && performance.now() < until && batch.every(s => s.gate.isEligible());
+      const turn = await owner.enter('internal-original-group', until, signal);
+      if (turn.status !== 'owned') throw Error('Admission floor owner unavailable');
+      release = turn.release;
+      const prior = journal.admissionFloor();
+      if (!current() || !batch.every(s => sameFloor(s.prior, prior))) throw Error('Original group or floor changed');
+      for (const slot of batch) slot.wait?.('acquired');
+      const batchDiagnosticId = executionDiagnosticId();
+      sent = true;
+      const decisions = await submit(batch.map(s => s.claim), prior, signal);
+      if (!current() || decisions.length !== batch.length) throw Error('Unconfirmed or expired original group');
+      const last = decisions.at(-1)!.receipt;
+      journal.installAdmissionFloor({ sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) }, prior);
+      for (const [i, slot] of batch.entries()) slot.resolve({ ...decisions[i]!, batchDiagnosticId });
+    } catch {
+      if (sent) faulted = true;
+      for (const slot of batch) {
+        slot.wait?.('refused');
+        slot.reject(new Error('Original group unavailable'));
+      }
+    } finally { running = false; release?.(); }
+  }
+  return {
+    faulted: () => faulted,
+    reserve(key: string) {
+      if (running || faulted || keys.has(key) || keys.size >= 2) return;
+      keys.add(key);
+      return () => { keys.delete(key); };
+    },
+    claim(claim: ExecutionAdmissionClaim, prior: ExecutionAdmissionFloor | undefined, gate: Gate) {
+      return new Promise<GroupDecision>((resolve, reject) => {
+        if (faulted || running || !keys.has(claim.operationKey) || gate.signal.aborted ||
+            performance.now() >= gate.deadlineMs || !gate.isEligible()) return reject(new Error('Original unavailable'));
+        pending.push({ claim, prior, gate, resolve, reject, wait: executionDiagnosticSpan('gateway', 'group-wait') });
+        // Bootstrap against the service's independently provisioned genesis with one original.
+        if (!prior || pending.length === 2) void flush();
+        else timer = setTimeout(() => { void flush(); }, Math.min(16, Math.max(1, gate.deadlineMs - performance.now())));
+      });
+    },
+  };
+}

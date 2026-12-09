@@ -31,11 +31,13 @@ const config = z.object({
       continuousPin: z.literal(true).optional(),
     }).strict().optional(),
     originalAdmission: z.literal(true).optional(),
+    groupOriginalAdmission: z.literal(true).optional(),
     recoveryHistoryTokenSha256: digestHex.optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
+    .refine(v => !v.groupOriginalAdmission || v.originalAdmission)
     .refine(v => !v.originalAdmission || !!v.recoveryAnchor)
     .refine(v => !v.recoveryHistoryTokenSha256 || (v.originalAdmission && !v.archivePins && !v.generationApproval))
     .refine(v => !v.generationApproval || !!v.archivePins).optional(),
@@ -46,6 +48,11 @@ function requests(format: 1 | 2) {
   return { claim: z.object({ ...shape, input: executionAdmissionClaim }).strict(),
     lookup: z.object({ ...shape, input: executionAdmissionLookup }).strict() };
 }
+
+const originalGroup = z.object({
+  floor: executionAdmissionFloorV2.optional(),
+  originals: z.array(z.object({ nonce: executionAdmissionNonce, input: executionAdmissionClaim }).strict()).min(1).max(2),
+}).strict();
 
 function setup(file: string) {
   const c = config.parse(JSON.parse(protectedText(file, 64 * 1024, true)));
@@ -233,7 +240,8 @@ export async function startExecutionAdmissionService(file: string) {
       }
       const orderedOriginal = req.method === 'POST' && req.url === '/v2/ordered-original-claim' && c.v2?.originalAdmission === true;
       const original = orderedOriginal || (req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true);
-      const claim = original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
+      const group = req.method === 'POST' && req.url === '/v2/original-group' && c.v2?.groupOriginalAdmission === true;
+      const claim = group || original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       boundary = 'authentication';
       if (!measure('admission', boundary, () => bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256))) throw new TrustHttpError(401, 'Unauthorized');
@@ -242,6 +250,44 @@ export async function startExecutionAdmissionService(file: string) {
       boundary = 'role-rate-limit';
       if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
       boundary = 'body';
+      if (group && segmentStore && anchor && v2?.expectedMigrationDigest) {
+        const parsed = originalGroup.safeParse(await boundedBody(req, 8192));
+        if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
+        const { originals, floor } = parsed.data;
+        if (originals.length === 2 && ++claims > 8) throw new TrustHttpError(429, 'Busy');
+        if (anchoring || !anchorReady || stopped) throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
+        requireFreshApproval();
+        anchoring = true;
+        const lifetime = new AbortController();
+        const closed = () => lifetime.abort();
+        res.once('close', closed);
+        try {
+          const before = await synchronizeAnchor(1);
+          if (!before.complete || !floorMatches(before.floor, floor ?? anchor.genesis)) throw new Error('Group floor mismatch');
+          const eligible = () => !stopped && !res.destroyed && !req.socket.destroyed && approvalProblem() === undefined &&
+            performance.now() < now + 4500;
+          if (!eligible()) throw new Error('Group expired before commit');
+          if (new Set(originals.map(o => o.input.operationKey)).size !== originals.length ||
+              originals.some(o => segmentStore.decide(o.input, floor, true, false).disposition !== 'unknown')) {
+            throw new TrustHttpError(409, 'AdmissionConflict');
+          }
+          const decisions = await experimentActivateOriginalAdmissionBatch(segmentStore, anchor, before.floor,
+            originals.map(({ input, nonce }) => ({ claim: input, nonce, prior: floor, deadlineMs: now + 4500,
+              signal: lifetime.signal, isEligible: eligible })),
+            { roots: store.roots, key: privateKey, migrationDigest: v2.expectedMigrationDigest });
+          const responses = decisions.map(d => {
+            if (d.status !== 'activation-issued') throw new Error('Incomplete original group');
+            return d.response;
+          });
+          if (!eligible()) throw new Error('Group expired after confirmation');
+          const last = responses.at(-1)!.receipt!;
+          retainedAnchor = { sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) };
+          return trustResponse(res, 200, { responses });
+        } catch (error) {
+          if (continuous) { anchorReady = false; scheduleCatchup(); }
+          throw error;
+        } finally { res.off('close', closed); anchoring = false; }
+      }
       const parsed = (claim ? schemas.claim : schemas.lookup).safeParse(await boundedBody(req, 4096));
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
       if (res.destroyed || req.socket.destroyed) return;
@@ -257,6 +303,7 @@ export async function startExecutionAdmissionService(file: string) {
           return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
             input, floor, format, v2?.expectedMigrationDigest));
         }
+        if (c.v2?.groupOriginalAdmission) throw new TrustHttpError(503, 'AdmissionGroupRequired');
         if (!original && c.v2?.originalAdmission) throw new TrustHttpError(503, 'AdmissionOriginalRequired');
         boundary = 'generation-approval-freshness';
         requireFreshApproval();
@@ -466,12 +513,35 @@ function bindOriginalClaim(writer: AdmissionEndpoint, ordered: boolean) {
   };
 }
 
+function bindOriginalGroup(writer: AdmissionEndpoint) {
+  const { endpoint, roots, migrationDigest } = writer;
+  if (!migrationDigest) throw new Error('Original group requires a pinned V2 migration');
+  const wire = bindTrustRequest(endpoint);
+  return async (claims: ExecutionAdmissionClaim[], floor: ExecutionAdmissionFloor | undefined, signal: AbortSignal) => {
+    const originals = claims.map(input => ({ input, nonce: randomBytes(32).toString('base64url') }));
+    const body = originalGroup.parse({ floor, originals });
+    if (originals.some(o => o.input.stream !== roots.stream) || (!floor && originals.length > 1)) throw new Error('Invalid original group');
+    const remote = await wire.call('/v2/original-group', 32768, body, 200, signal);
+    const { responses } = z.object({ responses: z.array(z.unknown()).length(originals.length) }).strict().parse(remote);
+    let previous = floor;
+    return originals.map(({ input, nonce }, i) => {
+      const { receipt, disposition } = verifyExecutionAdmissionResponse(responses[i], roots, nonce, 'claim', input, floor, 2, migrationDigest);
+      if (disposition !== 'new' || !receipt || (previous && (receipt.payload.sequence !== previous.sequence + 1 ||
+          receipt.payload.previousReceiptDigest !== previous.digest))) throw new Error('Incomplete or discontinuous original group');
+      previous = { sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) };
+      return { disposition, receipt };
+    });
+  };
+}
+
 /** Pin the trusted signing roots and remote configuration for the whole Gateway process generation. */
-export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false, ordered = false) {
+export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false, ordered = false, group = false) {
   if (writer.migrationDigest !== reader.migrationDigest) throw new Error('Admission reader and writer migration pins differ');
   if (ordered && !original) throw new Error('Ordered admission requires original V2 admission');
+  if (group && !ordered) throw new Error('Group admission requires ordered original admission');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({
+    claimGroup: group ? bindOriginalGroup(claimed) : undefined,
     claimOriginal: original ? bindOriginalClaim(claimed, ordered) : undefined,
     claim: (q: ExecutionAdmissionClaim, prior?: ExecutionAdmissionFloor) => claimAt(claimed, q, prior),
     lookup: (q: ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor) => lookupAt(queried, q, prior),

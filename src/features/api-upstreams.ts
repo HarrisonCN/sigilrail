@@ -1,3 +1,4 @@
+import { bindGatewayOriginalGroup } from '../security/gateway-original-group.js';
 import { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.js';
 import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as diagnosticMark, executionDiagnosticSpan as diagnosticSpan, executionDiagnosticSync as diagnosticSync } from '../security/execution-diagnostics.js';
 import { callHookPlan } from '../gateway/hooks.js';
@@ -308,7 +309,9 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
     throw new Error('Strict independent admission was configured but not initialized');
   }
   let admitting = false, recovering = 0;
-  const orderedAdmission = independent?.orderedOriginalAdmission ? new OrderedAdmissionCoordinator(4) : undefined;
+  const orderedAdmission = independent?.orderedOriginalAdmission ? new OrderedAdmissionCoordinator(4, independent.tenantRotation) : undefined;
+  const group = admissionClient?.claimGroup && orderedAdmission && ctx.workloadEvidence
+    ? bindGatewayOriginalGroup(admissionClient.claimGroup, ctx.workloadEvidence, orderedAdmission) : undefined;
   let admissionState: 'unobserved' | 'available' | 'unavailable' = 'unobserved';
   let admissionObservedAt = -Infinity;
   const proofs = new WorkloadProofs(trust);
@@ -332,7 +335,10 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
     }
     return registered.protocol === 'connect' && registered.service === bind.service && registered.rpc === bind.method;
   };
-  ctx.setWorkloadAdmissionStatus?.(() => performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved');
+  ctx.setWorkloadAdmissionStatus?.(() => {
+    if (group?.faulted()) return 'unavailable';
+    return performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved';
+  });
   const recover = ctx.workloadAdmissionRecovery, recoveryJournal = ctx.workloadEvidence;
   if (orderedAdmission && recover && recoveryJournal) admin.post('/admission/reconcile', async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -505,9 +511,14 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
         const owner = { stream: journal.stream, domain: challenge.domain, tenant: binding.tenant, workload: binding.id,
           subject: binding.subject, operation: challenge.operation, operationKey: workloadOperationKey(challenge, challenge.operationId) };
         let release: (() => void) | undefined;
-        if (orderedAdmission) {
+        if (group?.faulted()) {
+          independentFailure = 'unavailable';
+          return 'workload-independent-admission-denied';
+        }
+        if (group) release = group.reserve(owner.operationKey);
+        else if (orderedAdmission) {
           const wait = diagnosticSpan('gateway', 'admission-ownership-wait');
-          const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal);
+          const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal, binding.tenant);
           wait?.(turn.status);
           if (turn.status === 'expired') return 'workload-not-authorized';
           if (turn.status === 'owned') release = turn.release;
@@ -537,8 +548,9 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
           if (!intent || !permitted() || controller.signal.aborted) return 'workload-not-authorized';
           const originalClaim = { ...owner, protocol: challenge.protocol, requestDigest: workloadOperationRequest(challenge),
             executionId: intent.executionId };
-          const claim = admissionClient.claimOriginal
-            ? await admissionClient.claimOriginal(originalClaim, prior, { signal: controller.signal, deadlineMs: until,
+          const original = group?.claim ?? admissionClient.claimOriginal;
+          const claim = original
+            ? await original(originalClaim, prior, { signal: controller.signal, deadlineMs: until,
               isEligible: () => permitted() && ctx.reloadState?.().generation === generation &&
                 originalTrustRevision !== undefined && trust.status().revision === originalTrustRevision && targetMatches(registered, encoded) && !!ctx.workloadAudit?.reserve() })
             : await admissionClient.claim(originalClaim, prior);
@@ -548,11 +560,18 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
             historicalId = claim.receipt.payload.executionId;
             return 'workload-admission-already-recorded';
           }
+          if (group && (controller.signal.aborted || performance.now() >= until || !permitted() ||
+              ctx.reloadState?.().generation !== generation || trust.status().revision !== originalTrustRevision)) {
+            return 'workload-not-authorized';
+          }
           if (claim.receipt.payload.executionId !== intent.executionId) throw new Error('Independent admission execution ID mismatch');
-          diagnosticSync('gateway', 'install-admission-floor', () => journal.installAdmissionFloor({
+          if (!group) diagnosticSync('gateway', 'install-admission-floor', () => journal.installAdmissionFloor({
             sequence: claim.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(claim.receipt),
           }, prior));
           // Only the original, nonce-bound network response can arm this one in-memory dispatch.
+          if ('batchDiagnosticId' in claim && typeof claim.batchDiagnosticId === 'string') {
+            diagnosticMark('gateway', 'verified-group-member', claim.batchDiagnosticId);
+          }
           newIndependentDecision = true;
           return undefined;
         } catch (error) {
@@ -589,7 +608,7 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
             if (!journal) return challenge.format === 4 || independent ? 'workload-not-authorized' : undefined;
             try {
               if (independent) {
-                if (!newIndependentDecision || !intent ||
+                if (!newIndependentDecision || !intent || (group && performance.now() >= until) ||
                     (admissionClient?.claimOriginal && trust.status().revision !== originalTrustRevision)) {
                   return 'workload-independent-admission-denied';
                 }

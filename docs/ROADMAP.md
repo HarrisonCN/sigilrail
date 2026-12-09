@@ -4,6 +4,12 @@
 
 18.2.0 仍是开发目标。[离线独立状态检查点](v18/admission-independent-checkpoint-xxiv.md) 使用完整签名历史重建现有 Patricia 投影，并绑定独立保留的历史头、目录和前序检查点。启动增量重放、在线当前性与生产接纳接入尚未验收；旧版本的发行豁免不适用。
 
+### 当前验收进度
+
+双请求运行时候选已接入 Gateway、Admission 和独立 Anchor。真实故障测试覆盖签名响应发出前的 Gateway 中断，以及相同 journal 上的重启与历史补齐。8 req/s 与并发 4 的持续负载仍需改进。下一步优先验证独立 Anchor 在本地不可逆提交前能否预留写入预算，以及故障后如何安全恢复接纳。[运行时对照记录](perf/live-original-group.md)
+
+认证状态的后续门槛是具备显式迁移的 10,000 条签名历史、独立检查点跨存储发布恢复，以及在线目录吊销与写者 fencing。18.2.0 仍需固定硬件性能对照、72 小时专机长稳和独立审计。
+
 ### Phase XXIII（历史基线）
 
 GitHub 的 [18.1.0](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) 为当前正式基线，单独记录 npm 与容器发行状态。Phase XXI 先交付严格执行链路归因、独立签名的世代目录和可选的本地写入者准入。后续工作包括认证历史索引、可验证的批量接纳、跨节点写入者协调及可移植执行后端。生产资格仍需独立完成 Gate A、B、C。[H2.2 实测与架构决策](perf/h22-strict-attribution.md)
