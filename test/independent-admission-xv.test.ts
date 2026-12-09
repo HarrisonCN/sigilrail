@@ -51,11 +51,12 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
   it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
     const benchmarkAdmission = anchoredBenchmark ? process.env.SIGILRAIL_ANCHORED_BENCH_ADMISSION ?? 'legacy' : undefined;
-    if (benchmarkAdmission && benchmarkAdmission !== 'legacy' && benchmarkAdmission !== 'original') {
+    if (benchmarkAdmission && benchmarkAdmission !== 'legacy' && benchmarkAdmission !== 'original' &&
+        benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation') {
       throw new Error('Unknown anchored benchmark admission route');
     }
     const floorRecovery = mode === 'v2-verified-floor-recovery';
-    const orderedOriginal = mode === 'v2-ordered-original' || floorRecovery;
+    const orderedOriginal = mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
     const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
@@ -312,6 +313,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
       workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}),
         ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}),
+        ...(benchmarkAdmission === 'tenant-rotation' ? { tenantRotation: true } : {}),
         ...(floorRecovery ? { floorRecovery: { historyFile: adHistory, anchorReaderFile: recoveryReader } } : {}) } });
     const startStrictGateway = async () => {
       const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);

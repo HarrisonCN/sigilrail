@@ -308,7 +308,7 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
     throw new Error('Strict independent admission was configured but not initialized');
   }
   let admitting = false, recovering = 0;
-  const orderedAdmission = independent?.orderedOriginalAdmission ? new OrderedAdmissionCoordinator(4) : undefined;
+  const orderedAdmission = independent?.orderedOriginalAdmission ? new OrderedAdmissionCoordinator(4, independent.tenantRotation) : undefined;
   let admissionState: 'unobserved' | 'available' | 'unavailable' = 'unobserved';
   let admissionObservedAt = -Infinity;
   const proofs = new WorkloadProofs(trust);
@@ -507,7 +507,7 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
         let release: (() => void) | undefined;
         if (orderedAdmission) {
           const wait = diagnosticSpan('gateway', 'admission-ownership-wait');
-          const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal);
+          const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal, binding.tenant);
           wait?.(turn.status);
           if (turn.status === 'expired') return 'workload-not-authorized';
           if (turn.status === 'owned') release = turn.release;

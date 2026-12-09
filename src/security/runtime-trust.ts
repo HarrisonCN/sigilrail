@@ -48,7 +48,9 @@ const continuousAudit = z.object({
 }).strict().refine(c => c.leaseMs > c.refreshMs && c.maxUnsignedEvents <= c.maxUnanchoredEvents &&
   c.signAfterMs < c.maxUnsignedAgeMs && c.maxUnsignedAgeMs < c.maxUnanchoredAgeMs);
 const independentAdmission = z.object({ writerFile: trustPath, readerFile: trustPath, originalAdmission: z.literal(true).optional(), orderedOriginalAdmission: z.literal(true).optional(),
+  tenantRotation: z.literal(true).optional(),
   floorRecovery: z.object({ historyFile: trustPath, anchorReaderFile: trustPath }).strict().optional() }).strict()
+  .refine(c => !c.tenantRotation || !!c.orderedOriginalAdmission)
   .refine(c => !c.floorRecovery || (c.orderedOriginalAdmission && new Set([c.writerFile, c.readerFile, c.floorRecovery.historyFile, c.floorRecovery.anchorReaderFile]).size === 4))
   .refine(c => !c.orderedOriginalAdmission || !!c.originalAdmission)
   .refine(c => c.writerFile !== c.readerFile);
