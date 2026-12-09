@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -55,8 +55,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation' && benchmarkAdmission !== 'group') {
       throw new Error('Unknown anchored benchmark admission route');
     }
-    const group = mode === 'v2-live-group' || benchmarkAdmission === 'group';
-    const lostAck = mode === 'v2-lost-ack';
+    const group = mode === 'v2-live-group' || mode === 'v2-group-lost-ack' || benchmarkAdmission === 'group';
+    const lostAck = mode === 'v2-lost-ack' || mode === 'v2-group-lost-ack';
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
@@ -482,22 +482,17 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const initial = journal.admissionFloor();
       expect(initial?.sequence).toBe(3);
       await sleep(1100);
-      const id = randomUUID();
-      const issued = await post('/challenge', { workload: 'stock-graphql', operationId: id,
-        argumentsDigest: workloadArgumentsDigest(structured) });
-      expect(issued.status).toBe(200);
-      const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
-      const call = post('/call', { nonce: challenge.nonce, arguments: structured,
-        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, interruptedId)
-        .then(r => r.status, () => 'disconnected');
+      const ids = group ? [randomUUID(), randomUUID()] : [randomUUID()];
+      const originals = await Promise.all(ids.map(id => make('stock-graphql', structured, id)));
+      const callsInFlight = Promise.all(originals.map(call => call(interruptedId).then(r => r.status, () => 'disconnected')));
       try {
         await until(async () => existsSync(pauseFile), Boolean, 3500);
         const confirmed = (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor;
-        expect(confirmed.sequence).toBe(initial!.sequence + 1);
+        expect(confirmed.sequence).toBe(initial!.sequence + ids.length);
         expect(journal.admissionFloor()).toEqual(initial);
         await stop(gateway!);
         expect(gateway!.signalCode).toBe('SIGKILL');
-        expect(await call).toBe('disconnected');
+        expect(await callsInFlight).toEqual(ids.map(() => 'disconnected'));
       } finally { peer.kill('SIGCONT'); }
       gateway = await startStrictGateway();
       // Health is available before the restarted process obtains a fresh trust lease.
@@ -508,10 +503,12 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const repair = await fetch(base + '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + adminKey }, body: JSON.stringify({ confirm: true }) });
       expect(repair.status, await repair.clone().text()).toBe(200);
-      expect(await repair.json()).toEqual({ state: 'reconciled', historicalOnly: true, verifiedReceipts: 1, floor: confirmed });
-      const replay = await (await make('stock-graphql', structured, id))();
-      expect(replay.status).toBe(202);
-      expect(await replay.json()).toMatchObject({ duplicate: true, retryable: false });
+      expect(await repair.json()).toEqual({ state: 'reconciled', historicalOnly: true, verifiedReceipts: ids.length, floor: confirmed });
+      for (const id of ids) {
+        const replay = await (await make('stock-graphql', structured, id))();
+        expect(replay.status).toBe(202);
+        expect(await replay.json()).toMatchObject({ duplicate: true, retryable: false });
+      }
       expect(journal.admissionFloor()).toEqual(confirmed);
       expect(readFileSync(effectsFile, 'utf8')).toBe('');
       expect((await (await make('stock-graphql', structured, randomUUID()))()).status).toBe(200);

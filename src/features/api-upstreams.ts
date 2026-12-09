@@ -335,7 +335,10 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
     }
     return registered.protocol === 'connect' && registered.service === bind.service && registered.rpc === bind.method;
   };
-  ctx.setWorkloadAdmissionStatus?.(() => performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved');
+  ctx.setWorkloadAdmissionStatus?.(() => {
+    if (group?.faulted()) return 'unavailable';
+    return performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved';
+  });
   const recover = ctx.workloadAdmissionRecovery, recoveryJournal = ctx.workloadEvidence;
   if (orderedAdmission && recover && recoveryJournal) admin.post('/admission/reconcile', async (req, res) => {
     res.set('Cache-Control', 'no-store');

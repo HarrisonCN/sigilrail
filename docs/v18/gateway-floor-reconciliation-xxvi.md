@@ -47,3 +47,9 @@ operation returns historical status and the GraphQL effects file is empty.
 A distinct authorized mutation subsequently creates exactly one effect.
 The fault hook is loaded only into the test child. Other commit and dispatch
 windows and extended soak qualification require separate runs.
+
+The `v2-group-lost-ack` case repeats this interruption on two distinct,
+concurrent GraphQL originals. The independent head advances by two in one
+group, while the Gateway is still at the prior head. Recovery installs
+exactly two verified receipts. Retrying either operation returns a historical
+duplicate with no upstream mutation; a distinct new operation succeeds once.
