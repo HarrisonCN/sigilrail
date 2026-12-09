@@ -106,15 +106,16 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 ## 版本支持
 
-**[Sigilrail 18.1.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)**（仅 GitHub）。[查看 GitHub 当前最新发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
-[下载已签验的独立安装包](https://github.com/HarrisonCN/sigilrail/releases/download/v18.1.0/winstonsayno-sigilrail-18.1.0.tgz)后，使用 `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` 安装。这是从本地文件安装，不代表 npm registry 已发布 18.1.0。
+**[Sigilrail 18.1.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)** 于 2026-12-07 首先在 GitHub 发布。2026-12-09 分别核验了 npm 和 GHCR 的可用状态。
 
 | 渠道 | 实际可用版本 |
 |---|---|
-| **GitHub** | [18.1.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) |
-| **npm** | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.1.0 |
-| **容器** | 18.1.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
+| **GitHub** | [18.1.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)；下载后用 `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` 从本地文件安装。 |
+| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` ，或安装兼容包 `@winstonsayno/mcp-gateway` 的 18.1.0 版本。核验时两个包的 `latest` 均指向 18.1.0。 |
+| **容器** | [`ghcr.io/harrisoncn/mcp-gateway` 的 18.1.0 标签](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0)；不同标签不一定指向同一镜像，部署时请固定摘要。 |
 | **维护版本** | [版本与支持策略](docs/versions.md) |
+
+[发行渠道核验记录](docs/release-18.1.0-distribution.md)列出了摘要、标签、来源证明的限制，以及最初仅适用于 GitHub 发布的豁免。
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
 参考[发布门禁](docs/release-gates.md)和 [v17 迁移指南](docs/migrating-to-v17.md)。
