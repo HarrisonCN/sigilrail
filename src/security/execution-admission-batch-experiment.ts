@@ -1,6 +1,7 @@
 /** Original Admission primitives. This module never authorizes or dispatches execution. */
 import { attestExecutionAdmission, executionAdmissionClaim, executionAdmissionFloorV2, executionAdmissionNonce,
   executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionRoots } from './execution-admission.js';
+import { executionDiagnosticSpan as span, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 import type { HybridPrivateKey } from './pq.js';
 import type { openExecutionAdmissionV2 } from './execution-admission-v2.js';
 import type { bindExecutionAdmissionRecoveryAnchor } from './execution-admission-recovery-anchor.js';
@@ -23,16 +24,20 @@ async function commitAndConfirmExactBatch(
     throw new Error('Admission batch cannot be confirmed within the pinned request bound');
   }
   const floor = structuredClone(expected);
-  const receipts = local.commitFreshBatch(claims, floor);
+  const receipts = measure('admission', 'original-durable-batch', () => local.commitFreshBatch(claims, floor));
   const last = receipts.at(-1)!;
   const exact = { sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) };
+  const confirm = span('admission', 'original-anchor-confirm');
   try {
     const { payload } = await anchor.advance(floor, receipts);
     if (payload.kind === 'advance' && payload.disposition === 'advanced' &&
         payload.floor.sequence === exact.sequence && payload.floor.digest === exact.digest) {
+      confirm?.('advanced');
       return { status: 'confirmed' as const, count: receipts.length, floor: exact, receipts };
     }
+    confirm?.('not-exact');
   } catch {
+    confirm?.('failed');
     // The local commit is durable; the Anchor may or may not have committed.
     // The original request gets no activation and must never be resubmitted as new.
   }
@@ -112,9 +117,9 @@ export async function experimentActivateOriginalAdmissionBatch(
     outcomes[position] = { status: 'consumed-without-activation' };
     if (result.status !== 'confirmed' || !exact || !eligible(request)) continue;
     try {
-      const response = attestExecutionAdmission(signer.roots, signer.key,
+      const response = measure('admission', 'activation-attestation', () => attestExecutionAdmission(signer.roots, signer.key,
         { receipt: result.receipts[i]!, disposition: 'new' }, request.nonce, 'claim',
-        request.claim, request.prior, 2, signer.migrationDigest);
+        request.claim, request.prior, 2, signer.migrationDigest));
       if (eligible(request)) outcomes[position] = { status: 'activation-issued', response };
     } catch { /* No activation is returned for this original; other slots remain independent. */ }
   }

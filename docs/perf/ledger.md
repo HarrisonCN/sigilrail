@@ -284,3 +284,10 @@ is claimed.
 ## Phase XXV: H2.5 strict route comparison
 
 [Raw paired runs and method](h25-original-route.md): two matched pairs at 2 offers/s succeeded on both routes. The original path failed one exploratory 4 offers/s fixture; no throughput improvement or capacity qualification is established.
+
+## Phase XXVI: Original-route confirmation diagnostics
+
+[Correlated timings and raw traces](h26-original-diagnostics.md): at 4 offers/s,
+two traced A1 runs each observed one durably consumed original without
+activation after Anchor write-budget refusal. No budgets or dispatch policy
+changed. The four-mode H2.6 comparison is still pending.
