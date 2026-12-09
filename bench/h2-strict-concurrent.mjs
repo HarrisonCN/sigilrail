@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 
 const command = 'node bench/h2-strict-concurrent.mjs --concurrency 4 --samples 16 --out ./strict-h2-width4.json';
 if (process.argv.includes('--help')) {
-  console.log(command + '\nConcurrency: 1, 2, 4 or 8; samples: 8–40 per protocol.\n--mode waves|closed|open; --rate 1–8 offers/s (open only); --out: optional exclusive-create raw JSON; --trace: collect bounded correlated stages (requires --out)');
+  console.log(command + '\nConcurrency: 1, 2, 4 or 8; samples: 8–40 per protocol.\n--admission legacy|original (default legacy); --mode waves|closed|open; --rate 1–8 offers/s (open only); --out: optional exclusive-create raw JSON; --trace: collect bounded correlated stages (legacy; requires --out)');
   process.exit(0);
 }
 const { values } = parseArgs({ options: {
@@ -16,9 +16,14 @@ const { values } = parseArgs({ options: {
   mode: { type: 'string', default: 'waves' },
   rate: { type: 'string' },
   trace: { type: 'boolean' },
+  admission: { type: 'string', default: 'legacy' },
 } });
+if (values.trace && values.admission === 'original') {
+  console.error('Stage tracing is not qualified for the original admission route; run without --trace.');
+  process.exit(2);
+}
 if (!/^(1|2|4|8)$/.test(values.concurrency) || !/^(?:[89]|[1-3][0-9]|40)$/.test(values.samples) ||
-    !['waves', 'closed', 'open'].includes(values.mode) ||
+    !['waves', 'closed', 'open'].includes(values.mode) || !['legacy', 'original'].includes(values.admission) ||
     (values.mode === 'open' ? !/^[1-8]$/.test(values.rate ?? '') : values.rate !== undefined) ||
     (values.trace && values.out === undefined) ||
     (values.out !== undefined && !values.out.trim())) {
@@ -28,6 +33,7 @@ if (!/^(1|2|4|8)$/.test(values.concurrency) || !/^(?:[89]|[1-3][0-9]|40)$/.test(
 const root = fileURLToPath(new URL('../', import.meta.url));
 const env = { ...process.env, SIGILRAIL_ANCHORED_BENCH: '1', SIGILRAIL_ANCHORED_BENCH_CONCURRENCY: values.concurrency,
   SIGILRAIL_STRICT_BENCH_PER_PROTOCOL: values.samples, SIGILRAIL_ANCHORED_BENCH_MODE: values.mode,
+  SIGILRAIL_ANCHORED_BENCH_ADMISSION: values.admission,
   SIGILRAIL_ANCHORED_BENCH_RATE: values.rate ?? '', SIGILRAIL_ANCHORED_BENCH_TRACE: values.trace ? '1' : '0' };
 if (values.out) env.SIGILRAIL_STRICT_BENCH_JSON = resolve(values.out);
 else delete env.SIGILRAIL_STRICT_BENCH_JSON;

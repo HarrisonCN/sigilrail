@@ -50,8 +50,12 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
   ];
   it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
+    const benchmarkAdmission = anchoredBenchmark ? process.env.SIGILRAIL_ANCHORED_BENCH_ADMISSION ?? 'legacy' : undefined;
+    if (benchmarkAdmission && benchmarkAdmission !== 'legacy' && benchmarkAdmission !== 'original') {
+      throw new Error('Unknown anchored benchmark admission route');
+    }
     const orderedOriginal = mode === 'v2-ordered-original';
-    const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal;
+    const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
     const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
@@ -362,6 +366,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const initialAdmission = anchoredBenchmark ? 2 : 1;
       expect(sequenceBefore).toBe(initialAdmission + warmupPerProtocol * 2);
       const beforeFloor = journal.admissionFloor();
+      const connectEffectsBefore = calls, graphqlEffectsBefore = graphqlCalls;
       if (recoveryReader) expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader, beforeFloor)).payload.floor).toEqual(beforeFloor);
       const auditBefore = journal.auditState().receipt?.payload.sequence;
       expect(auditBefore).toBeGreaterThanOrEqual(3);
@@ -418,7 +423,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         admissionSequenceAfter: afterFloor.sequence, anchoredThroughBefore: auditBefore!,
         anchoredThroughAfter: verifiedHead ?? journal.auditState().receipt?.payload.sequence ?? null, auditCaughtUp: verifiedHead !== undefined,
         ...(anchoredBenchmark ? { concurrency, peakClientInFlight, recoveryAnchorProcess: anchorResources ?? null,
-          recoveryAnchorConfirmedExactFloor: independentlyAnchored } : {}) });
+          recoveryAnchorConfirmedExactFloor: independentlyAnchored, admissionRoute: benchmarkAdmission,
+          observedEffects: { connect: calls - connectEffectsBefore, graphql: graphqlCalls - graphqlEffectsBefore } } : {}) });
       if (anchoredBenchmark) {
         if (scheduleMode === 'open') expect(peakClientInFlight).toBeLessThanOrEqual(concurrency);
         else expect(peakClientInFlight).toBe(concurrency);
