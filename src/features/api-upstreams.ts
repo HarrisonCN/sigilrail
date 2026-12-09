@@ -569,6 +569,9 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
             sequence: claim.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(claim.receipt),
           }, prior));
           // Only the original, nonce-bound network response can arm this one in-memory dispatch.
+          if ('batchDiagnosticId' in claim && typeof claim.batchDiagnosticId === 'string') {
+            diagnosticMark('gateway', 'verified-group-member', claim.batchDiagnosticId);
+          }
           newIndependentDecision = true;
           return undefined;
         } catch (error) {

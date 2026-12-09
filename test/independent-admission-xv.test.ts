@@ -449,9 +449,20 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         if (trace) {
           expect(Object.values(trace).every(t => t.dropped === 0)).toBe(true);
           expect(raw.every(t => trace.gateway!.events.some(e => e.id === t.diagnosticId))).toBe(true);
+          const successesByBatch = new Map<string, number>();
           for (const t of raw.filter(t => t.succeeded)) {
-            expect(trace.admission!.events.some(e => e.id === t.diagnosticId && e.phase === 'activation-attestation')).toBe(true);
-            expect(trace.anchor!.events.some(e => e.id === t.diagnosticId && e.phase === 'durable-commit')).toBe(true);
+            const id = group ? trace.gateway!.events.find(e => e.id === t.diagnosticId && e.phase === 'verified-group-member')?.outcome
+              : t.diagnosticId;
+            expect(id).toBeTruthy();
+            expect(trace.admission!.events.some(e => e.id === id && e.phase === 'activation-attestation')).toBe(true);
+            expect(trace.anchor!.events.some(e => e.id === id && e.phase === 'durable-commit')).toBe(true);
+            if (group) successesByBatch.set(id!, (successesByBatch.get(id!) ?? 0) + 1);
+          }
+          for (const [id, successes] of successesByBatch) {
+            const signed = trace.admission!.events.filter(e => e.id === id && e.phase === 'activation-attestation' && e.outcome === 'ok');
+            expect(signed.length).toBeGreaterThanOrEqual(successes);
+            expect(signed.length).toBeLessThanOrEqual(2);
+            expect(trace.admission!.events.filter(e => e.id === id && e.phase === 'original-anchor-confirm' && e.outcome === 'advanced')).toHaveLength(1);
           }
         }
         expect(raw.filter(t => !t.succeeded && !t.refusal)).toHaveLength(0);

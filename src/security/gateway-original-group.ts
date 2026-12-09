@@ -1,3 +1,4 @@
+import { executionDiagnosticId, executionDiagnosticSpan } from './execution-diagnostics.js';
 import type { bindExecutionAdmissionClients } from './execution-admission-service.js';
 import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
 import type { WorkloadExecutionJournal } from './workload-execution-journal.js';
@@ -6,8 +7,9 @@ import type { OrderedAdmissionCoordinator } from '../runtime/ordered-admission.j
 type Submit = NonNullable<ReturnType<typeof bindExecutionAdmissionClients>['claimGroup']>;
 type Decision = Awaited<ReturnType<Submit>>[number];
 type Gate = { signal: AbortSignal; deadlineMs: number; isEligible(): boolean };
+type GroupDecision = Decision & { batchDiagnosticId?: string };
 type Slot = { claim: ExecutionAdmissionClaim; prior?: ExecutionAdmissionFloor; gate: Gate;
-  resolve(value: Decision): void; reject(error: Error): void };
+  wait: ReturnType<typeof executionDiagnosticSpan>; resolve(value: GroupDecision): void; reject(error: Error): void };
 const sameFloor = (a?: ExecutionAdmissionFloor, b?: ExecutionAdmissionFloor) =>
   a?.digest === b?.digest && a?.sequence === b?.sequence;
 
@@ -34,15 +36,20 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       release = turn.release;
       const prior = journal.admissionFloor();
       if (!current() || !batch.every(s => sameFloor(s.prior, prior))) throw Error('Original group or floor changed');
+      for (const slot of batch) slot.wait?.('acquired');
+      const batchDiagnosticId = executionDiagnosticId();
       sent = true;
       const decisions = await submit(batch.map(s => s.claim), prior, signal);
       if (!current() || decisions.length !== batch.length) throw Error('Unconfirmed or expired original group');
       const last = decisions.at(-1)!.receipt;
       journal.installAdmissionFloor({ sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) }, prior);
-      for (const [i, slot] of batch.entries()) slot.resolve(decisions[i]!);
+      for (const [i, slot] of batch.entries()) slot.resolve({ ...decisions[i]!, batchDiagnosticId });
     } catch {
       if (sent) faulted = true;
-      for (const slot of batch) slot.reject(new Error('Original group unavailable'));
+      for (const slot of batch) {
+        slot.wait?.('refused');
+        slot.reject(new Error('Original group unavailable'));
+      }
     } finally { running = false; release?.(); }
   }
   return {
@@ -53,10 +60,10 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       return () => { keys.delete(key); };
     },
     claim(claim: ExecutionAdmissionClaim, prior: ExecutionAdmissionFloor | undefined, gate: Gate) {
-      return new Promise<Decision>((resolve, reject) => {
+      return new Promise<GroupDecision>((resolve, reject) => {
         if (faulted || running || !keys.has(claim.operationKey) || gate.signal.aborted ||
             performance.now() >= gate.deadlineMs || !gate.isEligible()) return reject(new Error('Original unavailable'));
-        pending.push({ claim, prior, gate, resolve, reject });
+        pending.push({ claim, prior, gate, resolve, reject, wait: executionDiagnosticSpan('gateway', 'group-wait') });
         // Bootstrap against the service's independently provisioned genesis with one original.
         if (!prior || pending.length === 2) void flush();
         else timer = setTimeout(() => { void flush(); }, Math.min(16, Math.max(1, gate.deadlineMs - performance.now())));
