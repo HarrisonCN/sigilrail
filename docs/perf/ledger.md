@@ -291,3 +291,8 @@ is claimed.
 two traced A1 runs each observed one durably consumed original without
 activation after Anchor write-budget refusal. No budgets or dispatch policy
 changed. The four-mode H2.6 comparison is still pending.
+
+
+## 18.2.0 live original group
+
+The strict local comparison includes offered load, successful operations, refusals, observed upstream effects and exact final-floor verification at 2 and 8 offers/s and at closed width four. The traced probe separately measures Gateway waits, local commits and independent confirmations. [Paired runs and raw data](live-original-group.md)

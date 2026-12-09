@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added separate opt-in Gateway candidates for per-tenant floor scheduling and two-original Admission group commit. Each original retains its signed activation and final dispatch check. Real lost-response tests cover one and two receipts across Gateway SIGKILL and restart. [Runtime settings](docs/v18/ordered-gateway-admission-xxv.md) · [Performance evidence](docs/perf/live-original-group.md)
+
+
 - Experimental: issue and verify independently signed Admission V2 Patricia checkpoints from complete signed history and separately retained evidence. Offline only; no startup or activation change. [Custody and limits](docs/v18/admission-independent-checkpoint-xxiv.md)
 
 - Experimental: atomically persist bounded ordered admission batches and verify the independent acknowledgement. No live activation or default-path change. [Experiment and limits](docs/v18/admission-group-commit-xxii.md)

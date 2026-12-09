@@ -53,3 +53,8 @@ concurrent GraphQL originals. The independent head advances by two in one
 group, while the Gateway is still at the prior head. Recovery installs
 exactly two verified receipts. Retrying either operation returns a historical
 duplicate with no upstream mutation; a distinct new operation succeeds once.
+
+| Additional two-original boundary | Observation before restart | Post-recovery observation |
+|---|---|---|
+| Local Admission commit, before independent advance | Both receipts are locally durable. Anchor and Gateway are still at the prior head when Gateway is killed. | Anchor later confirms both receipts. Operator recovers two entries; neither historical original dispatches. |
+| Independent confirmation, before TLS response, one caller cancels | The cancelled socket disconnects; the other original receives 503. Gateway retains the old floor and the external effects file stays empty. | Both originals resolve as historical after restart and reconciliation. Only the subsequent distinct mutation produces an effect. |

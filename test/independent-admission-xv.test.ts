@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -55,8 +55,10 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         benchmarkAdmission !== 'ordered' && benchmarkAdmission !== 'tenant-rotation' && benchmarkAdmission !== 'group') {
       throw new Error('Unknown anchored benchmark admission route');
     }
-    const group = mode === 'v2-live-group' || mode === 'v2-group-lost-ack' || benchmarkAdmission === 'group';
-    const lostAck = mode === 'v2-lost-ack' || mode === 'v2-group-lost-ack';
+    const cancelMember = mode === 'v2-group-cancel', localCommit = mode === 'v2-group-local-commit';
+    const groupFault = mode === 'v2-group-lost-ack' || cancelMember || localCommit;
+    const group = mode === 'v2-live-group' || groupFault || benchmarkAdmission === 'group';
+    const lostAck = mode === 'v2-lost-ack' || groupFault;
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
@@ -156,13 +158,13 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       ] } });
 
     const route = '/api/v1/workload/api-upstreams';
-    const post = (path: string, value: unknown, diagnosticId?: string) => fetch(base + route + path, { method: 'POST',
+    const post = (path: string, value: unknown, diagnosticId?: string, signal?: AbortSignal) => fetch(base + route + path, { method: 'POST', signal,
       headers: { 'content-type': 'application/json', ...(diagnosticId ? { 'x-sigilrail-diagnostic-id': diagnosticId } : {}) }, body: JSON.stringify(value) });
     const make = async (workload: string, value: unknown, operationId?: string) => {
       const issued = await until(() => post('/challenge', { workload, operationId, argumentsDigest: workloadArgumentsDigest(value) }), r => r.ok);
       const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
-      return (diagnosticId?: string) => post('/call', { nonce: challenge.nonce, arguments: value,
-        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, diagnosticId);
+      return (diagnosticId?: string, signal?: AbortSignal) => post('/call', { nonce: challenge.nonce, arguments: value,
+        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, diagnosticId, signal);
     };
     const startGateway = async () => {
       embeddedGateway = new Gateway(await loadConfig(config));
@@ -307,7 +309,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const interruptedId = randomBytes(16).toString('hex');
     const peer = lostAck
       ? spawn(process.execPath, ['--import', './test/helpers/pause-admission-response.mjs', ...admissionArgs],
-          { env: { ...process.env, TEST_ADMISSION_PAUSE_FILE: pauseFile, TEST_ADMISSION_DIAGNOSTIC_ID: interruptedId } })
+          { env: { ...process.env, TEST_ADMISSION_PAUSE_FILE: pauseFile, TEST_ADMISSION_DIAGNOSTIC_ID: interruptedId,
+              TEST_ADMISSION_PAUSE_PHASE: localCommit ? 'original-durable-batch' : 'activation-attestation' } })
       : strictChild(admissionArgs, traceEnabled);
     children.push(peer);
     await new Promise<void>((resolve, reject) => {
@@ -495,22 +498,31 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       await sleep(1100);
       const ids = group ? [randomUUID(), randomUUID()] : [randomUUID()];
       const originals = await Promise.all(ids.map(id => make('stock-graphql', structured, id)));
-      const callsInFlight = Promise.all(originals.map(call => call(interruptedId).then(r => r.status, () => 'disconnected')));
+      const cancellation = new AbortController();
+      const callsInFlight = Promise.all(originals.map((call, i) =>
+        call(interruptedId, i === 0 ? cancellation.signal : undefined).then(r => r.status, () => 'disconnected')));
       try {
         await until(async () => existsSync(pauseFile), Boolean, 3500);
         const confirmed = (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor;
-        expect(confirmed.sequence).toBe(initial!.sequence + ids.length);
+        expect(confirmed.sequence).toBe(initial!.sequence + (localCommit ? 0 : ids.length));
         expect(journal.admissionFloor()).toEqual(initial);
+        if (cancelMember) {
+          cancellation.abort();
+          expect(await callsInFlight).toEqual(['disconnected', 503]);
+          expect(journal.admissionFloor()).toEqual(initial);
+          expect(readFileSync(effectsFile, 'utf8')).toBe('');
+        }
         await stop(gateway!);
         expect(gateway!.signalCode).toBe('SIGKILL');
-        expect(await callsInFlight).toEqual(ids.map(() => 'disconnected'));
+        if (!cancelMember) expect(await callsInFlight).toEqual(ids.map(() => 'disconnected'));
       } finally { peer.kill('SIGCONT'); }
       gateway = await startStrictGateway();
       // Health is available before the restarted process obtains a fresh trust lease.
       // Issue a challenge without dispatching any workload.
       await make('stock-graphql', structured, randomUUID());
       expect(journal.admissionFloor()).toEqual(initial);
-      const confirmed = (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor;
+      const confirmed = await until(async () => (await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor,
+        head => head.sequence === initial!.sequence + ids.length);
       const repair = await fetch(base + '/api/v1/admin/api-upstreams/admission/reconcile', { method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + adminKey }, body: JSON.stringify({ confirm: true }) });
       expect(repair.status, await repair.clone().text()).toBe(200);
