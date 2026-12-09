@@ -99,3 +99,17 @@ name that same manifest, extend the exact chain, and meet the existing scope
 and time checks. Replacing the first manifest fails this step. This mode
 inherits the independently verified prefix and does not reread its 512
 signatures. The caller still supplies an independently retained terminal head.
+
+From a quiescent generation-zero snapshot, the custodian can stage the same
+verified continuation through the operator CLI. Supply the previous signed
+document and its separately retained pin as distinct files. The terminal
+receipt is the independently held *new* head.
+
+```sh
+sigilrail pq execution-admission stage-v2-checkpoint reader.json scopes.json new-terminal.json \
+  --authority authority.json --policy-version 1 --catalog-digest genesis \
+  --database /private/admission.sqlite --migration-receipt v1-terminal.json \
+  --signing-key authority-private.json --checkpoint previous-document.json \
+  --checkpoint-pin retained-pin.json --max-age-ms 60000 --transition after-first-seal \
+  --previous-index /private/previous.sqlite --new-index /private/candidate.sqlite
+```
