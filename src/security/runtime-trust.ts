@@ -47,7 +47,8 @@ const continuousAudit = z.object({
   signAfterMs: z.number().int().min(500).max(60_000),
 }).strict().refine(c => c.leaseMs > c.refreshMs && c.maxUnsignedEvents <= c.maxUnanchoredEvents &&
   c.signAfterMs < c.maxUnsignedAgeMs && c.maxUnsignedAgeMs < c.maxUnanchoredAgeMs);
-const independentAdmission = z.object({ writerFile: trustPath, readerFile: trustPath, originalAdmission: z.literal(true).optional() }).strict()
+const independentAdmission = z.object({ writerFile: trustPath, readerFile: trustPath, originalAdmission: z.literal(true).optional(), orderedOriginalAdmission: z.literal(true).optional() }).strict()
+  .refine(c => !c.orderedOriginalAdmission || !!c.originalAdmission)
   .refine(c => c.writerFile !== c.readerFile);
 const auditContinuity = z.object({ readerFile: trustPath, retainedReceiptFile: trustPath.optional(),
   continuous: continuousAudit.optional() }).strict();

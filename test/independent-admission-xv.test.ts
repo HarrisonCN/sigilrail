@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type ExecutionAdmissionScope } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
-import { claimExecutionAdmission } from '../src/security/execution-admission-service.js';
+import { bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots } from '../src/security/execution-admission-service.js';
 import { fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { Gateway } from '../src/gateway/index.js';
 import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
@@ -43,14 +43,15 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
   ];
   it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const anchoredBenchmark = mode === 'strict-anchored-concurrent';
-    const originalAdapter = mode === 'v2-original-adapter';
+    const orderedOriginal = mode === 'v2-ordered-original';
+    const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal;
     const anchored = anchoredBenchmark || originalAdapter;
     const traceEnabled = anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
@@ -298,7 +299,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
         maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: benchmark ? 500 : 30000 } },
-      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}) } });
+      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader, ...(originalAdapter ? { originalAdmission: true } : {}),
+        ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}) } });
     const startStrictGateway = async () => {
       const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled);
       children.push(child);
@@ -494,19 +496,45 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     await until(async () => calls, n => n === (mode === 'v2-capacity-boundary' ? 3 : 2));
     if (originalAdapter) {
+      if (orderedOriginal) {
+        const one = await make('stock-graphql', structured, randomUUID());
+        const two = await make('inventory-connect-v2', args, randomUUID());
+        const results = await Promise.all([one(), two()]);
+        expect(results.map(x => x.status)).toEqual([200, 200]);
+        expect(new Set(results.map(x => x.headers.get('sigilrail-execution-id'))).size).toBe(2);
+        await until(async () => graphqlCalls, n => n === 2);
+        await until(async () => calls, n => n === 3);
+      }
       const final = journal.admissionFloor();
-      expect(final?.sequence).toBe(4);
+      expect(final?.sequence).toBe(orderedOriginal ? 6 : 4);
       expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
       await expect(claimExecutionAdmission(adWriter!, { ...scopes[0]!, operationKey: hash('legacy-endpoint-fresh'),
         requestDigest: hash('legacy-endpoint'), executionId: randomUUID() }, final)).rejects.toThrow();
       expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(final);
+      if (orderedOriginal) {
+        // A genuine independent receipt not yet installed by this Gateway must not
+        // be skipped. Use the existing original client with the fixture's writer role.
+        await sleep(1100); // Keep the synthetic remote-only receipt outside the real Anchor write window.
+        const writerClient = bindExecutionAdmissionClients(executionAdmissionClientRoots(adWriter!),
+          executionAdmissionClientRoots(adReader!), true);
+        const remote = await writerClient.claimOriginal!({ ...scopes[0]!, operationKey: hash('retained-remote-only'),
+          requestDigest: hash('retained-remote-only-input'), executionId: randomUUID() }, final,
+        { signal: new AbortController().signal, deadlineMs: performance.now() + 3000, isEligible: () => true });
+        expect(remote.disposition).toBe('new');
+        const retained = { sequence: remote.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(remote.receipt) };
+        const gapRequest = await (await make('stock-graphql', structured, randomUUID()))();
+        expect(gapRequest.status).toBe(503);
+        expect(await gapRequest.json()).toMatchObject({ state: 'not-dispatched', retryable: false });
+        expect(journal.admissionFloor()).toEqual(final);
+        expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(retained);
+      }
       await stop(anchorProcess!);
       const refused = await (await make('stock-graphql', structured, randomUUID()))();
       expect(refused.status).toBe(503);
       expect(await refused.json()).toMatchObject({ state: 'not-dispatched', retryable: false });
       expect(journal.admissionFloor()).toEqual(final);
-      expect(graphqlCalls).toBe(1);
-      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      expect(graphqlCalls).toBe(orderedOriginal ? 2 : 1);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n'.repeat(orderedOriginal ? 2 : 1));
     }
     if (gateway) await stop(gateway);
   }, process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? 120_000 : 50_000);
