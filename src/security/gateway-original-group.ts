@@ -18,6 +18,7 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
   const keys = new Set<string>();
   const pending: Slot[] = [];
   let running = false, faulted = false, timer: NodeJS.Timeout | undefined;
+  let previousArrival: number | undefined, previousInterval: number | undefined;
   async function flush() {
     clearTimeout(timer);
     timer = undefined;
@@ -63,10 +64,20 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       return new Promise<GroupDecision>((resolve, reject) => {
         if (faulted || running || !keys.has(claim.operationKey) || gate.signal.aborted ||
             performance.now() >= gate.deadlineMs || !gate.isEligible()) return reject(new Error('Original unavailable'));
+        const now = performance.now(), interval = previousArrival === undefined ? undefined : now - previousArrival;
+        // An arrival estimate only selects how long to collect a partner. It cannot
+        // reserve remote capacity or alter an authorization, deadline or rate limit.
+        let windowMs = 16;
+        if (interval !== undefined && interval >= 40 && interval <= 200) {
+          windowMs = Math.min(220, Math.ceil(interval * 1.25) + 10);
+        } else if (interval !== undefined && interval > 350 && previousInterval !== undefined && previousInterval > 350) {
+          windowMs = 0;
+        }
+        previousArrival = now;
+        previousInterval = interval;
         pending.push({ claim, prior, gate, resolve, reject, wait: executionDiagnosticSpan('gateway', 'group-wait') });
-        // Bootstrap against the service's independently provisioned genesis with one original.
-        if (!prior || pending.length === 2) void flush();
-        else timer = setTimeout(() => { void flush(); }, Math.min(16, Math.max(1, gate.deadlineMs - performance.now())));
+        if (!prior || pending.length === 2 || windowMs === 0) void flush();
+        else timer = setTimeout(() => { void flush(); }, Math.min(windowMs, Math.max(1, gate.deadlineMs - now)));
       });
     },
   };
