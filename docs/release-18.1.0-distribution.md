@@ -50,4 +50,8 @@ Fresh downloads independently reproduced all three tarball hashes above: the
 GitHub asset and canonical npm tarball have identical bytes; the legacy tarball
 has a different hash. Both npm version records leave out `gitHead` and npm
 attestation metadata. The [GitHub attestation record](https://api.github.com/repos/HarrisonCN/sigilrail/attestations/sha256:f94d2ae357aa90e4bd148fa0de47d12dc611bfe0ed338f38612e5577b806ad4b)
-is keyed to the canonical artifact digest; that is not evidence of npm-native provenance.
+contains a SLSA v1 statement naming both tarball digests as subjects and the
+release commit as the resolved dependency for the repository’s release-bundle
+workflow. This links both observed npm tarballs to the recorded GitHub build
+by digest, not by an npm-native attestation. This follow-up reads the statement;
+it does not independently re-verify the Sigstore bundle.
