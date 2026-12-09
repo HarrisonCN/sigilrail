@@ -1,0 +1,448 @@
+{
+  "qualification": "opt-in dependency-local small sample; not a capacity, load, or stability qualification",
+  "resourceIsolation": "all fixture processes colocated; Gateway and Recovery Anchor PID resources attributed separately",
+  "monotonicClock": "performance.now; nearest-rank percentiles use successful operations only",
+  "security": [
+    "native Ed25519+ML-DSA-65 client proof",
+    "live independent authority and trust witness",
+    "V2 admission over pinned TLS with retained floor",
+    "real Connect and GraphQL upstream fixtures",
+    "local execution journal and continuous independently witnessed checkpoint policy",
+    "independent Recovery Anchor must confirm the exact V2 admission receipt before new activation"
+  ],
+  "runtime": {
+    "node": "v24.22.3",
+    "openssl": "3.5.9",
+    "sqlite": "3.54.1",
+    "platform": "linux",
+    "arch": "x64",
+    "kernel": "6.18.64",
+    "cpuModel": "AMD EPYC 9V74 80-Core Processor",
+    "availableParallelism": 9,
+    "cgroupCpuLimit": null,
+    "cgroupMemoryLimit": null
+  },
+  "elapsedMs": 8001.331032000002,
+  "gatewayProcess": {
+    "attribution": "Gateway CLI child only; excludes benchmark driver and separate authority/witness/upstream processes",
+    "cpuMs": 860,
+    "cpuTickHz": 100,
+    "rssBeforeBytes": 153178112,
+    "rssAfterBytes": 177627136,
+    "sampledPeakRssBytes": 177627136,
+    "rssSamples": 81,
+    "targetRssIntervalMs": 100
+  },
+  "sourceCommit": "a3ae876c00bf94641e609ac5def3ceb8f8504141",
+  "runOrder": "alternating",
+  "measuredPerProtocol": 8,
+  "warmupPerProtocol": 2,
+  "scheduler": {
+    "mode": "open",
+    "configuredRate": 2,
+    "plannedOffers": 16,
+    "observedOffers": 16,
+    "requestedWindowMs": 8000,
+    "completionsInWindow": 16,
+    "successesInWindow": 16,
+    "successThroughputInWindow": 2,
+    "drainMs": 0.8360629999988305,
+    "dispatched": 16,
+    "clientDroppedSaturated": 0,
+    "clientDroppedLate": 0,
+    "schedule": [
+      {
+        "protocol": "connect",
+        "scheduledMs": 0,
+        "offeredMs": 0.062063000001217006,
+        "startedMs": 0.09395199999926263,
+        "completedMs": 49.700817000000825,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 500,
+        "offeredMs": 500.4250839999986,
+        "startedMs": 500.4327259999991,
+        "completedMs": 567.4318239999993,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 1000,
+        "offeredMs": 1000.912902,
+        "startedMs": 1000.9213840000011,
+        "completedMs": 1042.6658439999992,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 1500,
+        "offeredMs": 1501.2674690000022,
+        "startedMs": 1501.274991000002,
+        "completedMs": 1548.214003000001,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 2000,
+        "offeredMs": 2001.8046319999994,
+        "startedMs": 2001.8135860000002,
+        "completedMs": 2046.7849940000015,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 2500,
+        "offeredMs": 2501.1640960000004,
+        "startedMs": 2501.2320089999994,
+        "completedMs": 2553.1641290000007,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 3000,
+        "offeredMs": 3000.735288,
+        "startedMs": 3000.74324,
+        "completedMs": 3043.0695760000017,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 3500,
+        "offeredMs": 3500.945888000002,
+        "startedMs": 3500.954722000002,
+        "completedMs": 3555.138987999999,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 4000,
+        "offeredMs": 4000.3195909999995,
+        "startedMs": 4000.3323200000013,
+        "completedMs": 4053.495210000001,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 4500,
+        "offeredMs": 4500.402720000002,
+        "startedMs": 4500.423191000002,
+        "completedMs": 4570.0784060000005,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 5000,
+        "offeredMs": 5001.8147659999995,
+        "startedMs": 5001.823229000001,
+        "completedMs": 5070.425743,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 5500,
+        "offeredMs": 5500.255549000001,
+        "startedMs": 5500.263521000001,
+        "completedMs": 5561.017785,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 6000,
+        "offeredMs": 6000.243877000001,
+        "startedMs": 6000.253060999999,
+        "completedMs": 6047.313166,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 6500,
+        "offeredMs": 6500.988834,
+        "startedMs": 6501.000992000001,
+        "completedMs": 6552.476663000001,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "connect",
+        "scheduledMs": 7000,
+        "offeredMs": 7000.261463999999,
+        "startedMs": 7000.271478999999,
+        "completedMs": 7055.419882999999,
+        "result": "dispatched"
+      },
+      {
+        "protocol": "graphql",
+        "scheduledMs": 7500,
+        "offeredMs": 7503.092299,
+        "startedMs": 7503.100692,
+        "completedMs": 7547.052984000002,
+        "result": "dispatched"
+      }
+    ]
+  },
+  "startCadenceMs": null,
+  "admissionSequenceBefore": 6,
+  "admissionSequenceAfter": 22,
+  "anchoredThroughBefore": 15,
+  "anchoredThroughAfter": 63,
+  "auditCaughtUp": true,
+  "concurrency": 4,
+  "peakClientInFlight": 1,
+  "recoveryAnchorProcess": {
+    "attribution": "Recovery Anchor CLI child only",
+    "cpuMs": 240,
+    "cpuTickHz": 100,
+    "rssBeforeBytes": 118988800,
+    "rssAfterBytes": 124604416,
+    "sampledPeakRssBytes": 124604416,
+    "rssSamples": 81,
+    "targetRssIntervalMs": 100
+  },
+  "recoveryAnchorConfirmedExactFloor": true,
+  "admissionRoute": "legacy",
+  "observedEffects": {
+    "connect": 8,
+    "graphql": 8
+  },
+  "attempted": 16,
+  "succeeded": 16,
+  "nonSuccess": 0,
+  "errors": 0,
+  "knownRefusals": 0,
+  "unexpectedErrors": 0,
+  "refusalBreakdown": {
+    "independentAdmissionBusy": 0,
+    "schedulerQueueFull": 0
+  },
+  "attemptedOperationsPerSecond": 1.999667297354733,
+  "successfulOperationsPerSecond": 1.999667297354733,
+  "protocols": {
+    "connect": {
+      "attempted": 8,
+      "succeeded": 8,
+      "nonSuccess": 0,
+      "errors": 0,
+      "knownRefusals": 0,
+      "unexpectedErrors": 0,
+      "challenge": {
+        "n": 8,
+        "p50Ms": 3.69,
+        "p95Ms": 4.235,
+        "p99Ms": 4.235
+      },
+      "clientProof": {
+        "n": 8,
+        "p50Ms": 1.764,
+        "p95Ms": 2.953,
+        "p99Ms": 2.953
+      },
+      "call": {
+        "n": 8,
+        "p50Ms": 42.833,
+        "p95Ms": 62.999,
+        "p99Ms": 62.999
+      },
+      "endToEnd": {
+        "n": 8,
+        "p50Ms": 47.05,
+        "p95Ms": 68.592,
+        "p99Ms": 68.592
+      }
+    },
+    "graphql": {
+      "attempted": 8,
+      "succeeded": 8,
+      "nonSuccess": 0,
+      "errors": 0,
+      "knownRefusals": 0,
+      "unexpectedErrors": 0,
+      "challenge": {
+        "n": 8,
+        "p50Ms": 3.417,
+        "p95Ms": 6.59,
+        "p99Ms": 6.59
+      },
+      "clientProof": {
+        "n": 8,
+        "p50Ms": 1.796,
+        "p95Ms": 2.489,
+        "p99Ms": 2.489
+      },
+      "call": {
+        "n": 8,
+        "p50Ms": 46.271,
+        "p95Ms": 63.981,
+        "p99Ms": 63.981
+      },
+      "endToEnd": {
+        "n": 8,
+        "p50Ms": 51.822,
+        "p95Ms": 69.639,
+        "p99Ms": 69.639
+      }
+    }
+  },
+  "samples": [
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.7658730000002834,
+      "clientProofMs": 1.0687660000003234,
+      "callMs": 44.57662999999957,
+      "endToEndMs": 49.473824000000604,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 5.983715000002121,
+      "clientProofMs": 1.2141150000024936,
+      "callMs": 59.72727499999746,
+      "endToEndMs": 66.95583199999965,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.771152000001166,
+      "clientProofMs": 1.8998019999999087,
+      "callMs": 36.021576999999525,
+      "endToEndMs": 41.724309999997786,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.4168160000008356,
+      "clientProofMs": 2.0074539999986882,
+      "callMs": 41.463424000001396,
+      "endToEndMs": 46.918571999998676,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 4.234603000000789,
+      "clientProofMs": 1.0821360000009008,
+      "callMs": 39.52863900000011,
+      "endToEndMs": 44.87072700000135,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 6.590473000000202,
+      "clientProofMs": 1.8175369999989925,
+      "callMs": 43.382816000001185,
+      "endToEndMs": 51.82189400000061,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.690248999999312,
+      "clientProofMs": 1.659389000000374,
+      "callMs": 36.898080000002665,
+      "endToEndMs": 42.26850899999772,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 4.347763000001578,
+      "clientProofMs": 1.4623410000021977,
+      "callMs": 48.34407600000122,
+      "endToEndMs": 54.16746100000091,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.1991850000013073,
+      "clientProofMs": 2.9525719999983266,
+      "callMs": 46.97407699999894,
+      "endToEndMs": 53.14271000000008,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.1555000000007567,
+      "clientProofMs": 2.48877100000027,
+      "callMs": 63.98098799999934,
+      "endToEndMs": 69.638759999998,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.6704900000004272,
+      "clientProofMs": 1.909036000000924,
+      "callMs": 62.99867099999756,
+      "endToEndMs": 68.59199800000351,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 2.7464920000020356,
+      "clientProofMs": 1.7959950000004028,
+      "callMs": 56.18694900000264,
+      "endToEndMs": 60.74306600000273,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 2.4425020000016957,
+      "clientProofMs": 1.763595999997051,
+      "callMs": 42.83309499999814,
+      "endToEndMs": 47.05026000000362,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.9780549999995856,
+      "clientProofMs": 1.1971100000009756,
+      "callMs": 46.27149300000019,
+      "endToEndMs": 51.4635930000004,
+      "succeeded": true
+    },
+    {
+      "protocol": "connect",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.8048519999974815,
+      "clientProofMs": 2.6089949999986857,
+      "callMs": 48.70703499999945,
+      "endToEndMs": 55.13774799999737,
+      "succeeded": true
+    },
+    {
+      "protocol": "graphql",
+      "phase": "call",
+      "status": 200,
+      "challengeMs": 3.3854229999997187,
+      "clientProofMs": 1.9379689999987022,
+      "callMs": 38.606956999999966,
+      "endToEndMs": 43.94328800000221,
+      "succeeded": true
+    }
+  ]
+}

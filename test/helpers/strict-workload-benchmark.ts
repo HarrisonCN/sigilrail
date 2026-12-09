@@ -175,6 +175,7 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
   scheduler?: Awaited<ReturnType<typeof scheduleStrictRequests>>;
   concurrency?: number; peakClientInFlight?: number; recoveryAnchorProcess?: unknown; recoveryAnchorConfirmedExactFloor?: boolean;
   admissionProcess?: unknown; executionWitnessProcess?: unknown;
+  admissionRoute?: 'legacy' | 'original'; observedEffects?: { connect: number; graphql: number };
   trace?: Record<string, Awaited<ReturnType<typeof collectStrictTrace>>>;
 }) {
   const protocols = Object.fromEntries((['connect', 'graphql'] as const).map(protocol => {

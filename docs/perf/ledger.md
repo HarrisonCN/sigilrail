@@ -280,3 +280,7 @@ so this is not a before/after comparison. With at most eight successes
 per protocol, P99 is a sample maximum, not a population tail estimate.
 No sustained capacity, performance gain, or dedicated-hardware gate
 is claimed.
+
+## Phase XXV: H2.5 strict route comparison
+
+[Raw paired runs and method](h25-original-route.md): two matched pairs at 2 offers/s succeeded on both routes. The original path failed one exploratory 4 offers/s fixture; no throughput improvement or capacity qualification is established.
