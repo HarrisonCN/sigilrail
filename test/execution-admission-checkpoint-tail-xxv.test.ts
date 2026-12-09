@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { loadSqlite } from '../src/monitor/audit.js';
 import {
   issueIndependentAdmissionCheckpoint, stageIndependentAdmissionCheckpointTail, verifyIndependentAdmissionCheckpoint,
 } from '../src/security/execution-admission-independent-checkpoint.js';
@@ -14,7 +15,8 @@ import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initial
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 
-it.skipIf(process.platform === 'win32')('stages an authenticated native signed V2 tail without moving the retained checkpoint', () => {
+it.skipIf(process.platform === 'win32').each(['unsealed', 'first-seal'] as const)(
+  'stages an authenticated native signed V2 tail without moving the retained checkpoint (%s)', transition => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-checkpoint-tail-'));
   let writer: ReturnType<typeof openExecutionAdmissionV2> | undefined;
   try {
@@ -31,38 +33,54 @@ it.skipIf(process.platform === 'win32')('stages an authenticated native signed V
     const migration = migrateExecutionAdmissionV2(destination, legacy.db, key.privateKey);
     const source = { ...destination, expectedMigrationDigest: migration.migrationDigest };
     writer = openExecutionAdmissionV2(source, key.privateKey);
+    const cross = transition === 'first-seal';
+    const oldCount = cross ? ADMISSION_SEGMENT_CAPACITY - 2 : 192;
     let oldReceipt;
-    for (let i = 1; i <= 192; i++) oldReceipt = writer.decide(claim(i), undefined, true).receipt!;
+    for (let i = 1; i <= oldCount; i++) oldReceipt = writer.decide(claim(i), undefined, true).receipt!;
     const old = floor(oldReceipt!);
     writer.close(); writer = undefined;
     const retainedIndex = join(dir, 'retained-index.db');
     const authority = { authorityId: 'offline-custodian', keyId: 'epoch-one', keyVersion: 1, publicKey: signer.publicKey };
     const retained = issueIndependentAdmissionCheckpoint(source, old, retainedIndex, authority, signer.privateKey, 1, null);
     const oldBytes = readFileSync(retainedIndex);
-    const operation = claim(193);
+    const operation = claim(oldCount + 1);
     const priorGap = provePersistentAdmissionIndex(retainedIndex, retained.indexPin, operation.operationKey);
     expect(verifyPersistentAdmissionIndex(retained.indexPin, operation.operationKey, priorGap)).toEqual({ kind: 'absent' });
     writer = openExecutionAdmissionV2(source, key.privateKey);
     const member = writer.decide(operation, undefined, true).receipt!;
-    const next = floor(writer.decide(claim(194), undefined, true).receipt!);
+    const second = writer.decide(claim(oldCount + 2), undefined, true).receipt!;
+    const next = floor(cross ? writer.decide(claim(oldCount + 3), undefined, true).receipt! : second);
     writer.close(); writer = undefined;
     const ctx = { authority, admission: roots, now: Date.now(), trustPolicyVersion: 1 };
     const output = join(dir, 'candidate.db');
-    expect(() => stageIndependentAdmissionCheckpointTail(source, floor(member), retainedIndex, output, retained,
-      ctx, signer.privateKey, 60_000)).toThrow('exact external history head');
+    const badHead = cross ? { ...next, sequence: next.sequence + 1 } : floor(member);
+    expect(() => stageIndependentAdmissionCheckpointTail(source, badHead, retainedIndex, output, retained,
+      ctx, signer.privateKey, 60_000, transition)).toThrow('exact external history head');
     expect(() => stageIndependentAdmissionCheckpointTail(source, { ...next, digest: '0'.repeat(64) }, retainedIndex, output,
-      retained, ctx, signer.privateKey, 60_000)).toThrow('independently retained terminal digest');
+      retained, ctx, signer.privateKey, 60_000, transition)).toThrow('independently retained terminal digest');
     expect(() => stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output,
-      { ...retained, pin: { ...retained.pin, digest: '0'.repeat(64) } }, ctx, signer.privateKey, 60_000)).toThrow('retained pin');
+      { ...retained, pin: { ...retained.pin, digest: '0'.repeat(64) } }, ctx, signer.privateKey, 60_000, transition)).toThrow('retained pin');
     expect(() => stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained,
-      { ...ctx, now: ctx.now + 60_000 }, signer.privateKey, 60_000)).toThrow('freshness');
+      { ...ctx, now: ctx.now + 60_000 }, signer.privateKey, 60_000, transition)).toThrow('freshness');
     expect(() => stageIndependentAdmissionCheckpointTail(source,
       { ...next, sequence: migrationFloor.sequence + ADMISSION_SEGMENT_CAPACITY }, retainedIndex, output,
-      retained, ctx, signer.privateKey, 60_000)).toThrow('use full replay');
+      retained, ctx, signer.privateKey, 60_000, transition)).toThrow('use full replay');
 
-    const candidate = stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained, ctx, signer.privateKey, 60_000);
+    if (cross) {
+      expect(() => stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained,
+        ctx, signer.privateKey, 60_000)).toThrow('use full replay');
+      const incomplete = join(dir, 'missing-seal.db');
+      copyFileSync(source.db, incomplete);
+      const db = new (loadSqlite()!.DatabaseSync)(incomplete);
+      try { db.exec('DELETE FROM admission_seals'); } finally { db.close(); }
+      expect(() => stageIndependentAdmissionCheckpointTail({ ...source, db: incomplete }, next, retainedIndex, output,
+        retained, ctx, signer.privateKey, 60_000, transition)).toThrow('exact supported seal directory');
+      expect(() => stageIndependentAdmissionCheckpointTail({ ...source, archivePins: [{ file: '/unused', digest: '0'.repeat(64) }] },
+        next, retainedIndex, output, retained, ctx, signer.privateKey, 60_000, transition)).toThrow('use full replay');
+    }
+    const candidate = stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained, ctx, signer.privateKey, 60_000, transition);
     expect(candidate.status).toBe('IndependentlyVerifiedTailCandidate');
-    expect(candidate.inserted).toBe(2);
+    expect(candidate.inserted).toBe(cross ? 3 : 2);
     expect(candidate.document.payload.previousCheckpointDigest).toBe(retained.pin.digest);
     const rebuilt = rebuildAdmissionCheckpointIndex(join(dir, 'rebuilt-index.db'), source, next, old);
     expect(candidate.indexPin).toBe(rebuilt.pin);
@@ -75,7 +93,7 @@ it.skipIf(process.platform === 'win32')('stages an authenticated native signed V
     });
     expect(() => provePersistentAdmissionIndex(output, retained.indexPin, operation.operationKey)).toThrow('pin mismatch');
     expect(() => stageIndependentAdmissionCheckpointTail(source, next, retainedIndex, output, retained,
-      ctx, signer.privateKey, 60_000)).toThrow(/EEXIST/);
+      ctx, signer.privateKey, 60_000, transition)).toThrow(/EEXIST/);
     expect(readFileSync(retainedIndex)).toEqual(oldBytes);
     expect(provePersistentAdmissionIndex(retainedIndex, retained.indexPin, operation.operationKey)).toEqual(priorGap);
   } finally { writer?.close(); rmSync(dir, { recursive: true, force: true }); }

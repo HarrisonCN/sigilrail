@@ -125,6 +125,7 @@ export function verifyIndependentAdmissionCheckpoint(retained: Retained, ctx: Co
 export function stageIndependentAdmissionCheckpointTail(
   source: ExecutionAdmissionV2Store, exactHead: ExecutionAdmissionFloor, previousIndex: string, candidateIndex: string,
   previous: Retained, ctx: Context, key: HybridPrivateKey, maxAgeMsInput: number,
+  transition: 'unsealed' | 'first-seal' = 'unsealed',
 ) {
   const prior = verifyRetained(previous, ctx), p = prior.payload;
   const trust = independentCatalogAuthority(ctx.authority, ctx.admission.publicKey);
@@ -136,7 +137,7 @@ export function stageIndependentAdmissionCheckpointTail(
   if (p.physical.ordinal !== 0 || p.physical.catalogDigest !== null) {
     throw new Error('Checkpoint tail requires the unrotated generation; use full replay');
   }
-  const history = readExecutionAdmissionV2CheckpointTail(source, p.state.head, exactHead, now);
+  const history = readExecutionAdmissionV2CheckpointTail(source, p.state.head, exactHead, now, transition);
   if (history.admissionRoot !== p.state.admissionRoot || history.migrationDigest !== p.state.migrationDigest) {
     throw new Error('Checkpoint tail did not preserve the independently retained Admission roots');
   }

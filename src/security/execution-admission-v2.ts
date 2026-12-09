@@ -316,21 +316,25 @@ function readIndexEntries(input: V2Store, expectedHead: ExecutionAdmissionFloor,
 }
 
 /**
- * Authority-side read of a small exact continuation. Deliberately limited to
- * generation zero's first unsealed V2 segment. The older boundary must come
- * from a separately verified independent checkpoint, never this database.
+ * Authority-side read of a bounded exact continuation, in generation zero only.
+ * An explicit first-seal transition also verifies the complete signed first
+ * segment; the pinned new head must actually commit to that signed manifest.
+ * The older boundary must come from an independent checkpoint, not this DB.
  */
 export function readExecutionAdmissionV2CheckpointTail(
   input: V2Store, predecessor: ExecutionAdmissionFloor, exactHead: ExecutionAdmissionFloor, notAfter: number,
+  transition: 'unsealed' | 'first-seal' = 'unsealed',
 ) {
   const cfg = structuredClone(input), prior = executionAdmissionFloorV2.parse(predecessor);
   const head = executionAdmissionFloorV2.parse(exactHead), migrationFloor = executionAdmissionFloorV2.parse(cfg.migrationFloor);
   const migrationDigest = digestHex.parse(cfg.expectedMigrationDigest);
   const admissionRoot = admissionV1Root(cfg);
+  const firstSeal = transition === 'first-seal', sealSequence = migrationFloor.sequence + ADMISSION_SEGMENT_CAPACITY;
   if (!Number.isSafeInteger(notAfter) || notAfter < 0 || migrationFloor.sequence > MAX_ADMISSIONS ||
-      prior.sequence <= migrationFloor.sequence || head.sequence <= prior.sequence || head.sequence - prior.sequence > 32 ||
-      head.sequence - migrationFloor.sequence >= ADMISSION_SEGMENT_CAPACITY || cfg.archivePins?.length) {
-    throw new Error('Checkpoint tail requires a bounded unrotated first unsealed V2 segment; use full replay');
+      prior.sequence <= migrationFloor.sequence || prior.sequence >= sealSequence ||
+      head.sequence <= prior.sequence || head.sequence - prior.sequence > 32 ||
+      (firstSeal ? head.sequence <= sealSequence : head.sequence >= sealSequence) || cfg.archivePins?.length) {
+    throw new Error('Checkpoint tail requires a supported bounded unrotated V2 segment transition; use full replay');
   }
   if (cfg.retainedFloor && ![prior, head, migrationFloor].some(floor => equal(floor, cfg.retainedFloor))) {
     throw new Error('Checkpoint tail cannot authenticate the configured retained floor; use full replay');
@@ -341,9 +345,12 @@ export function readExecutionAdmissionV2CheckpointTail(
     checkIdentity();
     const defs = db.prepare('SELECT type,name,CASE WHEN length(sql)<1024 THEN sql END AS sql FROM sqlite_schema ORDER BY name LIMIT 4').all();
     if (defs.length !== 3 || defs.some(d => d.type !== 'table' || typeof d.name !== 'string' ||
-        !Object.hasOwn(DDL, d.name) || d.sql !== DDL[d.name as keyof typeof DDL]) ||
-        db.prepare('SELECT 1 FROM admission_seals LIMIT 1').all().length) {
-      throw new Error('Checkpoint tail found a seal, physical cutover or incompatible schema; use full replay');
+        !Object.hasOwn(DDL, d.name) || d.sql !== DDL[d.name as keyof typeof DDL])) {
+      throw new Error('Checkpoint tail found physical cutover or incompatible schema; use full replay');
+    }
+    const seals = db.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals ORDER BY segment LIMIT 2').all();
+    if (firstSeal ? seals.length !== 1 || seals[0]?.segment !== 1 : seals.length !== 0) {
+      throw new Error('Checkpoint tail requires the exact supported seal directory; use full replay');
     }
     const migration = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_migration WHERE id=1').all()[0]) as Signed<Migration>;
     if (hash(migration) !== migrationDigest || migration.payload.v1Root !== admissionRoot ||
@@ -353,22 +360,34 @@ export function readExecutionAdmissionV2CheckpointTail(
     if (db.prepare('SELECT MAX(seq) AS seq FROM admission_records').all()[0]?.seq !== head.sequence) {
       throw new Error('Checkpoint tail requires an exact external history head');
     }
-    const rows = db.prepare('SELECT seq,' + boundedBody + ' FROM admission_records WHERE seq BETWEEN ? AND ? ORDER BY seq LIMIT 34')
-      .all(prior.sequence, head.sequence);
-    if (rows.length !== head.sequence - prior.sequence + 1) throw new Error('Checkpoint tail is incomplete');
+    const begin = firstSeal ? migrationFloor.sequence + 1 : prior.sequence;
+    const rows = db.prepare('SELECT seq,' + boundedBody + ' FROM admission_records WHERE seq BETWEEN ? AND ? ORDER BY seq LIMIT ?')
+      .all(begin, head.sequence, firstSeal ? ADMISSION_SEGMENT_CAPACITY + 32 : 34);
+    if (rows.length !== head.sequence - begin + 1) throw new Error('Checkpoint tail is incomplete');
     const verify = prepareExecutionAdmissionReceiptVerifier(cfg.roots);
-    let previousDigest: string | undefined, previousTime = 0;
+    const segment: Entry[] = [], operationKeys = new Set<string>();
+    let previousDigest: string | undefined = firstSeal ? migrationFloor.digest : undefined;
+    let previousTime = 0, expectedSeal: string | null = null;
     const entries = rows.flatMap((row, i) => {
-      const expected = prior.sequence + i;
+      const expected = begin + i;
       const receipt = verify(parseBody(row), 2), p = receipt.payload, digest = executionAdmissionReceiptDigest(receipt);
       if (p.format !== 2 || row.seq !== expected || p.sequence !== expected || p.migrationDigest !== migrationDigest ||
-          p.sealedSegmentDigest !== null || !admissionScopeAllowed(cfg, p) || p.observedAt > notAfter || p.observedAt < previousTime ||
-          (i === 0 ? digest !== prior.digest : p.previousReceiptDigest !== previousDigest)) {
+          p.sealedSegmentDigest !== expectedSeal || !admissionScopeAllowed(cfg, p) || p.observedAt > notAfter ||
+          p.observedAt < previousTime || (previousDigest !== undefined && p.previousReceiptDigest !== previousDigest) ||
+          (expected === prior.sequence && digest !== prior.digest) || operationKeys.has(p.operationKey)) {
         throw new Error('Checkpoint tail receipt does not extend the retained signed history');
       }
+      operationKeys.add(p.operationKey);
       previousDigest = digest;
       previousTime = p.observedAt;
-      return i === 0 ? [] : [{ operationKey: p.operationKey, sequence: p.sequence, receiptDigest: digest }];
+      if (firstSeal && expected <= sealSequence) {
+        segment.push({ receipt, digest });
+        if (expected === sealSequence) {
+          const manifest = verifySigned(parseBody(seals[0]), sealPayload(cfg.roots.stream, migrationDigest, null, 1, segment), SEGMENT_DOMAIN, cfg);
+          expectedSeal = hash(manifest);
+        }
+      }
+      return expected <= prior.sequence ? [] : [{ operationKey: p.operationKey, sequence: p.sequence, receiptDigest: digest }];
     });
     if (previousDigest !== head.digest) throw new Error('Checkpoint tail does not match the independently retained terminal digest');
     checkIdentity();

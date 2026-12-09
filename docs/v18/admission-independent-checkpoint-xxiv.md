@@ -58,3 +58,27 @@ An unrelated damaged or missing copied node outside the insertion paths is
 not repaired or attested as available by this step; a later proof fails
 closed on that node. Use full replay to independently reconstruct the entire
 projection when availability or file integrity is in doubt.
+
+## Phase XXVI: explicit first-seal transition
+
+The default tail path still accepts only the first unsealed V2 segment.
+The optional `'first-seal'` transition requires a retained checkpoint strictly
+before the first seal and an independently retained exact receipt head after
+it, no more than 32 new receipts later. A head exactly at the seal cannot
+qualify, because only a subsequent signed receipt binds the manifest digest
+to that independently pinned history. The caller must not obtain either pin
+from the snapshot being checked.
+
+This mode replays the complete 512 original V2 receipts in the first
+logical segment from the retained migration terminal. It verifies both native
+signature components on each receipt, recalculates the complete ordered segment
+and historical index commitments, and verifies the exact signed first manifest
+with a null predecessor. It then verifies that every selected post-seal receipt
+references that manifest digest and extends the signed receipt chain through
+the independently pinned head. Only new leaves enter the staged index; the old
+checkpoint and projection remain unchanged.
+
+This is unrotated generation zero only. No detached segment, second seal,
+physical rotation, cross-generation authority or runtime admission is supported.
+It skips replay of the V1 prefix but deliberately re-verifies the first V2
+segment; this is not a storage-startup or throughput improvement claim.
