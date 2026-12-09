@@ -296,3 +296,7 @@ changed. The four-mode H2.6 comparison is still pending.
 ## 18.2.0 live original group
 
 The strict local comparison includes offered load, successful operations, refusals, observed upstream effects and exact final-floor verification at 2 and 8 offers/s and at closed width four. The traced probe separately measures Gateway waits, local commits and independent confirmations. [Paired runs and raw data](live-original-group.md)
+
+## Gateway original group pacing
+
+Two 80-offer paced trials completed 50 and 53 operations, with 30 and 27 explicit busy refusals. The alternating fixed-window controls completed four operations each. The 8 offers/s target and closed-width-four qualification remain open. [Raw traces and protocol](paced-original-groups.md)

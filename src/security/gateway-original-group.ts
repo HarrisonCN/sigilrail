@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { executionDiagnosticId, executionDiagnosticSpan } from './execution-diagnostics.js';
 import type { bindExecutionAdmissionClients } from './execution-admission-service.js';
 import { executionAdmissionReceiptDigest, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
@@ -18,6 +19,10 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
   const keys = new Set<string>();
   const pending: Slot[] = [];
   let running = false, faulted = false, timer: NodeJS.Timeout | undefined;
+  // Local conservative pacing only; Admission and Anchor retain their independent limits.
+  // Timestamp at acknowledgement so time spent inside the peer is included.
+  const confirmedGroups: { observedAt: number; originals: number }[] = [];
+  let previousArrival: number | undefined, previousInterval: number | undefined;
   async function flush() {
     clearTimeout(timer);
     timer = undefined;
@@ -35,11 +40,24 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       if (turn.status !== 'owned') throw Error('Admission floor owner unavailable');
       release = turn.release;
       const prior = journal.admissionFloor();
+      const activeAfter = performance.now() - 1000;
+      while (confirmedGroups.length && confirmedGroups[0]!.observedAt <= activeAfter) confirmedGroups.shift();
+      let count = confirmedGroups.length, cost = confirmedGroups.reduce((sum, item) => sum + item.originals, 0);
+      let resumeAt = 0;
+      for (const observed of confirmedGroups) {
+        if (count < 4 && cost + batch.length <= 8) break;
+        resumeAt = observed.observedAt + 1001;
+        count--;
+        cost -= observed.originals;
+      }
+      if (resumeAt >= until) throw Error('Insufficient time remaining for paced group');
+      if (resumeAt > performance.now()) await delay(Math.ceil(resumeAt - performance.now()), undefined, { signal });
       if (!current() || !batch.every(s => sameFloor(s.prior, prior))) throw Error('Original group or floor changed');
       for (const slot of batch) slot.wait?.('acquired');
       const batchDiagnosticId = executionDiagnosticId();
       sent = true;
       const decisions = await submit(batch.map(s => s.claim), prior, signal);
+      confirmedGroups.push({ observedAt: performance.now(), originals: batch.length });
       if (!current() || decisions.length !== batch.length) throw Error('Unconfirmed or expired original group');
       const last = decisions.at(-1)!.receipt;
       journal.installAdmissionFloor({ sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) }, prior);
@@ -63,10 +81,20 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
       return new Promise<GroupDecision>((resolve, reject) => {
         if (faulted || running || !keys.has(claim.operationKey) || gate.signal.aborted ||
             performance.now() >= gate.deadlineMs || !gate.isEligible()) return reject(new Error('Original unavailable'));
+        const now = performance.now(), interval = previousArrival === undefined ? undefined : now - previousArrival;
+        // An arrival estimate only selects how long to collect a partner. It cannot
+        // reserve remote capacity or alter an authorization, deadline or rate limit.
+        let windowMs = 16;
+        if (interval !== undefined && interval >= 40 && interval <= 200) {
+          windowMs = Math.min(220, Math.ceil(interval * 1.25) + 10);
+        } else if (interval !== undefined && interval > 350 && previousInterval !== undefined && previousInterval > 350) {
+          windowMs = 0;
+        }
+        previousArrival = now;
+        previousInterval = interval;
         pending.push({ claim, prior, gate, resolve, reject, wait: executionDiagnosticSpan('gateway', 'group-wait') });
-        // Bootstrap against the service's independently provisioned genesis with one original.
-        if (!prior || pending.length === 2) void flush();
-        else timer = setTimeout(() => { void flush(); }, Math.min(16, Math.max(1, gate.deadlineMs - performance.now())));
+        if (!prior || pending.length === 2 || windowMs === 0) void flush();
+        else timer = setTimeout(() => { void flush(); }, Math.min(windowMs, Math.max(1, gate.deadlineMs - now)));
       });
     },
   };
