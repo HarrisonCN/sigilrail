@@ -8,11 +8,13 @@ import { createInterface } from 'node:readline';
 import { expect, it } from 'vitest';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, verifyExecutionAdmissionResponse } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
-import { migrateExecutionAdmissionService } from '../src/security/execution-admission-service.js';
-import { advanceExecutionAdmissionRecoveryAnchor, bindExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
+import { executionAdmissionClientRoots, migrateExecutionAdmissionService, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
+import { advanceExecutionAdmissionRecoveryAnchor, bindExecutionAdmissionRecoveryAnchor, bindGatewayRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
   initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { experimentActivateOriginalAdmissionBatch, experimentConfirmAdmissionBatch, experimentQueueOriginalAdmissions } from '../src/security/execution-admission-batch-experiment.js';
 import { hybridKeygen } from '../src/security/pq.js';
+import { bindGatewayAdmissionRecovery } from '../src/security/gateway-admission-recovery.js';
+import { bindTrustRequest } from '../src/security/trust-service-io.js';
 import { hash } from '../src/security/witness-v2.js';
 import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
@@ -285,6 +287,45 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
     const committed = await advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, tip]);
     expect(committed.payload).toMatchObject({ disposition: 'advanced', floor: tipFloor });
+    if (mode === 'live-in-process') {
+      // Keep these real TLS/SQLite services in-process so the coverage job
+      // observes the same production handler exercised by the Gateway fixture.
+      const admissionEndpoint = { port: admissionPort, caFile: tls.certFile };
+      const migrationDigest = migration.migrationDigest;
+      const makeProfile = (role: string) => {
+        const profile = join(dir, role + '-profile'), tokenFile = join(dir, role + '-token');
+        const secret = randomBytes(32).toString('base64url');
+        writeFileSync(tokenFile, secret, { mode: 0o600 });
+        seal(profile, { ...roots, migrationDigest, endpoint: { ...admissionEndpoint, tokenFile } });
+        return { profile, secret };
+      };
+      const readRole = makeProfile('admission-reader'), writeRole = makeProfile('admission-writer'), historyRole = makeProfile('admission-history');
+      const provision = { port: admissionPort, tls, db, signingKeyFile, witnessId: roots.witnessId, stream,
+        witnessKeyDigest: hash(roots.publicKey), scopes: [scope],
+        readTokenSha256: sha(readRole.secret), claimTokenSha256: sha(writeRole.secret),
+        v2: { migrationReceiptFile, migrationDigest, originalAdmission: true,
+          recoveryAnchor: { readerProfile: reader, submitProfile: submit }, recoveryHistoryTokenSha256: sha(historyRole.secret) } };
+      seal(file, { ...provision, v2: { ...provision.v2, recoveryHistoryTokenSha256: sha(readRole.secret) } });
+      await expect(startExecutionAdmissionService(file)).rejects.toThrow('Invalid admission service provisioning');
+      seal(file, provision);
+      const admission = await startExecutionAdmissionService(file);
+      try {
+        expect(() => bindGatewayRecoveryAnchor(reader, roots, migrationDigest, admissionPort, [endpoint.port])).toThrow('anchor pin differs');
+        const readerRoots = executionAdmissionClientRoots(readRole.profile);
+        const recover = bindGatewayAdmissionRecovery({ historyFile: historyRole.profile, anchorReaderFile: reader },
+          executionAdmissionClientRoots(writeRole.profile), readerRoots, []);
+        const historyRequest = { prior: genesisFloor, limit: 2 };
+        const path = '/v2/recovery-history';
+        await expect(bindTrustRequest(readerRoots.endpoint).call(path, 8192, historyRequest, 401)).resolves.toBeDefined();
+        const historyWire = bindTrustRequest(executionAdmissionClientRoots(historyRole.profile).endpoint);
+        await expect(historyWire.call(path, 8192, { ...historyRequest, limit: 0 }, 400)).resolves.toBeDefined();
+        await expect(recover(genesisFloor, new AbortController().signal)).resolves.toEqual({ floor: tipFloor, verifiedReceipts: 2 });
+        await expect(recover(tipFloor, new AbortController().signal)).resolves.toEqual({ floor: tipFloor, verifiedReceipts: 0 });
+      } finally {
+        admission.closeAllConnections();
+        await new Promise<void>((done, reject) => admission.close(error => error ? reject(error) : done()));
+      }
+    }
     const retry = await advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, tip]);
     expect(retry.payload).toMatchObject({ disposition: 'historical', floor: tipFloor });
     expect(new Set([before.payload.nonce, committed.payload.nonce, retry.payload.nonce]).size).toBe(3);
