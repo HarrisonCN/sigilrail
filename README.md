@@ -108,15 +108,17 @@ Start with an upstream and directory you trust, not a filesystem-wide share.
 
 ## Supported versions
 
-**[Sigilrail 18.1.0 stable](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)** (GitHub only). [Current GitHub Latest](https://github.com/HarrisonCN/sigilrail/releases/latest).
-[Download the attested standalone tarball](https://github.com/HarrisonCN/sigilrail/releases/download/v18.1.0/winstonsayno-sigilrail-18.1.0.tgz) and install it with `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz`. This installs a local file; it does not fetch 18.1.0 from npm.
+**[Sigilrail 18.1.0 stable](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0)** was initially released on GitHub on 2026-12-07. npm and GHCR availability were verified separately on 2026-12-09.
 
 | Channel | Available release |
 |---|---|
-| **GitHub** | [18.1.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0) |
-| **npm** | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.1.0 |
-| **Container** | No 18.1.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
+| **GitHub** | [18.1.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.1.0); download the tarball and run `npm install -g ./winstonsayno-sigilrail-18.1.0.tgz` for a local-file install. |
+| **npm** | `npm install -g @winstonsayno/sigilrail@18.1.0` or `npm install -g @winstonsayno/mcp-gateway@18.1.0`. Both packages have `latest` set to 18.1.0 at readback. |
+| **Container** | [`ghcr.io/harrisoncn/mcp-gateway:18.1.0`](https://github.com/HarrisonCN/sigilrail/pkgs/container/mcp-gateway/1721636494?tag=18.1.0); pin a digest because aliases need not point to the same image. |
 | **Maintained lines** | [Version and support policy](docs/versions.md) |
+
+See the [dated distribution readback](docs/release-18.1.0-distribution.md) for hashes,
+aliases, provenance limits and the original GitHub-only exception.
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
