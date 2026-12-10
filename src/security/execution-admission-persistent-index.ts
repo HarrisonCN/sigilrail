@@ -96,7 +96,23 @@ function reader(db: SqliteDatabase) {
       digest = goRight ? node.right : node.left;
     }
   }
-  return { trace };
+  function verifyComplete(root: Root) {
+    // The independently pinned tree has one leaf per receipt and N-1 branches.
+    // Rehash every reachable node, including siblings outside the append paths.
+    const expected = 2 * root.head.sequence - 1;
+    const pending = [root.treeRoot], seen = new Set<string>();
+    while (pending.length) {
+      const digest = pending.pop()!;
+      if (seen.has(digest) || seen.size >= expected) throw new Error('Invalid persistent admission index topology');
+      seen.add(digest);
+      const node = get(digest);
+      if (node.kind === 'branch') pending.push(node.left, node.right);
+    }
+    if (seen.size !== expected || db.prepare('SELECT count(*) AS total FROM nodes').all()[0]?.total !== expected) {
+      throw new Error('Incomplete or unexpected persistent admission index nodes');
+    }
+  }
+  return { trace, verifyComplete };
 }
 
 /** Build only from complete signed history at the separately retained exact receipt head.
@@ -151,7 +167,8 @@ function project(file: string, history: ReturnType<typeof readExecutionAdmission
       throw new Error('Persistent admission index history does not extend the retained root');
     }
     let treeRoot = prior?.treeRoot;
-    const { trace } = reader(db);
+    const { trace, verifyComplete } = reader(db);
+    if (prior && tailPrior) verifyComplete(prior);
     const insert = db.prepare('INSERT INTO nodes(digest, value) VALUES (?, ?)');
     const erase = db.prepare('DELETE FROM nodes WHERE digest = ?');
     const put = (node: Node) => {

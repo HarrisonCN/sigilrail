@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added experimental adaptive collection and local pacing for the opt-in Gateway group. [Measured successes and refusals](docs/perf/paced-original-groups.md)
+
+- Added separate opt-in Gateway candidates for per-tenant floor scheduling and two-original Admission group commit. Each original retains its signed activation and final dispatch check. Real lost-response tests cover one and two receipts across Gateway SIGKILL and restart. [Runtime settings](docs/v18/ordered-gateway-admission-xxv.md) · [Performance evidence](docs/perf/live-original-group.md)
+
+
 - Experimental: issue and verify independently signed Admission V2 Patricia checkpoints from complete signed history and separately retained evidence. Offline only; no startup or activation change. [Custody and limits](docs/v18/admission-independent-checkpoint-xxiv.md)
 
 - Experimental: atomically persist bounded ordered admission batches and verify the independent acknowledgement. No live activation or default-path change. [Experiment and limits](docs/v18/admission-group-commit-xxii.md)
 
 - Added opt-in H2.2 strict workload cost and refusal attribution across the Gateway, Admission and independent Recovery Anchor. [Measurements and limits](docs/perf/h22-strict-attribution.md)
 
+
+- Added an opt-in TLS witness observation for an exact catalog generation and a reader CLI. [Protocol](docs/v18/catalog-observation.md)
 ### Changed
 
 - The project is now called **Sigilrail** (formerly mcp-gateway). New logo and brand assets in `assets/brand/`,

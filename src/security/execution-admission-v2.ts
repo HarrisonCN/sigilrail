@@ -323,17 +323,20 @@ function readIndexEntries(input: V2Store, expectedHead: ExecutionAdmissionFloor,
  */
 export function readExecutionAdmissionV2CheckpointTail(
   input: V2Store, predecessor: ExecutionAdmissionFloor, exactHead: ExecutionAdmissionFloor, notAfter: number,
-  transition: 'unsealed' | 'first-seal' = 'unsealed',
+  transition: 'unsealed' | 'first-seal' | 'after-first-seal' = 'unsealed',
 ) {
   const cfg = structuredClone(input), prior = executionAdmissionFloorV2.parse(predecessor);
   const head = executionAdmissionFloorV2.parse(exactHead), migrationFloor = executionAdmissionFloorV2.parse(cfg.migrationFloor);
   const migrationDigest = digestHex.parse(cfg.expectedMigrationDigest);
   const admissionRoot = admissionV1Root(cfg);
   const firstSeal = transition === 'first-seal', sealSequence = migrationFloor.sequence + ADMISSION_SEGMENT_CAPACITY;
+  const afterFirst = transition === 'after-first-seal';
+  const inWindow = afterFirst ? prior.sequence > sealSequence && head.sequence < sealSequence + ADMISSION_SEGMENT_CAPACITY
+    : prior.sequence < sealSequence && (firstSeal ? head.sequence > sealSequence : head.sequence < sealSequence);
   if (!Number.isSafeInteger(notAfter) || notAfter < 0 || migrationFloor.sequence > MAX_ADMISSIONS ||
-      prior.sequence <= migrationFloor.sequence || prior.sequence >= sealSequence ||
+      prior.sequence <= migrationFloor.sequence || !inWindow ||
       head.sequence <= prior.sequence || head.sequence - prior.sequence > 32 ||
-      (firstSeal ? head.sequence <= sealSequence : head.sequence >= sealSequence) || cfg.archivePins?.length) {
+      cfg.archivePins?.length) {
     throw new Error('Checkpoint tail requires a supported bounded unrotated V2 segment transition; use full replay');
   }
   if (cfg.retainedFloor && ![prior, head, migrationFloor].some(floor => equal(floor, cfg.retainedFloor))) {
@@ -349,7 +352,7 @@ export function readExecutionAdmissionV2CheckpointTail(
       throw new Error('Checkpoint tail found physical cutover or incompatible schema; use full replay');
     }
     const seals = db.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals ORDER BY segment LIMIT 2').all();
-    if (firstSeal ? seals.length !== 1 || seals[0]?.segment !== 1 : seals.length !== 0) {
+    if (firstSeal || afterFirst ? seals.length !== 1 || seals[0]?.segment !== 1 : seals.length !== 0) {
       throw new Error('Checkpoint tail requires the exact supported seal directory; use full replay');
     }
     const migration = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_migration WHERE id=1').all()[0]) as Signed<Migration>;
@@ -367,7 +370,10 @@ export function readExecutionAdmissionV2CheckpointTail(
     const verify = prepareExecutionAdmissionReceiptVerifier(cfg.roots);
     const segment: Entry[] = [], operationKeys = new Set<string>();
     let previousDigest: string | undefined = firstSeal ? migrationFloor.digest : undefined;
-    let previousTime = 0, expectedSeal: string | null = null;
+    // The exact retained predecessor receipt authenticates this manifest digest.
+    // Every continuing receipt must name the same seal, including that predecessor.
+    let expectedSeal: string | null = afterFirst ? hash(parseBody(seals[0])) : null;
+    let previousTime = 0;
     const entries = rows.flatMap((row, i) => {
       const expected = begin + i;
       const receipt = verify(parseBody(row), 2), p = receipt.payload, digest = executionAdmissionReceiptDigest(receipt);

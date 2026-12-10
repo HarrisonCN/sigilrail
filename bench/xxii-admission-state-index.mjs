@@ -13,9 +13,14 @@ import { buildExecutionAdmissionStateIndex, verifyExecutionAdmissionStateProof }
 import { hybridKeygen } from '../src/security/pq.ts';
 import { hash } from '../src/security/witness-v2.ts';
 
+import { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoint } from '../src/security/execution-admission-independent-checkpoint.ts';
+import { provePersistentAdmissionIndex, verifyPersistentAdmissionIndex } from '../src/security/execution-admission-persistent-index.ts';
+
 const count = Number(process.argv[2]);
+const custody = process.argv[3] === '--custodian';
+if (process.argv.length > (custody ? 4 : 3)) throw Error('Unsupported benchmark option');
 if (![1024, 2048].includes(count) || process.platform === 'win32') {
-  throw new Error('Usage: node --import tsx bench/xxii-admission-state-index.mjs 1024|2048 (POSIX)');
+  throw new Error('Usage: node --import tsx bench/xxii-admission-state-index.mjs 1024|2048 [--custodian] (POSIX)');
 }
 const dir = mkdtempSync(join(realpathSync(tmpdir()), 'sigilrail-state-index-bench-'));
 const measure = fn => {
@@ -51,35 +56,55 @@ try {
     head = floorOf(last);
   } finally { builder.close(); }
   const exact = { ...cfg, retainedFloor: head };
-  const passes = [];
-  for (const mode of ['reopen', 'index', 'index', 'reopen', 'reopen', 'index']) {
-    if (mode === 'reopen') {
-      const run = measure(() => {
-        const writer = openExecutionAdmissionV2(exact, key.privateKey);
-        try { return writer.status(); } finally { writer.close(); }
-      });
-      assert.equal(run.value.sequence, count);
-      passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs });
-    } else {
-      const run = measure(() => buildExecutionAdmissionStateIndex(exact, head));
-      const { commitment, commitmentDigest, prove } = run.value;
-      const member = prove(expectedKey), absent = prove(missingKey);
-      // The fixture uses the newly derived commitment as the known verifier
-      // expectation. This does not model production independent custody.
-      const checks = measure(() => {
-        for (let i = 0; i < 128; i++) {
-          const result = verifyExecutionAdmissionStateProof(commitmentDigest, expectedKey, commitment, member);
-          assert.equal(result.kind, 'present');
-          assert.equal(result.entry.receiptDigest, head.digest);
-          assert.equal(verifyExecutionAdmissionStateProof(commitmentDigest, missingKey, commitment, absent).kind, 'absent');
-        }
-      });
-      passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs, proofChecks: 256, proofCheckWallMs: checks.wallMs,
-        membershipBytes: Buffer.byteLength(JSON.stringify(member)), nonMembershipBytes: Buffer.byteLength(JSON.stringify(absent)) });
+  if (custody) {
+    const signer = hybridKeygen('ml-dsa-65', 'native');
+    const authority = { authorityId: 'offline-custodian', keyId: 'epoch-one', keyVersion: 1, publicKey: signer.publicKey };
+    const index = join(dir, 'custody.sqlite');
+    const run = measure(() => issueIndependentAdmissionCheckpoint(exact, head, index, authority, signer.privateKey, 1, null));
+    const { document, pin } = run.value;
+    const verified = verifyIndependentAdmissionCheckpoint({ document, pin }, {
+      authority, admission: roots, now: Date.now(), trustPolicyVersion: 1,
+    }, { head, migrationDigest: expectedMigrationDigest, catalogDigest: null, maxAgeMs: 60000 });
+    for (const [k, kind] of [[expectedKey, 'present'], [missingKey, 'absent']]) {
+      const proof = provePersistentAdmissionIndex(index, verified.indexPin, k);
+      assert.equal(verifyPersistentAdmissionIndex(verified.indexPin, k, proof).kind, kind);
     }
+    console.log(JSON.stringify({ records: count, host: cpus()[0]?.model, node: process.version, openssl: process.versions.openssl,
+      commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      databaseBytes: statSync(cfg.db).size, indexBytes: statSync(index).size, processPeakRssKiBOnLinux: process.resourceUsage().maxRSS,
+      wallMs: run.wallMs, cpuMs: run.cpuMs, receiptFloor: head, checkpointPin: pin, status: verified.status,
+      scope: 'one fresh local fixture; independently keyed offline full replay and Patricia build; exact membership and absence verified' }, null, 2));
+  } else {
+    const passes = [];
+    for (const mode of ['reopen', 'index', 'index', 'reopen', 'reopen', 'index']) {
+      if (mode === 'reopen') {
+        const run = measure(() => {
+          const writer = openExecutionAdmissionV2(exact, key.privateKey);
+          try { return writer.status(); } finally { writer.close(); }
+        });
+        assert.equal(run.value.sequence, count);
+        passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs });
+      } else {
+        const run = measure(() => buildExecutionAdmissionStateIndex(exact, head));
+        const { commitment, commitmentDigest, prove } = run.value;
+        const member = prove(expectedKey), absent = prove(missingKey);
+        // The fixture uses the newly derived commitment as the known verifier
+        // expectation. This does not model production independent custody.
+        const checks = measure(() => {
+          for (let i = 0; i < 128; i++) {
+            const result = verifyExecutionAdmissionStateProof(commitmentDigest, expectedKey, commitment, member);
+            assert.equal(result.kind, 'present');
+            assert.equal(result.entry.receiptDigest, head.digest);
+            assert.equal(verifyExecutionAdmissionStateProof(commitmentDigest, missingKey, commitment, absent).kind, 'absent');
+          }
+        });
+        passes.push({ mode, wallMs: run.wallMs, cpuMs: run.cpuMs, proofChecks: 256, proofCheckWallMs: checks.wallMs,
+          membershipBytes: Buffer.byteLength(JSON.stringify(member)), nonMembershipBytes: Buffer.byteLength(JSON.stringify(absent)) });
+      }
+    }
+    console.log(JSON.stringify({ records: count, host: cpus()[0]?.model, node: process.version, openssl: process.versions.openssl,
+      commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      databaseBytes: statSync(cfg.db).size, processPeakRssKiBOnLinux: process.resourceUsage().maxRSS, passes,
+      scope: 'shared-host full signed replay, one workstream per process, no per-mode isolated RSS or production claims' }, null, 2));
   }
-  console.log(JSON.stringify({ records: count, host: cpus()[0]?.model, node: process.version, openssl: process.versions.openssl,
-    commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    databaseBytes: statSync(cfg.db).size, processPeakRssKiBOnLinux: process.resourceUsage().maxRSS, passes,
-    scope: 'shared-host full signed replay, one workstream per process, no per-mode isolated RSS or production claims' }, null, 2));
 } finally { rmSync(dir, { recursive: true, force: true }); }

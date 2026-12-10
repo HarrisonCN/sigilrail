@@ -55,3 +55,19 @@ release commit as the resolved dependency for the repository’s release-bundle
 workflow. This links both observed npm tarballs to the recorded GitHub build
 by digest, not by an npm-native attestation. This follow-up reads the statement;
 it does not independently re-verify the Sigstore bundle.
+
+## Independent verification of the existing 18.1.0 assets
+
+The release asset and both npm package downloads reproduced the SHA-256
+values above; both npm downloads also matched their SHA-512 registry
+integrity values. Using the public GitHub attestation bundle and separately
+fetched `gh attestation trusted-root` output, `gh attestation verify` accepted
+both tarballs against `HarrisonCN/sigilrail/.github/workflows/release-bundle.yml`,
+source digest `6e5080b5ea6d57e4f73bcc39e15c6b6551ddfc1c`, source ref
+`refs/heads/main`, and the hosted-runner requirement.
+
+Cosign v3.0.6 independently verified both exact OCI index digests in the table
+against the repository's `docker.yml` workflow certificate identity and the
+GitHub Actions OIDC issuer. Both runs verified the claims, transparency-log
+evidence and certificate chain. Source-checkout mapping remains supported by
+the build records above; the index signature authenticates its digest.
