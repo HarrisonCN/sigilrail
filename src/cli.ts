@@ -1009,10 +1009,13 @@ for (const [command, subcommand] of [
       } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessUnavailable' })); process.exitCode = 1; }
     });
 }
-for (const kind of ['init', 'publish', 'read'] as const) {
-  pqWitness.command('catalog-' + kind + ' <config>' + (kind === 'read' ? '' : ' <approval>'))
-    .description('Operate the independent local catalog generation register')
-    .option('--json', 'Print machine-readable status').action(async (file: string, approval: string) => {
+for (const [kind, subcommand] of [
+  ['init', trustCommand(pqWitness.command('catalog-init <config> <approval>'))],
+  ['publish', trustCommand(pqWitness.command('catalog-publish <config> <approval>'))],
+  ['read', trustCommand(pqWitness.command('catalog-read <config>'))],
+] as const) {
+  subcommand.description('Operate the independent local catalog generation register')
+    .action(async (file: string, approval: string) => {
       try {
         const { catalogRegister } = await import('./security/catalog-register.js');
         const { protectedText } = await import('./security/trust-service-io.js');
