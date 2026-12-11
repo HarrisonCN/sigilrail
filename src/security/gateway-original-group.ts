@@ -15,7 +15,7 @@ const sameFloor = (a?: ExecutionAdmissionFloor, b?: ExecutionAdmissionFloor) =>
   a?.digest === b?.digest && a?.sequence === b?.sequence;
 
 /** A single Gateway's transient originals. An uncertain RPC requires explicit operator recovery. */
-export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecutionJournal, owner: OrderedAdmissionCoordinator) {
+export function bindGatewayOriginalGroup(submit: Submit, journal: Pick<WorkloadExecutionJournal, 'admissionFloor' | 'installAdmissionFloor'>, owner: OrderedAdmissionCoordinator) {
   const keys = new Set<string>();
   const pending: Slot[] = [];
   type Waiter = { key: string; tenant: string; until: number; signal: AbortSignal; finish(granted: boolean): void };
