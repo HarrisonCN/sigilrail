@@ -28,8 +28,8 @@ const config = z.object({
     archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
     generationApproval: z.object({ authorityFile: trustPath, documentFile: trustPath, retainedPinFile: trustPath,
       maxAgeMs: z.number().int().min(1000).max(86_400_000).optional(),
-      continuousPin: z.literal(true).optional(),
-    }).strict().optional(),
+      continuousPin: z.literal(true).optional(), registerReaderFile: trustPath.optional(),
+    }).strict().refine(g => !g.registerReaderFile || g.continuousPin).optional(),
     originalAdmission: z.literal(true).optional(),
     groupOriginalAdmission: z.literal(true).optional(),
     recoveryHistoryTokenSha256: digestHex.optional(),
@@ -95,6 +95,10 @@ export async function startExecutionAdmissionService(file: string) {
     document: readApprovalFile(signedCatalog.documentFile),
     retained: generationApprovalPin.parse(readApprovalFile(signedCatalog.retainedPinFile)),
   };
+  const register = signedCatalog?.registerReaderFile && approval
+    ? (await import('./catalog-observation.js')).bindCatalogWriterFence(signedCatalog.registerReaderFile,
+      { authority: approval.authority, admissionKey: store.roots.publicKey, retained: approval.retained }, c.port)
+    : undefined;
   const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey, approval) : undefined;
   try {
     if (!segmentStore) inspectExecutionAdmission(store);
@@ -136,6 +140,7 @@ export async function startExecutionAdmissionService(file: string) {
       }
     }
     if (approvalPinLost) return 'AdmissionGenerationPinUnavailable';
+    if (register && !register.fresh()) return 'AdmissionGenerationWitnessUnavailable';
   }
   function requireFreshApproval() {
     const problem = approvalProblem();
@@ -249,6 +254,11 @@ export async function startExecutionAdmissionService(file: string) {
       if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
       boundary = 'role-rate-limit';
       if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+      if (claim && register) {
+        // Historical lookups remain possible while the fence prevents fresh commits.
+        await register.refresh().catch(() => undefined);
+        if (stopped || res.destroyed || req.socket.destroyed) return;
+      }
       boundary = 'body';
       if (group && segmentStore && anchor && v2?.expectedMigrationDigest) {
         const parsed = originalGroup.safeParse(await boundedBody(req, 8192));
@@ -402,6 +412,7 @@ export async function startExecutionAdmissionService(file: string) {
     }
   }));
   try {
+    await register?.refresh();
     await listenLocal(server, c.port);
     if (segmentStore) server.once('close', () => {
       stopped = true;

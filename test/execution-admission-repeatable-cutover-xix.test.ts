@@ -11,7 +11,10 @@ import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initial
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { trustRequest } from '../src/security/trust-service-io.js';
-import { cli, localCert, port, seal, sha } from './helpers/witness-deployment.js';
+import { initializeWitness } from '../src/security/witness-service.js';
+import { catalogRegister } from '../src/security/catalog-register.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { cli, deployment, stop as killWitness, localCert, port, seal, sha } from './helpers/witness-deployment.js';
 
 it.skipIf(process.platform === 'win32')('rotates through three physical databases without reactivating historical operations', async () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-v2-generations-'));
@@ -142,11 +145,11 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, archivePins: [pin1] })).toThrow('original archive content pins');
     const signingKeyFile = join(dir, 'key.json'), service = join(dir, 'service.json');
     seal(signingKeyFile, key.privateKey);
-    const provisionService = (maxAgeMs?: number, continuousPin?: true) => seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
+    const provisionService = (maxAgeMs?: number, continuousPin?: true, registerReaderFile?: string) => seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
       scopes: [scope], witnessKeyDigest: hash(key.publicKey), retainedReceiptFile,
       claimTokenSha256: sha(write), readTokenSha256: sha(read),
       v2: { migrationReceiptFile, migrationDigest: migration.migrationDigest, archivePins,
-        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile, maxAgeMs, continuousPin } } });
+        generationApproval: { authorityFile, documentFile: approvalFile, retainedPinFile: floorFile, maxAgeMs, continuousPin, registerReaderFile } } });
     provisionService();
     seal(floorFile, original.pin);
     await expect(startExecutionAdmissionService(service)).rejects.toThrow('retained floor');
@@ -250,6 +253,44 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     });
     await expect(claimExecutionAdmission(claimProfile, { ...rejected, executionId: randomUUID() }))
       .resolves.toMatchObject({ disposition: 'historical' });
+    await stop();
+
+    const external = await deployment();
+    try {
+      // Commission the two actual physical catalogs under one separately provisioned register epoch.
+      const currentPublication = approveGenerationCatalog(catalog3.catalog, catalog3.catalogDigest, authority,
+        key.publicKey, authorityKey.privateKey, { ...original, authority });
+      const config = join(external.dir, 'catalog-custody.json');
+      const custody = { db: join(external.dir, 'catalog.db'), genesis: original.pin, retained: original.pin,
+        authority, admissionKey: key.publicKey };
+      seal(config, custody);
+      catalogRegister(config, { kind: 'init', document: original.document });
+      catalogRegister(config, { kind: 'publish', document: currentPublication.document });
+      seal(config, { ...custody, retained: currentPublication.pin });
+      const selection = { authority, admissionKey: key.publicKey, retained: currentPublication.pin };
+      seal(external.wc, { ...external.wcfg, catalogObservation: { ...selection, registerConfig: config } });
+      initializeWitness(external.wc);
+      const witness = await external.start('witness');
+      const witnessReader = join(dir, 'witness-reader.json');
+      seal(witnessReader, { endpoint: external.endpoints.wread, roots: external.roots });
+      seal(authorityFile, authority);
+      seal(floorFile, currentPublication.pin);
+      seal(approvalFile, currentPublication.document);
+      provisionService(undefined, true, witnessReader);
+      realServer = await startExecutionAdmissionService(service);
+      const accepted = claim(ADMISSION_SEGMENT_CAPACITY * 2 + 4);
+      expect(await claimExecutionAdmission(claimProfile, accepted)).toMatchObject({ disposition: 'new' });
+      // A partition removes the independent currentness signal; elapsed process time remains real.
+      await killWitness(witness);
+      await sleep(1100);
+      await expect(claimExecutionAdmission(claimProfile, claim(ADMISSION_SEGMENT_CAPACITY * 2 + 5))).rejects.toThrow();
+      expect(await trustRequest(health, '/healthz', 1024, undefined, 503)).toMatchObject({
+        problem: 'AdmissionGenerationWitnessUnavailable',
+      });
+      expect(await claimExecutionAdmission(claimProfile, accepted)).toMatchObject({ disposition: 'historical' });
+      await stop();
+      await expect(startExecutionAdmissionService(service)).rejects.toThrow();
+    } finally { await external.close(); }
   } finally {
     close();
     await stop();
