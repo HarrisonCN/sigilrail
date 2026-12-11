@@ -124,7 +124,23 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
           expect((await bound.head(genesisFloor)).payload.floor).toEqual(genesisFloor);
           expect((await lease.advance(genesisFloor, records)).payload.disposition).toBe('advanced');
           await expect(lease.advance(genesisFloor, records)).rejects.toThrow();
-          expect((await bound.head(genesisFloor)).payload.floor.sequence).toBe(4);
+          let floor = (await bound.head(genesisFloor)).payload.floor;
+          expect(floor.sequence).toBe(4);
+          // Begin a fresh service window. Spend all four physical write slots using real receipts.
+          await closePeer();
+          await launch();
+          for (let i = 0; i < 4; i++) {
+            const receipt = local.commitFreshBatch([claim(100 + i)], floor);
+            floor = (await bound.advance(floor, receipt)).payload.floor;
+          }
+          const denied = claim(200);
+          await expect(experimentActivateOriginalAdmissionBatch(local, bound, floor, [{
+            claim: denied, nonce: randomBytes(32).toString('base64url'), prior: floor,
+            deadlineMs: performance.now() + 4500, signal: new AbortController().signal, isEligible: () => true,
+          }], { roots, key: signer.privateKey, migrationDigest: migration.migrationDigest }, bound.reserveOriginal))
+            .rejects.toMatchObject({ status: 429 });
+          expect(local.decide(denied, floor, true, false).disposition).toBe('unknown');
+          expect(local.status().sequence).toBe(floor.sequence);
         } finally { local.close(); }
         return;
       }
