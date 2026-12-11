@@ -130,3 +130,5 @@ and [remote measurement source](https://github.com/HarrisonCN/sigilrail/commit/1
 share tree `bca72601fb21992a3a8155a15b8bed389d073c77`. V2 permits at most
 512 V1 plus 2,048 V2 receipts per history. A 10,000-receipt run requires
 a separately versioned successor with a verified migration and recovery path.
+
+Staging a retained index uses a descriptor-bound 64 KiB copy buffer. The candidate must be a new private file. The source must have stable identity, size and timestamps and no SQLite sidecars. Signing still rehashes the complete reachable tree, checks its row count, verifies the signed continuation and consumes an independent external pin. A failed stage can leave an inert candidate. Select a fresh output path for the next attempt. This reduces the staging buffer bound without changing the V2 receipt limit or the amount of storage copied.
