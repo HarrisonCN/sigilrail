@@ -353,9 +353,9 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const perProtocol = Number(process.env.SIGILRAIL_STRICT_BENCH_PER_PROTOCOL ?? '16');
       if (!Number.isSafeInteger(perProtocol) || perProtocol < 8 || perProtocol > 40) throw new Error('Expected 8–40 samples per protocol');
       const concurrency = anchoredBenchmark ? Number(process.env.SIGILRAIL_ANCHORED_BENCH_CONCURRENCY ?? '4') : 1;
-      if (anchoredBenchmark && ![1, 2, 4, 8].includes(concurrency)) throw new Error('Expected concurrency 1, 2, 4 or 8');
+      if (anchoredBenchmark && ![1, 2, 4, 8, 16, 32].includes(concurrency)) throw new Error('Unsupported driver concurrency');
       // Keep native Recovery Anchor write and signed-proof limits identical to production.
-      const warmupPerProtocol = 2, cadence = anchoredBenchmark ? (concurrency === 8 ? 1100 : 650) : 160;
+      const warmupPerProtocol = 2, cadence = anchoredBenchmark ? (concurrency >= 8 ? 1100 : 650) : 160;
       const run = async (protocol: StrictTiming['protocol'], diagnosticId?: string): Promise<StrictTiming> => {
         const workload = protocol === 'connect' ? 'inventory-connect-v2' : 'stock-graphql';
         const arguments_ = protocol === 'connect' ? args : structured;
@@ -427,7 +427,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         if (scheduleMode === 'open' || scheduleMode === 'closed') {
           const rate = scheduleMode === 'open' ? Number(process.env.SIGILRAIL_ANCHORED_BENCH_RATE) : null;
           scheduler = await scheduleStrictRequests(scheduleMode, rate, concurrency, perProtocol * 2, timed, raw);
-        } else if (scheduleMode !== 'waves') throw new Error('Unknown benchmark mode');
+        } else if (scheduleMode !== 'waves' || concurrency > 8) throw new Error('Unknown benchmark mode');
         else for (let i = 0, wave = 0; i < perProtocol * 2; i += concurrency, wave++) {
           const pace = performance.now();
           const count = Math.min(concurrency, perProtocol * 2 - i);

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 
 const command = 'node bench/h2-strict-concurrent.mjs --concurrency 4 --samples 16 --out ./strict-h2-width4.json';
 if (process.argv.includes('--help')) {
-  console.log(command + '\nConcurrency: 1, 2, 4 or 8; samples: 8–40 per protocol.\n--admission legacy|original|ordered|tenant-rotation|group (default legacy); --mode waves|closed|open; --rate 1–8 offers/s (open only); --out: optional exclusive-create raw JSON; --trace: collect bounded correlated stages (requires --out)');
+  console.log(command + '\nConcurrency: 1, 2, 4, 8, 16 or 32 (waves up to 8); samples: 8–40 per protocol.\n--admission legacy|original|ordered|tenant-rotation|group (default legacy); --mode waves|closed|open; --rate 1–8, 16, 32 or 64 offers/s (open only); --out: optional exclusive-create raw JSON; --trace: collect bounded correlated stages (requires --out)');
   process.exit(0);
 }
 const { values } = parseArgs({ options: {
@@ -18,9 +18,10 @@ const { values } = parseArgs({ options: {
   trace: { type: 'boolean' },
   admission: { type: 'string', default: 'legacy' },
 } });
-if (!/^(1|2|4|8)$/.test(values.concurrency) || !/^(?:[89]|[1-3][0-9]|40)$/.test(values.samples) ||
+if (!/^(1|2|4|8|16|32)$/.test(values.concurrency) || !/^(?:[89]|[1-3][0-9]|40)$/.test(values.samples) ||
     !['waves', 'closed', 'open'].includes(values.mode) || !['legacy', 'original', 'ordered', 'tenant-rotation', 'group'].includes(values.admission) ||
-    (values.mode === 'open' ? !/^[1-8]$/.test(values.rate ?? '') : values.rate !== undefined) ||
+    (values.mode === 'waves' && Number(values.concurrency) > 8) ||
+    (values.mode === 'open' ? !/^([1-8]|16|32|64)$/.test(values.rate ?? '') : values.rate !== undefined) ||
     (values.trace && values.out === undefined) ||
     (values.out !== undefined && !values.out.trim())) {
   console.error('Invalid benchmark options. Example: ' + command);
