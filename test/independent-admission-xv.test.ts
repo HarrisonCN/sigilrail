@@ -273,6 +273,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         }
       } finally { seed.close(); }
       let recoveryAnchor: { readerProfile: string; submitProfile: string } | undefined;
+      const reserveOriginalBudget = group && process.env.SIGILRAIL_ANCHORED_BENCH_RESERVE === '1' ? true : undefined;
       if (anchored) {
         expect(genesisReceipt?.payload.sequence).toBe(2);
         const dir = f.directory('benchmark-recovery-anchor'), tls = localCert(dir), key = hybridKeygen('ml-dsa-65', 'native');
@@ -289,7 +290,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         const readerProfile = recoveryReader = join(dir, 'reader'), submitProfile = join(dir, 'submit');
         seal(readerProfile, { pin, endpoint: { port: portNumber, caFile: tls.certFile, tokenFile: readToken } });
         seal(submitProfile, { pin, endpoint: { port: portNumber, caFile: tls.certFile, tokenFile: submitToken } });
-        seal(serviceFile, { pin, db: join(dir, 'anchor.sqlite'), signingKeyFile, genesisReceiptFile, port: portNumber, tls,
+        seal(serviceFile, { pin, reserveOriginalBudget, db: join(dir, 'anchor.sqlite'), signingKeyFile, genesisReceiptFile, port: portNumber, tls,
           submitTokenSha256: sha(submit), readTokenSha256: sha(read) });
         expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', serviceFile, '--json')).toMatchObject({ ok: true, floor: genesis });
         const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', serviceFile, '--json'], traceEnabled);
@@ -301,7 +302,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         recoveryAnchor = { readerProfile, submitProfile };
         anchorProcess = child;
       }
-      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, reserveOriginalBudget, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
         ...(floorRecovery ? { recoveryHistoryTokenSha256: sha(adHistorySecret) } : {}) } });
       if (floorRecovery) seal(adHistory, { ...admissionRoots, migrationDigest,
         endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adHistoryToken } });

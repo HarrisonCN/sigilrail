@@ -32,11 +32,13 @@ const config = z.object({
     }).strict().optional(),
     originalAdmission: z.literal(true).optional(),
     groupOriginalAdmission: z.literal(true).optional(),
+    reserveOriginalBudget: z.literal(true).optional(),
     recoveryHistoryTokenSha256: digestHex.optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
+    .refine(v => !v.reserveOriginalBudget || v.groupOriginalAdmission)
     .refine(v => !v.groupOriginalAdmission || v.originalAdmission)
     .refine(v => !v.originalAdmission || !!v.recoveryAnchor)
     .refine(v => !v.recoveryHistoryTokenSha256 || (v.originalAdmission && !v.archivePins && !v.generationApproval))
@@ -274,7 +276,8 @@ export async function startExecutionAdmissionService(file: string) {
           const decisions = await experimentActivateOriginalAdmissionBatch(segmentStore, anchor, before.floor,
             originals.map(({ input, nonce }) => ({ claim: input, nonce, prior: floor, deadlineMs: now + 4500,
               signal: lifetime.signal, isEligible: eligible })),
-            { roots: store.roots, key: privateKey, migrationDigest: v2.expectedMigrationDigest });
+            { roots: store.roots, key: privateKey, migrationDigest: v2.expectedMigrationDigest },
+            c.v2?.reserveOriginalBudget ? anchor.reserveOriginal : undefined);
           const responses = decisions.map(d => {
             if (d.status !== 'activation-issued') throw new Error('Incomplete original group');
             return d.response;
@@ -284,7 +287,7 @@ export async function startExecutionAdmissionService(file: string) {
           retainedAnchor = { sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) };
           return trustResponse(res, 200, { responses });
         } catch (error) {
-          if (continuous) { anchorReady = false; scheduleCatchup(); }
+          if (continuous && !(error instanceof TrustHttpError && error.status === 429)) { anchorReady = false; scheduleCatchup(); }
           throw error;
         } finally { res.off('close', closed); anchoring = false; }
       }

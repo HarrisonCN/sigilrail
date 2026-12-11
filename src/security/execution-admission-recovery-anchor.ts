@@ -8,14 +8,14 @@ import { z } from 'zod';
 import { loadSqlite } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import {
-  admissionScopeAllowed, admissionV1Root, executionAdmissionFloor, executionAdmissionFloorV2, executionAdmissionNonce, executionAdmissionReceiptDigest,
+  admissionScopeAllowed, admissionV1Root, executionAdmissionClaim, executionAdmissionFloor, executionAdmissionFloorV2, executionAdmissionNonce, executionAdmissionReceiptDigest,
   executionAdmissionScope, MAX_V2_ADMISSIONS, verifyExecutionAdmissionReceipt,
-  type ExecutionAdmissionFloor, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
+  type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
 } from './execution-admission.js';
 import { canonical, parseHybridPrivateKey } from './pq-documents.js';
 import { ed25519PublicKey, hybridSign, hybridVerify, parseMlDsaKey, type HybridPublicKey } from './pq.js';
 import { bearerMatches, bindTrustRequest, boundedBody, listenLocal, localEndpoint, protectedText, serverLimits, servicePort, serviceTls,
-  tlsOptions, TrustHttpError, trustPath, trustResponse } from './trust-service-io.js';
+  tlsOptions, TrustEndpointRefusal, TrustHttpError, trustPath, trustResponse } from './trust-service-io.js';
 import { trustId, trustTime } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -37,7 +37,7 @@ const pinSchema = z.object({ anchorId: trustId, anchorPublicKey: hybridPin, migr
   scopes: z.array(executionAdmissionScope).min(1).max(64),
 }).strict();
 const serviceSchema = z.object({ pin: pinSchema, db: trustPath, port: servicePort, tls: serviceTls,
-  signingKeyFile: trustPath, genesisReceiptFile: trustPath, submitTokenSha256: digestHex, readTokenSha256: digestHex,
+  reserveOriginalBudget: z.literal(true).optional(), signingKeyFile: trustPath, genesisReceiptFile: trustPath, submitTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
 const clientSchema = z.object({ pin: pinSchema, endpoint: localEndpoint }).strict();
 type Pin = z.infer<typeof pinSchema>;
@@ -53,6 +53,14 @@ const headRequest = z.object({ nonce: executionAdmissionNonce, retained: executi
 const advanceRequest = z.object({ nonce: executionAdmissionNonce, expected: executionAdmissionFloorV2,
   receipts: z.array(z.unknown()).min(1).max(ADMISSION_ANCHOR_BATCH),
 }).strict();
+const reservationDomain = 'sigilrail-anchor-original-reservation:v1\n';
+const reserveRequest = z.object({ nonce: executionAdmissionNonce, expected: executionAdmissionFloorV2,
+  claims: z.array(executionAdmissionClaim).min(1).max(2) }).strict();
+const leaseBody = z.object({ root: digestHex, caller: digestHex, request: digestHex, id: executionAdmissionNonce,
+  issuedAt: trustTime, expiresAt: trustTime }).strict();
+const leaseDocument = z.object({ payload: leaseBody, signature }).strict();
+const reservedAdvance = advanceRequest.extend({ id: executionAdmissionNonce });
+const reservedClaims = z.array(z.object({ payload: executionAdmissionClaim.strip() })).min(1).max(2);
 type Entry = { readonly floor: ExecutionAdmissionFloor; readonly receipt: ExecutionAdmissionReceipt };
 class AnchorConflict extends Error {}
 function publicKey(key: HybridPublicKey) {
@@ -186,6 +194,18 @@ function recover(file: string) {
   return {
     c,
     close() { db.close(); },
+    reserve(req: z.infer<typeof reserveRequest>) {
+      checkedFloor(req.expected);
+      if (!floorMatches(req.expected, tip.floor) || req.expected.sequence + req.claims.length > MAX_V2_ADMISSIONS ||
+          new Set(req.claims.map(item => item.operationKey)).size !== req.claims.length ||
+          req.claims.some(item => operations.has(item.operationKey) || !admissionScopeAllowed(admissionConfig(pin), item))) {
+        throw new AnchorConflict('Ineligible original reservation');
+      }
+      const issuedAt = Date.now();
+      const payload = { root: rootDigest, caller: c.submitTokenSha256, request: hash(req),
+        id: randomBytes(32).toString('base64url'), issuedAt, expiresAt: issuedAt + 1000 };
+      return { payload, signature: hybridSign(key, reservationDomain + canonical(payload), 'native') };
+    },
     head(req: z.infer<typeof headRequest>) {
       checkedFloor(req.retained);
       return attest(req.nonce, 'head', 'current', requestDigest('head', req.retained));
@@ -238,23 +258,66 @@ function recover(file: string) {
 export async function startExecutionAdmissionRecoveryAnchor(file: string) {
   const state = recover(file), { c } = state;
   try {
-    let window = performance.now(), reads = 0, writes = 0;
+    let window = performance.now(), reads = 0, writes = 0, controls = 0;
+    let held: { id: string; expected: ExecutionAdmissionFloor; claims: string; until: number; expiresAt: number } | undefined;
+    function refresh() {
+      const now = performance.now();
+      if (now - window >= 1000) { window = now; reads = 0; writes = 0; controls = 0; }
+      if (held && (now >= held.until || Date.now() >= held.expiresAt)) held = undefined;
+    }
     const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, (req, res) => diagnosticRequest('anchor', req, res, async () => {
       let boundary = 'request';
       try {
         const advance = req.method === 'POST' && req.url === '/v1/advance';
-        if (!advance && !(req.method === 'POST' && req.url === '/v1/head')) throw new TrustHttpError(404, 'NotFound');
+        const control = c.reserveOriginalBudget && req.method === 'POST' &&
+          ['/v1/reserve-original', '/v1/cancel-original', '/v1/advance-reserved'].includes(req.url ?? '');
+        if (!control && !advance && !(req.method === 'POST' && req.url === '/v1/head')) throw new TrustHttpError(404, 'NotFound');
         boundary = 'authentication';
-        if (!bearerMatches(req.headers.authorization, advance ? c.submitTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
-        const now = performance.now();
-        if (now - window >= 1000) { window = now; reads = 0; writes = 0; }
+        if (!bearerMatches(req.headers.authorization, advance || control ? c.submitTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
+        refresh();
+        if (control) {
+          boundary = 'original-reservation';
+          if (req.url === '/v1/reserve-original' && ++controls > 4) throw new TrustHttpError(429, 'Busy');
+          const input = await boundedBody(req, req.url === '/v1/advance-reserved' ? REQUEST_BYTES : 8192);
+          if (res.destroyed || req.socket.destroyed) return;
+          refresh();
+          if (req.url === '/v1/reserve-original') {
+            const parsed = reserveRequest.safeParse(input);
+            if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
+            if (held || writes >= 4) throw new TrustHttpError(429, 'Busy');
+            const lease = state.reserve(parsed.data);
+            held = { id: lease.payload.id, expected: parsed.data.expected, claims: hash(parsed.data.claims),
+              until: performance.now() + 1000, expiresAt: lease.payload.expiresAt };
+            return trustResponse(res, 200, lease);
+          }
+          if (req.url === '/v1/cancel-original') {
+            const parsed = z.object({ id: executionAdmissionNonce }).strict().safeParse(input);
+            if (!parsed.success || !held || held.id !== parsed.data.id) throw new AnchorConflict('Unknown reservation');
+            held = undefined;
+            return trustResponse(res, 200, { cancelled: true });
+          }
+          const parsed = reservedAdvance.safeParse(input);
+          if (!parsed.success || !held || held.id !== parsed.data.id || !floorMatches(held.expected, parsed.data.expected) ||
+              parsed.data.receipts.length > 2) throw new AnchorConflict('Unknown reservation');
+          const receipts = reservedClaims.safeParse(parsed.data.receipts);
+          if (!receipts.success || hash(receipts.data.map(r => r.payload)) !== held.claims) throw new AnchorConflict('Reserved scope differs');
+          refresh();
+          if (!held) throw new AnchorConflict('Reservation expired');
+          held = undefined;
+          writes++;
+          return trustResponse(res, 200, state.advance(parsed.data));
+        }
         boundary = advance ? 'advance-rate-limit' : 'head-rate-limit';
-        if (advance ? ++writes > 4 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+        if (advance ? held || ++writes > 4 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
         boundary = advance ? 'advance' : 'head';
         if (advance) {
           const parsed = advanceRequest.safeParse(await boundedBody(req, REQUEST_BYTES));
           if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
-          if (!res.destroyed && !req.socket.destroyed) trustResponse(res, 200, state.advance(parsed.data));
+          if (!res.destroyed && !req.socket.destroyed) {
+            refresh();
+            if (held) throw new TrustHttpError(429, 'Busy');
+            trustResponse(res, 200, state.advance(parsed.data));
+          }
         } else {
           const parsed = headRequest.safeParse(await boundedBody(req, 1024));
           if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
@@ -298,11 +361,11 @@ async function headAt({ pin, transport }: Client, retained?: ExecutionAdmissionF
     requestDigest('head', req.retained), req.retained ?? pin.genesis);
 }
 
-async function advanceAt({ pin, transport }: Client, expected: ExecutionAdmissionFloor, receipts: unknown[]) {
+async function advanceAt({ pin, transport }: Client, expected: ExecutionAdmissionFloor, receipts: unknown[], reservationId?: string) {
   const nonce = randomBytes(32).toString('base64url');
   const req = advanceRequest.parse({ nonce, expected, receipts });
   const entries = req.receipts.map(item => verifiedEntry(item, pin, Date.now()));
-  return verifiedResponse(await transport.call('/v1/advance', REQUEST_BYTES, req), pin, nonce, 'advance',
+  return verifiedResponse(await transport.call(reservationId ? '/v1/advance-reserved' : '/v1/advance', REQUEST_BYTES, reservationId ? { ...req, id: reservationId } : req), pin, nonce, 'advance',
     requestDigest('advance', req.expected, entries.map(e => e.floor.digest)), entries.at(-1)!.floor);
 }
 
@@ -320,6 +383,23 @@ export function bindExecutionAdmissionRecoveryAnchor(readerFile: string, submitF
   return Object.freeze({
     genesis: Object.freeze({ ...pin.genesis }),
     batchLimit: ADMISSION_ANCHOR_BATCH,
+    async reserveOriginal(expected: ExecutionAdmissionFloor, claims: readonly ExecutionAdmissionClaim[]) {
+      const started = performance.now();
+      const req = reserveRequest.parse({ expected, claims, nonce: randomBytes(32).toString('base64url') });
+      const lease = leaseDocument.parse(await submit.transport.call('/v1/reserve-original', 8192, req).catch(error => {
+        if (error instanceof TrustEndpointRefusal && error.status === 429) throw new TrustHttpError(429, 'Busy');
+        throw error;
+      }));
+      const p = lease.payload;
+      const valid = () => performance.now() - started < 1000 && Date.now() >= p.issuedAt && Date.now() < p.expiresAt;
+      if (p.root !== hash(pin) || p.caller !== submit.transport.credentialDigest || p.request !== hash(req) ||
+          p.expiresAt - p.issuedAt !== 1000 || !valid() ||
+          !hybridVerify(pin.anchorPublicKey, reservationDomain + canonical(p), lease.signature, 'native').ok) {
+        throw new Error('Untrusted original budget reservation');
+      }
+      return { valid, cancel: () => submit.transport.call('/v1/cancel-original', 1024, { id: p.id }),
+        advance: (floor: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, floor, receipts, p.id) };
+    },
     head: (retained?: ExecutionAdmissionFloor) => headAt(read, retained),
     advance: (expected: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, expected, receipts),
   });
