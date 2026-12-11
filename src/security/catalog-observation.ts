@@ -1,3 +1,4 @@
+import { catalogRegister } from './catalog-register.js';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { catalogAuthority, generationApprovalPin, independentCatalogAuthority, pinnedCatalogPublication } from './admission-generation-approval.js';
@@ -11,7 +12,8 @@ import { hash, type WitnessRoots } from './witness-v2.js';
 const DOMAIN = 'sigilrail-pinned-catalog-observation:v1';
 export const catalogSelection = z.object({ authority: catalogAuthority, admissionKey: catalogAuthority.shape.publicKey,
   retained: generationApprovalPin }).strict();
-export const catalogObservationConfig = catalogSelection.extend({ approvalFile: trustPath }).strict();
+export const catalogObservationConfig = z.union([catalogSelection.extend({ approvalFile: trustPath }).strict(),
+  catalogSelection.extend({ registerConfig: trustPath }).strict()]);
 type Selection = z.infer<typeof catalogSelection>;
 
 function publication(document: unknown, policy: Selection, roots: WitnessRoots, now: number) {
@@ -29,9 +31,11 @@ function observed(roots: WitnessRoots, policy: Selection, nonce: string, now: nu
 
 export function observePinnedCatalog(config: z.infer<typeof catalogObservationConfig>, nonce: string,
   roots: WitnessRoots, key: HybridPrivateKey) {
-  const { approvalFile, ...policy } = config;
+  const policy = { authority: config.authority, retained: config.retained, admissionKey: config.admissionKey };
   const now = Date.now();
-  const document = publication(JSON.parse(protectedText(approvalFile, 32768, true)), policy, roots, now);
+  const input = 'registerConfig' in config ? catalogRegister(config.registerConfig, { kind: 'read' }).document :
+    JSON.parse(protectedText(config.approvalFile, 32768, true));
+  const document = publication(input, policy, roots, now);
   const proof = signDocument(observed(roots, policy, nonce, now), roots.keyId, key, DOMAIN, 'native');
   return { document, proof };
 }
