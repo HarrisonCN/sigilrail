@@ -1,5 +1,6 @@
 import { executionDiagnosticRequest as diagnosticRequest, executionDiagnosticMark as mark, executionDiagnosticSync as measure } from './execution-diagnostics.js';
 /** An independently held Admission V2 recovery floor, not admission, dispatch or consensus. */
+import { issueBudgetLease, verifyBudgetLease } from './original-budget-lease.js';
 import { randomBytes } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -53,12 +54,8 @@ const headRequest = z.object({ nonce: executionAdmissionNonce, retained: executi
 const advanceRequest = z.object({ nonce: executionAdmissionNonce, expected: executionAdmissionFloorV2,
   receipts: z.array(z.unknown()).min(1).max(ADMISSION_ANCHOR_BATCH),
 }).strict();
-const reservationDomain = 'sigilrail-anchor-original-reservation:v1\n';
 const reserveRequest = z.object({ nonce: executionAdmissionNonce, expected: executionAdmissionFloorV2,
   claims: z.array(executionAdmissionClaim).min(1).max(2) }).strict();
-const leaseBody = z.object({ root: digestHex, caller: digestHex, request: digestHex, id: executionAdmissionNonce,
-  issuedAt: trustTime, expiresAt: trustTime }).strict();
-const leaseDocument = z.object({ payload: leaseBody, signature }).strict();
 const reservedAdvance = advanceRequest.extend({ id: executionAdmissionNonce });
 const reservedClaims = z.array(z.object({ payload: executionAdmissionClaim.strip() })).min(1).max(2);
 type Entry = { readonly floor: ExecutionAdmissionFloor; readonly receipt: ExecutionAdmissionReceipt };
@@ -201,10 +198,7 @@ function recover(file: string) {
           req.claims.some(item => operations.has(item.operationKey) || !admissionScopeAllowed(admissionConfig(pin), item))) {
         throw new AnchorConflict('Ineligible original reservation');
       }
-      const issuedAt = Date.now();
-      const payload = { root: rootDigest, caller: c.submitTokenSha256, request: hash(req),
-        id: randomBytes(32).toString('base64url'), issuedAt, expiresAt: issuedAt + 1000 };
-      return { payload, signature: hybridSign(key, reservationDomain + canonical(payload), 'native') };
+      return issueBudgetLease('anchor', { root: rootDigest, caller: c.submitTokenSha256, request: hash(req) }, key);
     },
     head(req: z.infer<typeof headRequest>) {
       checkedFloor(req.retained);
@@ -278,6 +272,7 @@ export async function startExecutionAdmissionRecoveryAnchor(file: string) {
         if (control) {
           boundary = 'original-reservation';
           if (req.url === '/v1/reserve-original' && ++controls > 4) throw new TrustHttpError(429, 'Busy');
+          if (req.url !== '/v1/reserve-original' && !held) throw new AnchorConflict('No active reservation');
           const input = await boundedBody(req, req.url === '/v1/advance-reserved' ? REQUEST_BYTES : 8192);
           if (res.destroyed || req.socket.destroyed) return;
           refresh();
@@ -386,19 +381,14 @@ export function bindExecutionAdmissionRecoveryAnchor(readerFile: string, submitF
     async reserveOriginal(expected: ExecutionAdmissionFloor, claims: readonly ExecutionAdmissionClaim[]) {
       const started = performance.now();
       const req = reserveRequest.parse({ expected, claims, nonce: randomBytes(32).toString('base64url') });
-      const lease = leaseDocument.parse(await submit.transport.call('/v1/reserve-original', 8192, req).catch(error => {
-        if (error instanceof TrustEndpointRefusal && error.status === 429) throw new TrustHttpError(429, 'Busy');
+      const reply = await submit.transport.call('/v1/reserve-original', 8192, req).catch(error => {
+        if (error instanceof TrustEndpointRefusal && error.httpStatus === 429) throw new TrustHttpError(429, 'Busy');
         throw error;
-      }));
-      const p = lease.payload;
-      const valid = () => performance.now() - started < 1000 && Date.now() >= p.issuedAt && Date.now() < p.expiresAt;
-      if (p.root !== hash(pin) || p.caller !== submit.transport.credentialDigest || p.request !== hash(req) ||
-          p.expiresAt - p.issuedAt !== 1000 || !valid() ||
-          !hybridVerify(pin.anchorPublicKey, reservationDomain + canonical(p), lease.signature, 'native').ok) {
-        throw new Error('Untrusted original budget reservation');
-      }
-      return { valid, cancel: () => submit.transport.call('/v1/cancel-original', 1024, { id: p.id }),
-        advance: (floor: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, floor, receipts, p.id) };
+      });
+      const { id, valid } = verifyBudgetLease('anchor', reply, { root: hash(pin), caller: submit.transport.credentialDigest,
+        request: hash(req) }, pin.anchorPublicKey, started);
+      return { valid, cancel: () => submit.transport.call('/v1/cancel-original', 1024, { id }),
+        advance: (floor: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, floor, receipts, id) };
     },
     head: (retained?: ExecutionAdmissionFloor) => headAt(read, retained),
     advance: (expected: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, expected, receipts),

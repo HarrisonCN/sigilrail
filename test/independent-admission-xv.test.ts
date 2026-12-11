@@ -46,7 +46,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit', 'v2-embedded-group-outage'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-live-reserved-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit', 'v2-embedded-group-outage'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -61,13 +61,14 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const cancelMember = mode === 'v2-group-cancel', localCommit = mode === 'v2-group-local-commit';
     const groupFault = mode === 'v2-group-lost-ack' || cancelMember || localCommit;
     const embeddedGroup = mode === 'v2-embedded-group-outage';
-    const group = embeddedGroup || mode === 'v2-live-group' || groupFault || benchmarkAdmission === 'group';
+    const liveGroup = mode === 'v2-live-group' || mode === 'v2-live-reserved-group';
+    const group = embeddedGroup || liveGroup || groupFault || benchmarkAdmission === 'group';
     const lostAck = mode === 'v2-lost-ack' || groupFault;
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
-    const traceEnabled = mode === 'v2-live-group' || anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
+    const traceEnabled = liveGroup || anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
@@ -273,7 +274,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         }
       } finally { seed.close(); }
       let recoveryAnchor: { readerProfile: string; submitProfile: string } | undefined;
-      const reserveOriginalBudget = group && process.env.SIGILRAIL_ANCHORED_BENCH_RESERVE === '1' ? true : undefined;
+      const reserveOriginalBudget = mode === 'v2-live-reserved-group' || (anchoredBenchmark && group && process.env.SIGILRAIL_ANCHORED_BENCH_RESERVE === '1') ? true : undefined;
       if (anchored) {
         expect(genesisReceipt?.payload.sequence).toBe(2);
         const dir = f.directory('benchmark-recovery-anchor'), tls = localCert(dir), key = hybridKeygen('ml-dsa-65', 'native');
@@ -306,7 +307,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         ...(floorRecovery ? { recoveryHistoryTokenSha256: sha(adHistorySecret) } : {}) } });
       if (floorRecovery) seal(adHistory, { ...admissionRoots, migrationDigest,
         endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adHistoryToken } });
-      seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
+      seal(adWriter!, { ...admissionRoots, migrationDigest, reserveOriginalBudget, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
     const admissionArgs = ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'];

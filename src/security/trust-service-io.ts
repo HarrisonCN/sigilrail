@@ -75,10 +75,10 @@ export async function listenLocal(server: Server, port: number) {
   });
   return server;
 }
-/** Dedicated endpoint certificate trust, hostname verification, no redirects and an absolute elapsed deadline. */
 export class TrustEndpointRefusal extends Error {
-  constructor(readonly status: number | undefined) { super('Trust endpoint refused request'); }
+  constructor(readonly httpStatus: number | undefined) { super('Trust endpoint refused request'); }
 }
+/** Dedicated endpoint certificate trust, hostname verification, no redirects and an absolute elapsed deadline. */
 export function bindTrustRequest(ep: LocalEndpoint) {
   const token = protectedText(ep.tokenFile, 128, true).trimEnd();
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid service credential');
