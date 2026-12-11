@@ -606,6 +606,7 @@ export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader:
   if (group && !ordered) throw new Error('Group admission requires ordered original admission');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({
+    reservedOriginalGroups: writer.reserveOriginalBudget === true,
     claimGroup: group ? bindOriginalGroup(claimed) : undefined,
     claimOriginal: original ? bindOriginalClaim(claimed, ordered) : undefined,
     claim: (q: ExecutionAdmissionClaim, prior?: ExecutionAdmissionFloor) => claimAt(claimed, q, prior),
