@@ -109,7 +109,9 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: Pick<WorkloadE
         previousTenant = tenant;
         return grant(key);
       }
-      if (waiting.length >= 2) return;
+      // A singleton commit owns only one of the four original slots. Count actual
+      // owners so a spare slot can absorb a waiter without enlarging the batch.
+      if (keys.size + waiting.length >= 4) return;
       return new Promise<(() => void) | undefined>(resolve => {
         const remove = () => {
           const index = waiting.indexOf(slot);
