@@ -73,7 +73,8 @@ export function bindCatalogWriterFence(file: string, selection: unknown, service
   if (endpoint.port === servicePort) throw new Error('Independent witness endpoint required');
   const wire = bindTrustRequest(endpoint);
   let deadline = 0, observed = 0, wallDeadline = 0;
-  let inFlight: Promise<void> | undefined;
+  const lifetime = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
   function fresh() {
     const wall = Date.now();
     if (wall < observed || wall >= wallDeadline || performance.now() >= deadline) deadline = 0;
@@ -82,14 +83,20 @@ export function bindCatalogWriterFence(file: string, selection: unknown, service
   async function observe() {
     const start = performance.now(), wall = Date.now();
     const nonce = randomBytes(32).toString('base64url');
-    const reply = await wire.call('/v2/catalog/current', 49152, { nonce });
+    const reply = await wire.call('/v2/catalog/current', 49152, { nonce }, 200, lifetime.signal);
     const { at } = checkedObservation(reply, policy, nonce, roots, Date.now(), true);
     deadline = start + 1000;
     observed = Math.max(wall, at);
     wallDeadline = Math.min(wall, at) + 1000;
     if (!fresh()) throw new Error('Register observation expired');
   }
-  return { fresh, async refresh() {
-    if (!fresh()) await (inFlight ??= observe().finally(() => { inFlight = undefined; }));
-  } };
+  function monitor() {
+    if (lifetime.signal.aborted) return;
+    timer = setTimeout(async () => {
+      try { await observe(); } catch { deadline = 0; }
+      monitor();
+    }, 500);
+    timer.unref();
+  }
+  return { fresh, refresh: observe, monitor, close() { lifetime.abort(); clearTimeout(timer); deadline = 0; } };
 }

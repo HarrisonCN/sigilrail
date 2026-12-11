@@ -254,11 +254,6 @@ export async function startExecutionAdmissionService(file: string) {
       if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
       boundary = 'role-rate-limit';
       if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
-      if (claim && register) {
-        // Historical lookups remain possible while the fence prevents fresh commits.
-        await register.refresh().catch(() => undefined);
-        if (stopped || res.destroyed || req.socket.destroyed) return;
-      }
       boundary = 'body';
       if (group && segmentStore && anchor && v2?.expectedMigrationDigest) {
         const parsed = originalGroup.safeParse(await boundedBody(req, 8192));
@@ -414,6 +409,10 @@ export async function startExecutionAdmissionService(file: string) {
   try {
     await register?.refresh();
     await listenLocal(server, c.port);
+    if (register) {
+      register.monitor();
+      server.once('close', register.close);
+    }
     if (segmentStore) server.once('close', () => {
       stopped = true;
       if (catchupTimer) clearTimeout(catchupTimer);
