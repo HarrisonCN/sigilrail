@@ -47,6 +47,9 @@ jobs:
           git -c core.autocrlf=false checkout-index --force -- dashboard/index.html dashboard/portal.html
       - name: Browser sign-in, CSP, Lockout, Feature Control and Model Hub
         run: node scripts/dashboard-runtime-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+      - name: Local ownership, browser setup and first Dashboard login
+        if: matrix.os == 'ubuntu-latest'
+        run: node scripts/local-bootstrap-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
       - name: Install private npm tarball and validate the same browser contract
         if: matrix.browser == 'chromium'
         run: |
@@ -56,3 +59,6 @@ jobs:
           export DASHBOARD_SMOKE_CLI=.dashboard-install/node_modules/@winstonsayno/mcp-gateway/dist/cli.js
           export DASHBOARD_SMOKE_ASSETS=.dashboard-install/node_modules/@winstonsayno/mcp-gateway/dashboard
           node scripts/dashboard-runtime-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            node scripts/local-bootstrap-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+          fi

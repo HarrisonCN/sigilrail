@@ -66,6 +66,8 @@ The optional [Feature Control Center](docs/guides/feature-control.md) previews p
 [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) optionally exposes single-turn, non-streaming Chat Completions and Responses to named local callers. See the opt-in [Universal API Keys](docs/guides/universal-model-keys.md) issuer for model-scoped local credentials, persistent pause/resume, and configuration exports.
 
 
+For a new local Gateway on supported POSIX storage, [local browser setup](docs/guides/local-browser-setup.md) can create the first administrator without editing a config file.
+
 **Requires Node.js 24+.** Run in a new directory. This first check proves the gateway is up without starting
 an upstream. Keep the listener on loopback; configure authentication before exposing it to a network.
 

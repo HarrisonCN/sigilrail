@@ -65,6 +65,8 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供单轮、非流式 Chat Completions 和 Responses。 可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥、持久化暂停或恢复状态，并导出接入配置。
 
 
+支持私有 POSIX 存储的全新本机部署可使用[网页初始化](docs/guides/local-browser-setup.md)创建首位管理员，无需手动编辑配置。
+
 **需要 Node.js 24 或更新版本。** 在新目录操作。下面先让网关跑起来，不启动任何上游服务。
 这个示例只绑定本机，开放给其他设备前请配置认证。
 
