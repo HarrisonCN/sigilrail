@@ -19,7 +19,7 @@ import { hash } from '../src/security/witness-v2.js';
 import { startStrictMeasurement } from './helpers/strict-workload-benchmark.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-const modes = ['subprocess', 'live-in-process', 'live-group-experiment', 'original-activation-experiment', 'original-queue-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
+const modes = ['reservation', 'subprocess', 'live-in-process', 'live-group-experiment', 'original-activation-experiment', 'original-queue-experiment', ...(process.env.SIGILRAIL_ANCHOR_BATCH_JSON ? ['batch-experiment'] : [])];
 it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
@@ -53,7 +53,7 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const batching = mode === 'batch-experiment';
     const liveActivation = mode === 'original-activation-experiment';
     const liveQueue = mode === 'original-queue-experiment';
-    const liveGroup = mode === 'live-group-experiment' || liveActivation || liveQueue;
+    const liveGroup = mode === 'reservation' || mode === 'live-group-experiment' || liveActivation || liveQueue;
     const count = liveGroup ? 1 : batching ? 9 : 3;
     let records;
     try { records = Array.from({ length: count }, (_unused, i) => i + 1).map(i => writer.decide(claim(i), undefined, true).receipt!); }
@@ -74,7 +74,7 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
     const [readToken, submitToken] = [randomBytes(32).toString('base64url'), randomBytes(32).toString('base64url')];
     writeFileSync(endpoint.tokenFile, readToken, { mode: 0o600 });
     writeFileSync(submitEndpoint.tokenFile, submitToken, { mode: 0o600 });
-    seal(configFile, { pin, db: anchorDb, signingKeyFile: anchorKeyFile, genesisReceiptFile, port: endpoint.port, tls: anchorTls,
+    seal(configFile, { reserveOriginalBudget: mode === 'reservation' ? true : undefined, pin, db: anchorDb, signingKeyFile: anchorKeyFile, genesisReceiptFile, port: endpoint.port, tls: anchorTls,
       submitTokenSha256: sha(submitToken), readTokenSha256: sha(readToken) });
     seal(reader, { pin, endpoint }); seal(submit, { pin, endpoint: submitEndpoint });
     if (mode !== 'live-in-process' && !liveGroup) {
@@ -99,6 +99,51 @@ it.skipIf(process.platform === 'win32').each(modes)('anchors exact Admission V2 
       const originalA = claim(2), originalB = claim(3), originalC = claim(4), originalD = claim(5);
       const remote = { batchLimit: 8, advance: (floor: typeof genesisFloor, receipts: unknown[]) =>
         advanceExecutionAdmissionRecoveryAnchor(submit, floor, receipts) };
+      if (mode === 'reservation') {
+        const bound = bindExecutionAdmissionRecoveryAnchor(reader, submit, options, admissionPort);
+        const reserve = () => bound.reserveOriginal(genesisFloor, [originalA, originalB]);
+        try {
+          const competing = await Promise.allSettled([reserve(), reserve()]);
+          const granted = competing.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+          expect(granted).toHaveLength(1);
+          await granted[0]!.cancel();
+          await expect(granted[0]!.cancel()).rejects.toThrow();
+          const abandoned = await reserve();
+          await sleep(1050);
+          expect(abandoned.valid()).toBe(false);
+          await expect(abandoned.cancel()).rejects.toThrow();
+          await expect(bound.reserveOriginal(genesisFloor, [{ ...originalA, tenant: 'different' }])).rejects.toThrow();
+          const beforeRestart = await reserve();
+          await closePeer();
+          await launch();
+          await expect(beforeRestart.cancel()).rejects.toThrow();
+          const lease = await reserve();
+          const records = local.commitFreshBatch([originalA, originalB], genesisFloor);
+          await expect(bound.advance(genesisFloor, records)).rejects.toThrow();
+          await expect(lease.advance(genesisFloor, [...records].reverse())).rejects.toThrow();
+          expect((await bound.head(genesisFloor)).payload.floor).toEqual(genesisFloor);
+          expect((await lease.advance(genesisFloor, records)).payload.disposition).toBe('advanced');
+          await expect(lease.advance(genesisFloor, records)).rejects.toThrow();
+          let floor = (await bound.head(genesisFloor)).payload.floor;
+          expect(floor.sequence).toBe(4);
+          // Begin a fresh service window. Spend all four physical write slots using real receipts.
+          await closePeer();
+          await launch();
+          for (let i = 0; i < 4; i++) {
+            const receipt = local.commitFreshBatch([claim(100 + i)], floor);
+            floor = (await bound.advance(floor, receipt)).payload.floor;
+          }
+          const denied = claim(200);
+          await expect(experimentActivateOriginalAdmissionBatch(local, bound, floor, [{
+            claim: denied, nonce: randomBytes(32).toString('base64url'), prior: floor,
+            deadlineMs: performance.now() + 4500, signal: new AbortController().signal, isEligible: () => true,
+          }], { roots, key: signer.privateKey, migrationDigest: migration.migrationDigest }, bound.reserveOriginal))
+            .rejects.toMatchObject({ status: 429 });
+          expect(local.decide(denied, floor, true, false).disposition).toBe('unknown');
+          expect(local.status().sequence).toBe(floor.sequence);
+        } finally { local.close(); }
+        return;
+      }
       if (liveQueue) {
         const bound = bindExecutionAdmissionRecoveryAnchor(reader, submit, options, admissionPort);
         const reached = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
