@@ -190,6 +190,7 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
       clientProof: timing(ok.flatMap(s => s.clientProofMs === undefined ? [] : [s.clientProofMs])),
       call: timing(ok.flatMap(s => s.callMs === undefined ? [] : [s.callMs])),
       endToEnd: timing(ok.map(s => s.endToEndMs)),
+      allTerminalEndToEnd: timing(observations.map(s => s.endToEndMs)),
     }];
   }));
   const r = {
@@ -197,7 +198,7 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     resourceIsolation: scope.concurrency
       ? 'all fixture processes colocated; Gateway and Recovery Anchor PID resources attributed separately'
       : 'all fixture processes colocated; only Gateway PID CPU/RSS attributed',
-    monotonicClock: 'performance.now; nearest-rank percentiles use successful operations only',
+    monotonicClock: 'performance.now; nearest-rank percentiles use successful operations except allTerminalEndToEnd, which includes dispatched failures',
     security: ['native Ed25519+ML-DSA-65 client proof', 'live independent authority and trust witness',
       'V2 admission over pinned TLS with retained floor', 'real Connect and GraphQL upstream fixtures',
       'local execution journal and continuous independently witnessed checkpoint policy',

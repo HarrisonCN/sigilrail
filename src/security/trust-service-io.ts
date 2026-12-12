@@ -75,6 +75,9 @@ export async function listenLocal(server: Server, port: number) {
   });
   return server;
 }
+export class TrustEndpointRefusal extends Error {
+  constructor(readonly httpStatus: number | undefined) { super('Trust endpoint refused request'); }
+}
 /** Dedicated endpoint certificate trust, hostname verification, no redirects and an absolute elapsed deadline. */
 export function bindTrustRequest(ep: LocalEndpoint) {
   const token = protectedText(ep.tokenFile, 128, true).trimEnd();
@@ -101,7 +104,7 @@ export function bindTrustRequest(ep: LocalEndpoint) {
         res.once('error', fail);
         if (res.statusCode !== expectedStatus || res.headers['content-type'] !== 'application/json') {
           if (end) end('remote-refusal', res.statusCode ?? 0);
-          res.destroy(); return reject(new Error('Trust endpoint refused request'));
+          res.destroy(); return reject(new TrustEndpointRefusal(res.statusCode));
         }
         const parts: Buffer[] = [];
         let size = 0;
