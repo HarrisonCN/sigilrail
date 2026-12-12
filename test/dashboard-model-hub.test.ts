@@ -1,0 +1,116 @@
+import { readFileSync } from 'node:fs';
+import { Script, createContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+
+const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
+const code = html.slice(html.indexOf('const MH_MAX_BYTES'), html.indexOf('// ─── Overview rendering'));
+const configured = {provider:'openai',id:'operator-test',modalities:['text'],verification:'operator-configured'};
+class Control {
+  value = '';
+  textContent = '';
+  disabled = false;
+  hidden = false;
+  options: unknown[] = [];
+  dataset: Record<string, string> = {};
+  listeners: Record<string, EventListener> = {};
+  replaceChildren(...options: unknown[]) { this.options = options; this.value = ''; }
+  addEventListener(event: string, listener: EventListener) { this.listeners[event] = listener; }
+}
+function harness(api: ReturnType<typeof vi.fn>, {demo = false, key = 'fixture-gateway-key'} = {}) {
+  const elements = new Map<string, Control>();
+  const el = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Control());
+    return elements.get(id)!;
+  };
+  const ctx = createContext({
+    $: el, api, t: (key: string) => key, getKey: () => key,
+    window: {__MCP_GATEWAY_DEMO__:demo}, lang:'en', AbortController, setTimeout, clearTimeout, TextEncoder,
+    Option: class { constructor(public textContent: string, public value: string) {} },
+  });
+  new Script(code).runInContext(ctx);
+  return {el, load: ctx.mhLoad as () => Promise<void>, reset: ctx.mhReset as () => void,
+    submit: () => (ctx.mhSend as Function)({preventDefault: vi.fn()}) as Promise<void>};
+}
+
+describe('AI Model Hub dashboard actions', () => {
+  it('only uses the two Gateway endpoints, only displays reported values, and renders literal output', async () => {
+    const raw = '<img src=x onerror=alert(1)>hello';
+    const api = vi.fn()
+      .mockResolvedValueOnce({models:[configured,{...configured,id:'not-verified',verification:'unknown'}]})
+      .mockResolvedValueOnce({provider:'openai',requestedModel:'operator-test',actualModel:'test-snapshot',text:raw,usage:{inputTokens:12},status:'completed',attemptId:'12345678-9abc-4def-8123-456789abcdef'});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mhModel').options).toHaveLength(2); // Placeholder and the one verified entry.
+    h.el('#mhPrompt').value = 'Fixture only';
+    await h.submit();
+    expect(api.mock.calls.map(([url]) => url)).toEqual(['/ai/models','/ai/inference']);
+    expect(api.mock.calls[0]?.[1]).toMatchObject({redirect:'error'});
+    const options = api.mock.calls[1]?.[1];
+    expect(options).toMatchObject({method:'POST',redirect:'error'});
+    expect(JSON.parse(options.body)).toEqual({provider:'openai',model:'operator-test',input:'Fixture only'});
+    expect(h.el('#mhResponse').textContent).toBe(raw);
+    expect(h.el('#mhInputTokens').textContent).toBe('12');
+    expect(h.el('#mhOutputTokens').textContent).toBe('tiUnknown');
+    expect(h.el('#mhActual').textContent).toBe('test-snapshot');
+    expect(h.el('#mhAttempt').textContent).toBe('12345678-9abc-4def-8123-456789abcdef');
+    h.reset();
+    expect(h.el('#mhResponse').textContent).toBe('mhNoResult');
+    expect(h.el('#mhPrompt').value).toBe('');
+    expect(h.el('#mhFacts').hidden).toBe(true);
+  });
+
+  it.each([{demo:true},{key:''}])('makes no request without a live authorized context (%o)', async options => {
+    const api = vi.fn(), h = harness(api,options);
+    await h.load();
+    h.el('#mhPrompt').value = 'Do not send';
+    await h.submit();
+    expect(api).not.toHaveBeenCalled();
+    expect(h.el('#mhSubmit').disabled).toBe(true);
+  });
+
+  it('does not resubmit if stopped while an outcome is uncertain', async () => {
+    const api = vi.fn().mockResolvedValueOnce({models:[configured]});
+    api.mockImplementationOnce((_url,{signal}) => new Promise((_res, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), {once:true});
+    }));
+    const h = harness(api);
+    await h.load();
+    h.el('#mhPrompt').value = 'Fixture only';
+    const pending = h.submit();
+    await h.submit();
+    h.el('#mhStop').listeners.click!({} as Event);
+    await pending;
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(h.el('#mhState').textContent).toBe('mhUnknownOutcome');
+  });
+
+  it('distinguishes incomplete and undispatched requests without inventing token counts', async () => {
+    const api = vi.fn().mockResolvedValueOnce({models:[configured]})
+      .mockResolvedValueOnce({provider:'openai',requestedModel:'operator-test',text:'Partial output',status:'incomplete',usage:{outputTokens:7}})
+      .mockRejectedValueOnce({status:429,body:{status:'not-dispatched',error:'private text never rendered'}});
+    const h = harness(api);
+    await h.load();
+    h.el('#mhPrompt').value = 'Fixture only';
+    await h.submit();
+    expect(h.el('#mhState').textContent).toBe('mhIncomplete');
+    expect(h.el('#mhTotalTokens').textContent).toBe('tiUnknown');
+    expect(h.el('#mhOutputTokens').textContent).toBe('7');
+    await h.submit();
+    expect(h.el('#mhState').textContent).toBe('mhNotDispatched');
+    expect(h.el('#mhResponse').textContent).toBe('mhNoResult');
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it('blocks oversized multibyte prompts and fails closed on scoped credentials', async () => {
+    const api = vi.fn().mockResolvedValueOnce({models:[configured]}).mockRejectedValueOnce({status:403});
+    const h = harness(api);
+    await h.load();
+    h.el('#mhPrompt').value = '中'.repeat(2800);
+    await h.submit();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(h.el('#mhState').textContent).toBe('mhInvalid');
+    await h.load();
+    expect(h.el('#mhState').textContent).toBe('mhDenied');
+    expect(h.el('#mhPrompt').disabled).toBe(true);
+  });
+});

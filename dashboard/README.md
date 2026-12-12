@@ -36,9 +36,16 @@ reopen it any time from the **?** button.
 | **Overview** | Requests/min, p50 / p95 / p99 latency, error rate and servers online (with sparklines); request-rate, latency and error-rate charts (5 m – 6 h windows, hover / touch tooltips); top tools; usage per API key; live request stream (pausable); server health |
 | **Servers** | One card per upstream server: status, transport, last ping, tools (click to try one), last error and next retry, **Reconnect** |
 | **Playground** | The same schema-driven tool runner as the guide, with search and *copy as curl* |
+| **Model Hub** | Experimental single-turn OpenAI text, using models explicitly configured by an operator and only available to authorized Gateway credentials |
 | **History** | `GET /api/v1/requests` with server / tool / client / result / via / kind filters and cursor paging (audit log when enabled) |
 | **Operations** | 14.8: cluster status (generations, data planes, regions, edges, plugin circuits, DLQ), call traces step by step with denial explanations, 15.1 lineage lookup (request id / correlation id) and cost rollup (**Lineage & costs** tab), incident timeline with filters, troubleshooting wizard with a redacted shareable report. Operators and console viewers (`controlPlane.console.viewers`); see [operations console](../docs/guides/operations-console.md) |
 | **Connect** | The client snippets from the guide |
+
+## Experimental Model Hub
+
+For the supported local configuration, open `http://127.0.0.1:4000/dashboard#models`. Use the usual Gateway key control; do not enter a provider key in the browser. The model picker uses `GET /api/v1/ai/models`; **Send to provider** issues exactly one `POST /api/v1/ai/inference`, displaying returned text and reported counts without storing prompts or responses in browser storage. Unknown counts stay unknown. **Stop waiting** cancels the browser request but cannot guarantee the provider cancelled or won't bill it. There are no automatic inference retries. Changing the Gateway credential clears the workspace.
+
+This operator-configured path is off by default, non-streaming and local to the loopback Gateway. It does not expose a credential-management form, discover public model catalogs, contribute to the persistent Token Intelligence ledger, or carry strict workload admission assurances. It never submits to a provider in the public GitHub Pages demo.
 
 ## Live data
 

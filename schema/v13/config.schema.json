@@ -2210,6 +2210,58 @@
       },
       "additionalProperties": false
     },
+    "modelHub": {
+      "type": "object",
+      "properties": {
+        "openai": {
+          "type": "object",
+          "properties": {
+            "apiKeyEnv": {
+              "type": "string",
+              "pattern": "^SIGILRAIL_PROVIDER_[A-Z][A-Z0-9_]{0,63}$"
+            },
+            "models": {
+              "minItems": 1,
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              }
+            },
+            "clientIds": {
+              "minItems": 1,
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+              }
+            },
+            "maxOutputTokens": {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 4096
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 60000
+            }
+          },
+          "required": [
+            "apiKeyEnv",
+            "models",
+            "clientIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "openai"
+      ],
+      "additionalProperties": false
+    },
     "runtimeTrust": {
       "type": "object",
       "additionalProperties": false,

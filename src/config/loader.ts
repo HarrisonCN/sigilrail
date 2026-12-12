@@ -1,3 +1,4 @@
+import { ModelHubSchema } from '../providers/model-hub-config.js';
 import { TokenIntelligenceSchema } from '../observability/token-usage.js';
 import { RuntimeTrustConfigSchema } from '../features/schemas/runtime-trust.js';
 import { createHash } from 'node:crypto';
@@ -1077,6 +1078,7 @@ const GatewayConfigSchema = z.object({
     .object({ highWaterBytes: z.number().int().min(1024).optional(), maxBufferedBytes: z.number().int().min(4096).optional() })
     .strict()
     .optional(),
+  modelHub: ModelHubSchema.optional(),
   tokenIntelligence: TokenIntelligenceSchema.optional(),
   costs: z
     .object({

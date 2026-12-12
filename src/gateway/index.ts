@@ -1,3 +1,4 @@
+import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 /**
  * Gateway bootstrap — wires together all subsystems
@@ -300,6 +301,10 @@ export class Gateway {
 
   private async startInScope(): Promise<void> {
     if (this.started) throw new Error('Gateway already started');
+    if (this.config.modelHub) {
+      this.installed.load();
+      assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
+    }
     const insecure = insecureBindError(this.config);
     if (insecure) throw new Error(insecure);
     if (this.config.runtimeTrust && this.config.auth?.strategy !== 'api-key') {
@@ -693,6 +698,15 @@ export class Gateway {
     if (this.tokenUsage?.config.acceptAgentEvents) {
       this.app.post('/api/v1/token-usage/events', this.router.authenticate, express.json({ limit: 4096, inflate: false }));
     }
+    if (this.config.modelHub) {
+      this.app.use('/api/v1/ai', createModelHubRouter({
+        config: () => this.config,
+        active: () => !this.stopping,
+        authenticate: this.router.authenticate,
+        takeRateLimit: req => this.router!.takeRateLimit(req),
+        admit: this.admitFor('rest'),
+      }));
+    }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
     // Live dashboard data: GET /api/v1/stats and the /api/v1/events SSE stream.
@@ -957,7 +971,7 @@ export class Gateway {
       }
     }
 
-    this.installed.load();
+    if (!this.config.modelHub) this.installed.load();
     await this.catalog.refresh();
     await this.connectServers(expandReplicas(this.withInstalled(this.config.servers)));
     this.startSecretRotation();
@@ -1339,6 +1353,8 @@ export class Gateway {
       const configDir = next.configDir ?? this.config.configDir;
       // A reload cannot silently install, remove or change the replica's independently provisioned trust.
       if (!same(this.config.tokenIntelligence, next.tokenIntelligence)) throw new Error('Token Intelligence settings require restart');
+      if (!same(this.config.modelHub, next.modelHub)) throw new Error('Model Hub settings require restart');
+      assertModelHubSecretIsolation(next, this.withInstalled(next.servers));
       if (!same(this.config.runtimeTrust, next.runtimeTrust)) throw new Error('Runtime trust changes require restart');
       const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
       const previousSecurity = this.upstreamSecurity;
@@ -1763,6 +1779,11 @@ export class Gateway {
     return this.reloadLock.runExclusive(async () => {
       if (this.registry.getServer(server.id) || this.withInstalled(this.config.servers).some((s) => s.id === server.id)) {
         return { status: 409, body: { error: 'Conflict', message: `Server "${server.id}" already exists` } };
+      }
+      try {
+        assertModelHubSecretIsolation(this.config, [server]);
+      } catch {
+        return { status: 400, body: { error: 'Bad Request', message: 'Model Hub provider credential must not be shared with MCP upstreams' } };
       }
       await this.installed.add(server);
       await this.connectServers([server]);

@@ -1,0 +1,221 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Gateway } from '../src/gateway/index.js';
+import { validateConfig } from '../src/config/loader.js';
+import type { GatewayConfig } from '../src/utils/types.js';
+
+const env = 'SIGILRAIL_PROVIDER_OPENAI_TEST';
+const providerKey = 'fixture-provider-credential';
+const auth: GatewayConfig['auth'] = {
+  strategy: 'api-key',
+  apiKeys: [
+    { name: 'model', key: 'allowed-gateway-key' },
+    { name: 'other', key: 'other-gateway-key' },
+    { name: 'scoped', key: 'scoped-gateway-key', tools: ['read-only'] },
+  ],
+};
+const hub = { openai: { apiKeyEnv: env, models: ['configured-test-model'], clientIds: ['key:model'], timeoutMs: 1000 } };
+const cfg: GatewayConfig = { host: '127.0.0.1', port: 0, auth, servers: [], modelHub: hub, logLevel: 'error' };
+const input = { provider: 'openai', model: 'configured-test-model', input: 'isolated text fixture' };
+const originalFetch = fetch;
+
+describe('Model Hub experimental OpenAI text runtime', () => {
+  let gateway: Gateway | undefined;
+  let provider: Server | undefined;
+  let seen: Array<{ path: string; auth: string | undefined; body: Record<string, unknown> }>;
+  let responseStatus = 200;
+  let responseBody: unknown;
+  let responseDelay = 0;
+  let responseHeaders: Record<string, string> = {};
+  async function start(config: GatewayConfig = cfg): Promise<string> {
+    seen = [];
+    vi.stubEnv(env, providerKey);
+    responseStatus = 200; responseDelay = 0; responseHeaders = {};
+    responseBody = {
+      object: 'response', status: 'completed', model: 'resolved-test-model-01',
+      output: [
+        { type: 'reasoning', summary: [{ text: 'not-part-of-the-response' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'response text' }] },
+      ],
+      usage: { input_tokens: 10, output_tokens: 6, total_tokens: 16, input_tokens_details: { cached_tokens: 4 }, output_tokens_details: { reasoning_tokens: 2 } },
+    };
+    provider = createServer((req, res) => {
+      const body: Buffer[] = [];
+      req.on('data', chunk => body.push(chunk));
+      req.on('end', () => {
+        seen.push({ path: req.url!, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(body).toString('utf8')) });
+        const send = () => res.writeHead(responseStatus, { 'content-type': 'application/json', ...responseHeaders }).end(JSON.stringify(responseBody));
+        if (responseDelay) {
+          const t = setTimeout(send, responseDelay);
+          res.on('close', () => clearTimeout(t));
+        } else send();
+      });
+    });
+    await new Promise<void>(resolve => provider!.listen(0, '127.0.0.1', resolve));
+    const fixture = 'http://127.0.0.1:' + (provider.address() as AddressInfo).port;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((target, options) => {
+      const url = String(target);
+      if (url === 'https://api.openai.com/v1/responses') {
+        // Only the test's fixed official endpoint is routed to this real HTTP fixture.
+        return originalFetch(fixture + new URL(url).pathname, options);
+      }
+      throw new Error('Unapproved provider destination');
+    });
+    gateway = new Gateway(config);
+    await gateway.start();
+    return 'http://127.0.0.1:' + gateway.address()!.port + '/api/v1/ai';
+  }
+  const headers = (key = 'allowed-gateway-key') => ({ authorization: 'Bearer ' + key, 'content-type': 'application/json' });
+  const call = (url: string, value: unknown = input, key?: string, init?: RequestInit) =>
+    originalFetch(url + '/inference', { method: 'POST', headers: headers(key), body: JSON.stringify(value), ...init });
+  afterEach(async () => {
+    await gateway?.stop(); gateway = undefined;
+    if (provider) {
+      provider.closeAllConnections();
+      await new Promise<void>((resolve, reject) => provider!.close(err => err ? reject(err) : resolve()));
+      provider = undefined;
+    }
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+  });
+
+  it('accepts only version-13 schema-bound config, unique exact IDs and named environment secret references', () => {
+    const common = { servers: [], host: cfg.host, port: 3000,
+      auth: { strategy: 'api-key', apiKeys: [{ name: 'model', key: 'allowed-gateway-key' }] } };
+    expect(validateConfig({ version: 13, ...common, modelHub: hub }).modelHub).toEqual(hub);
+    const invalid = [
+      { openai: { ...hub.openai, apiKeyEnv: 'plaintext-provider-key' } },
+      { openai: { ...hub.openai, models: ['gpt-*'] } },
+      { openai: { ...hub.openai, models: ['a', 'a'] } },
+      { openai: { ...hub.openai, url: 'https://example.test' } },
+    ];
+    for (const modelHub of invalid) expect(() => validateConfig({ version: 13, ...common, modelHub })).toThrow();
+    expect(() => validateConfig({ version: 12, ...common, modelHub: hub })).toThrow();
+  });
+
+  it('lists only operator-configured models and invokes the real HTTP fixture without forwarding gateway credentials', async () => {
+    const url = await start();
+    const listed = await originalFetch(url + '/models', { headers: headers() });
+    expect(listed.headers.get('cache-control')).toBe('no-store');
+    expect(await listed.json()).toEqual({ models: [{ provider: 'openai', id: input.model, modalities: ['text'], verification: 'operator-configured' }] });
+    const answer = await call(url);
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toMatchObject({
+      provider: 'openai', status: 'completed', requestedModel: input.model, actualModel: 'resolved-test-model-01', text: 'response text',
+      usage: { inputTokens: 10, outputTokens: 6, totalTokens: 16, reasoningTokens: 2, cachedInputTokens: 4, cacheWriteTokens: null },
+    });
+    expect(seen).toEqual([{ path: '/v1/responses', auth: 'Bearer ' + providerKey,
+      body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
+  });
+
+  it('refuses unauthenticated, disallowed, and restricted identities; caller headers and fields cannot grant access', async () => {
+    const useScoped = { ...hub, openai: { ...hub.openai, clientIds: ['key:model', 'key:scoped'] } };
+    const url = await start({ ...cfg, modelHub: useScoped });
+    expect((await call(url, input, 'invalid')).status).toBe(401);
+    expect((await call(url, input, 'other-gateway-key', { headers: { ...headers('other-gateway-key'), 'x-client-id': 'key:model' } })).status).toBe(403);
+    expect((await call(url, input, 'scoped-gateway-key')).status).toBe(403);
+    expect((await call(url, { ...input, clientId: 'key:model' })).status).toBe(400);
+    expect((await call(url, { ...input, model: 'unconfigured-model' })).status).toBe(403);
+    expect((await call(url, { ...input, input: '中'.repeat(3000) })).status).toBe(400);
+    expect((await call(url, { ...input, input: 'a'.repeat(20 * 1024) })).status).toBe(413);
+    expect((await call(url, input, undefined, { headers: { ...headers(), 'content-type': 'text/plain' } })).status).toBe(415);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('enforces its own same-origin loopback boundary and a stricter gateway body bound', async () => {
+    const url = await start({ ...cfg, cors: { origins: ['https://fixture.example'] }, security: { maxBodyBytes: 128 } });
+    expect((await call(url, input, undefined, { headers: { ...headers(), origin: 'https://fixture.example' } })).status).toBe(403);
+    expect((await call(url, input, undefined, { headers: { ...headers(), 'sec-fetch-site': 'cross-site' } })).status).toBe(403);
+    expect((await call(url, { ...input, input: 'a'.repeat(100) })).status).toBe(413);
+    expect((await call(url, input, undefined, { headers: { ...headers(), origin: new URL(url).origin, 'sec-fetch-site': 'same-origin' } })).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses provider environment passthrough before starting or reloading MCP peers', async () => {
+    gateway = new Gateway({ ...cfg, security: { stdioEnvPassthrough: ['SIGILRAIL_PROVIDER_*'] } });
+    await expect(gateway.start()).rejects.toThrow('must not be shared');
+    await gateway.stop();
+    const url = await start();
+    await expect(gateway!.reload({ ...cfg, security: { stdioEnvPassthrough: [env] } })).rejects.toThrow('must not be shared');
+    await expect(gateway!.reload({ ...cfg, servers: [{ id: 'm', name: 'fixture', transport: 'stdio', command: 'node',
+      env: { KEY: '\${SIGILRAIL_PROVIDER_OPENAI_TEST}' } }] })).rejects.toThrow('must not be shared');
+    expect((await call(url)).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses tenant configurations and missing provider credentials without dispatch', async () => {
+    const url = await start();
+    vi.stubEnv(env, undefined);
+    expect(await (await call(url)).json()).toMatchObject({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
+    await gateway!.reload({ ...cfg, tenants: [{ id: 'alpha', servers: [], members: [{ client: 'key:model', role: 'owner' }] }] });
+    expect((await call(url)).status).toBe(404);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('is disabled by default and cannot hot-enable the optional route', async () => {
+    const url = await start({ ...cfg, modelHub: undefined });
+    expect((await call(url)).status).toBe(404);
+    await expect(gateway!.reload(cfg)).rejects.toThrow('Model Hub settings require restart');
+    expect(seen).toHaveLength(0);
+  });
+
+  it('reverifies the live gateway key after reload and refuses stale credentials', async () => {
+    const url = await start();
+    await gateway!.reload({ ...cfg, auth: { strategy: 'api-key', apiKeys: [{ name: 'model', key: 'rotated-gateway-key' }] } });
+    expect((await call(url)).status).toBe(401);
+    expect((await call(url, input, 'rotated-gateway-key')).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('does not follow redirects, forward diagnostics, or retry ambiguous outcomes', async () => {
+    const url = await start();
+    responseStatus = 302;
+    responseHeaders = { location: 'https://example.test/never-contact' };
+    responseBody = { error: 'raw provider trace ' + providerKey };
+    const result = await call(url);
+    expect(result.status).toBe(502);
+    const data = await result.text();
+    expect(JSON.parse(data)).toMatchObject({ status: 'unknown', error: 'provider-outcome-unknown' });
+    expect(data).not.toContain(providerKey);
+    expect(data).not.toContain('never-contact');
+    expect(seen).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    responseHeaders = {};
+    responseStatus = 500;
+    expect(await (await call(url)).json()).toMatchObject({ status: 'unknown' });
+    responseStatus = 429;
+    expect(await (await call(url)).json()).toMatchObject({ status: 'failed', error: 'provider-rejected' });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('caps response size, drops hidden content and keeps reported usage on known provider failure', async () => {
+    const url = await start();
+    responseBody = { text: 'a'.repeat(300 * 1024) };
+    expect(await (await call(url)).json()).toMatchObject({ status: 'unknown' });
+    responseBody = { object: 'response', status: 'failed', usage: { input_tokens: 14, output_tokens: 0 }, error: providerKey };
+    const failed = await (await call(url)).text();
+    expect(JSON.parse(failed)).toMatchObject({ status: 'failed', usage: { totalTokens: 14 } });
+    expect(failed).not.toContain(providerKey);
+    responseBody = { object: 'response', status: 'incomplete', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: providerKey }] }] };
+    expect(await (await call(url)).json()).toMatchObject({ status: 'incomplete', text: '[REDACTED]', actualModel: null, usage: { totalTokens: null } });
+  });
+
+  it('treats a timeout after request receipt as unknown and never replays automatically', async () => {
+    const url = await start();
+    responseDelay = 2000;
+    const result = await call(url);
+    expect(result.status).toBe(504);
+    expect(await result.json()).toMatchObject({ status: 'unknown', error: 'provider-outcome-unknown' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('fails closed at the per-process model dispatch rate cap', async () => {
+    const url = await start();
+    for (let i = 0; i < 6; i++) expect((await call(url)).status).toBe(200);
+    const limited = await call(url);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: 'model-hub-capacity', status: 'not-dispatched' });
+    expect(seen).toHaveLength(6);
+  });
+});
