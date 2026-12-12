@@ -41,7 +41,7 @@ the retention decision is made; removing the option does not delete files.
 ## API and Dashboard
 
 In **Model Hub → Universal API Keys**, choose model aliases, expiry, RPM and
-concurrency, then create the key. It is returned only on creation or rotation.
+concurrency, optionally give it a name and a note, then create the key. Notes are not secret storage. It is returned only on creation or rotation.
 The page keeps this key in temporary view state for at most 60 seconds, clears it
 on exit, and does not set it as a Dashboard login key or store it in browser
 storage. Copying it explicitly writes to your clipboard. If a submission outcome
@@ -49,9 +49,10 @@ is uncertain, refresh the list rather than repeating the request blindly.
 
 | Method and path | Request and result |
 | --- | --- |
-| `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2). Returns 201 with `key` metadata and one-time `apiKey`. |
+| `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2), optional `name` (64 UTF-16 code units) and `note` (200). Returns 201 with `key` metadata and one-time `apiKey`. |
 | `GET /api/v1/ai/keys` | Metadata only, scoped to the current issuer. Includes process-local attempt count, last dispatch time and known provider-reported token samples. |
-| `POST /api/v1/ai/keys/:id/rotate` | No body. Atomically invalidates the old bearer, preserves permissions, expiry and process-local limits, and returns a new bearer once. |
+| `POST /api/v1/ai/keys/:id/rotate` | No body. Atomically invalidates the old bearer, preserves permissions, expiry, pause status, metadata and process-local limits, and returns a new bearer once. |
+| `POST /api/v1/ai/keys/:id/pause` / `…/:id/resume` | No body. Returns 204 for the requested state. Pause rejects new authentication, including model lists. Resume requires the original issuer binding, a live key and all aliases still authorized. Previously dispatched work may still complete. |
 | `DELETE /api/v1/ai/keys/:id` | No body. Revokes the named issuer's key; 204 if removed. Does not stop already submitted provider work. |
 
 Exports for Base URL, JSON, YAML, .env, cURL, Python, TypeScript and selected
@@ -74,6 +75,11 @@ read-only auth check. It makes no provider request or entitlement claim.
   whole previously valid snapshot with the same integrity key. Do not restore
   old SQLite snapshots into service; reinitialize under separate custody and
   reissue keys after an uncertain restore.
+- Existing authenticated snapshots open without rewriting or reissuing keys.
+  Optional metadata and pause state are written in the same authenticated transaction
+  as key changes. Older binaries fail closed on snapshots containing these fields.
+  Do not restore an older, active snapshot as a downgrade workaround: it could
+  discard a pause or revocation; reissue under fresh store custody instead.
 - Up to eight keys per issuer and 64 active keys total; the Dashboard does not
   add providers or widen permissions. Child RPM/concurrency are in-process and
   **additional** to issuer/global limits. They are not TPM, cost budgets, or
@@ -88,7 +94,7 @@ read-only auth check. It makes no provider request or entitlement claim.
 The 393 px Dashboard harness uses real browser HTTP, Gateway, private SQLite
 and two HTTP fixtures linked through the compiled OpenAI and Anthropic adapters.
 It verifies creation, allowed model catalog, a shared delegated key across both
-adapters, redacted export, atomic rotation and revocation. No real account or
+adapters, redacted export, pause/resume, atomic rotation and revocation. No real account or
 paid request was used. It also tests Python SDK 3.68.0 and JavaScript SDK 7.74.0 with the same delegated
 key. Reproduce after `npm run build` with `node scripts/omnigate/universal-keys-smoke.mjs
 /path/to/playwright-core/index.mjs /path/to/chromium /path/to/openai/index.mjs`

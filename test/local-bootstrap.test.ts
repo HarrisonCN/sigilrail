@@ -1,0 +1,76 @@
+import { mkdtempSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { hashApiKey } from '../src/auth/middleware.js';
+import { loadConfig } from '../src/config/loader.js';
+import { Gateway } from '../src/gateway/index.js';
+import { beginLocalBootstrap, type LocalBootstrap } from '../src/setup/local-bootstrap.js';
+
+describe.skipIf(process.platform==='win32')('one-time private browser bootstrap',()=>{
+  let parent:string, dir:string, setup:LocalBootstrap|undefined, gateway:Gateway|undefined;
+  const key='sr-local-'+randomBytes(32).toString('base64url');
+  const verifier=hashApiKey(key);
+  beforeEach(()=>{parent=mkdtempSync(join(realpathSync(tmpdir()),'local-setup-'));dir=join(parent,'new');});
+  afterEach(async()=>{
+    if(setup){void setup.result.catch(()=>undefined);setup.cancel();setup=undefined;}
+    await gateway?.stop();gateway=undefined;
+    rmSync(parent,{recursive:true,force:true});
+  });
+  const post=(s:LocalBootstrap,code=s.code,origin=s.url,body=JSON.stringify({code,verifier}))=>fetch(s.url+'/setup',
+    {method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body});
+  it('only publishes through a local owner-authorized request; installed configuration authenticates the real Gateway',async()=>{
+    setup=await beginLocalBootstrap(dir);
+    const page=await fetch(setup.url);
+    expect(page.headers.get('content-security-policy')).toMatch(/default-src 'none'.*script-src 'sha256-/);
+    expect(page.headers.get('cache-control')).toBe('no-store');
+    expect(await page.text()).not.toContain(setup.code);
+    expect((await post(setup,setup.code,'https://outside.invalid')).status).toBe(403);
+    expect((await post(setup,randomBytes(32).toString('base64url'))).status).toBe(403);
+    expect(readdirSync(dir)).toEqual([]);
+    const replies=await Promise.allSettled([post(setup),post(setup)]);
+    const fulfilled=replies.flatMap(r=>r.status==='fulfilled'?[r.value.status]:[]);
+    expect(fulfilled.filter(r=>r===201)).toHaveLength(1);
+    const path=await setup.result;
+    expect(path).toBe(join(dir,'gateway.json'));
+    expect(readdirSync(dir)).toEqual(['gateway.json']);
+    expect(lstatSync(path).mode&0o777).toBe(0o600);
+    const bytes=readFileSync(path,'utf8');
+    expect(bytes).toContain(verifier);expect(bytes).not.toContain(key);expect(bytes).not.toContain(setup.code);
+    await expect(beginLocalBootstrap(dir)).rejects.toThrow('not empty');
+    gateway=new Gateway({...await loadConfig(path),port:0,logLevel:'error'});
+    await gateway.start();
+    const url='http://127.0.0.1:'+gateway.address()!.port+'/api/v1/requests?limit=1';
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url,{headers:{Authorization:'Bearer '+key}})).status).toBe(200);
+  });
+
+  it('locks after five failures without creating an administrator; accepts a fresh local attempt only',async()=>{
+    setup=await beginLocalBootstrap(dir);
+    const failed=setup.result.catch(err=>err as Error);
+    const wrong=randomBytes(32).toString('base64url');
+    expect((await post(setup,wrong)).status).toBe(403);
+    expect((await post(setup,setup.code,setup.url,JSON.stringify({code:setup.code,verifier,file:'/not-used'}))).status).toBe(403);
+    expect((await post(setup,wrong)).status).toBe(403);
+    expect((await post(setup,wrong)).status).toBe(403);
+    expect((await post(setup,wrong)).status).toBe(429);
+    expect((await failed)).toMatchObject({message:expect.stringMatching(/attempts exhausted/)});
+    expect(readdirSync(dir)).toEqual([]);
+    setup=await beginLocalBootstrap(dir);
+    expect((await post(setup)).status).toBe(201);
+    await setup.result;
+  });
+
+  it('retains a concurrent existing file and refuses aliased bootstrap directories',async()=>{
+    symlinkSync(parent,join(parent,'alias'));
+    await expect(beginLocalBootstrap(join(parent,'alias'))).rejects.toThrow('canonical');
+    setup=await beginLocalBootstrap(dir);
+    const stopped=setup.result.catch(err=>err as Error);
+    const installed=join(dir,'gateway.json');
+    writeFileSync(installed,'operator configuration',{mode:0o600});
+    expect((await post(setup)).status).toBe(409);
+    expect((await stopped)).toMatchObject({message:expect.stringMatching(/not confirm installation/)});
+    expect(readFileSync(installed,'utf8')).toBe('operator configuration');
+  });
+});

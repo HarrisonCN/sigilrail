@@ -5,6 +5,7 @@ import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { modelProviderIds, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
+import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 import { EnvProvider } from './index.js';
 
 const ddl = 'CREATE TABLE vault (provider TEXT PRIMARY KEY, rev TEXT NOT NULL, version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 100000), nonce BLOB NOT NULL CHECK(length(nonce)=12), tag BLOB NOT NULL CHECK(length(tag)=16), body BLOB NOT NULL CHECK(length(body)<=512)) STRICT';
@@ -54,6 +55,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
   ) { this.#key = key; this.#integrityKey = integrityKey; }
 
   static async open(hub: ModelHubConfig, initialize = false): Promise<EncryptedModelHubCredentials> {
+    requireModelHubStoragePlatform('Model Hub encrypted credential store');
     const options = hub.credentialManagement;
     const providers = modelProviderIds.filter(id => hub[id]?.credentialSource === 'managed-encrypted');
     if (options?.mode !== 'encrypted-local' || !providers.length) throw unavailable();

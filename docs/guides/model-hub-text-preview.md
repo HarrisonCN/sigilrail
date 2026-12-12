@@ -184,8 +184,9 @@ discovery are not included. No live vendor calls are needed to set or remove a s
 ## Optional encrypted local credential store
 
 Use this opt-in mode only on a dedicated, direct-loopback, API-key-authenticated
-Gateway on local POSIX storage. The existing named manager/caller separation and
-the preview's restrictions still apply. The mode refuses enabled stdio peers or
+Gateway on local POSIX storage. See the [platform compatibility boundary](model-hub-storage-platform.md)
+for native Windows alternatives and qualification requirements. The existing named
+manager/caller separation and the preview's restrictions still apply. The mode refuses enabled stdio peers or
 the generic Secret Manager on that Gateway. It does not isolate hostile software
 running as the same OS user, or a compromised Gateway, backup operator or host.
 
@@ -309,3 +310,24 @@ The Gateway and browser checks use an isolated metadata HTTP fixture. They
 verify credential isolation, saving, listing, search and pagination, denial of
 an unconfigured model, and invalidation on rotation/removal. Live provider
 accounts and paid inference are not used in that validation.
+
+### From Provider keys to an SI Key
+
+After saving the provider credential, choose **Verify connection and list models**.
+The check reads metadata only; being listed does not establish inference access or
+pricing. Only already configured models have a checkbox; discovered-only models
+cannot become authorized by using this workflow.
+
+Choose up to 16 models, then **Continue to SI Key**. Provider credential managers
+cannot call models under this Preview policy. Use **Sign in as key issuer** to
+authenticate with a separate Gateway identity permitted to issue keys and call
+those models. The same browser tab carries only the chosen aliases through that
+sign-in, once and for at most 60 seconds. If any selected alias is unavailable to
+the new identity, nothing is preselected. Issuance enforces the current grants again.
+
+Set the existing expiry, RPM and concurrency limits, then create the key. Copy
+the secret before dismissing it. **Use this loopback Gateway** can fill the local
+Base URL on a directly accessed IPv4-loopback Dashboard. **Test model catalog**
+does not dispatch inference. There is no spending cap, TPM enforcement, browser
+storage initialization, or automatic grant of a discovered model in this flow.
+Existing protected database provisioning remains required for durable use.
