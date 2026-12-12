@@ -660,6 +660,7 @@ tbody tr:hover { background: var(--surface-2); }
         </div>
         <p id="mdState" class="mh-state muted" role="status" aria-live="polite"></p>
         <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
+        <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
         <div class="row"><button id="mdGrant" class="btn primary" type="button" disabled data-i18n="mdGrant">Continue to SI Key</button>
           <span id="mdSelected" class="muted" role="status"></span></div>
@@ -677,7 +678,7 @@ tbody tr:hover { background: var(--surface-2); }
     <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. Limits below apply to this process; there is no spending cap.</p></aside>
     <div id="ukHandoff" class="row" hidden><p data-i18n="ukHandoffHelp">Provider managers cannot call models. Sign in as an authorized SI Key issuer to continue with the selected model aliases.</p>
       <button id="ukHandoffSignIn" class="btn sm" type="button" data-i18n="ukHandoffSignIn">Sign in as key issuer</button></div>
-    <p id="ukStatus"  class="mh-state muted" role="status" aria-live="polite"></p>
+    <p id="ukStatus" class="mh-state muted" role="status" aria-live="polite"></p>
     <div class="mh-grid">
       <div class="card">
         <h2 data-i18n="ukGrant">Model permissions</h2>
@@ -1196,6 +1197,7 @@ const I18N = {
     mdManual: 'Manual catalog for this connection. The provider was not contacted.',
     mdConfigured: 'Configured for the Gateway', mdDiscoveredOnly: 'Discovered only, not authorized by the Gateway',
     mdGrantHelp: 'Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.',
+    mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
     mdUnknownCapabilities: 'Capabilities and pricing are unknown.',
     mdGrant: 'Continue to SI Key', mdSelected: '{n} selected', ukGrantChanged: 'Some selected models are unavailable to this issuer. Review the current model permissions before creating a key.',
@@ -1388,6 +1390,7 @@ const I18N = {
     mdManual: '此连接使用手动配置的目录，未联系供应商。',
     mdConfigured: '已在网关配置', mdDiscoveredOnly: '仅发现，未获网关授权',
     mdGrantHelp: '最多选择 16 个网关已配置的模型。签发时会再次校验当前权限。此处价格未知，未设置消费上限。',
+    mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
     mdUnknownCapabilities: '能力和价格未知。',
     mdGrant: '继续创建 SI Key', mdSelected: '已选 {n} 项', ukGrantChanged: '当前签发者无法使用部分所选模型。请先核对当前模型权限，再创建密钥。',
@@ -2705,6 +2708,7 @@ function mdRender() {
   for (const id of ['mdRefresh','mdSearchBtn','mdSearch']) $('#'+id).disabled = unavailable;
   $('#mdPrevious').disabled = unavailable || !md.offset;
   $('#mdNext').disabled = unavailable || md.next === null;
+  $('#mdGeminiPricing').hidden = slot?.provider!=='gemini' || !md.rows.length;
   $('#mdGrant').disabled = unavailable || !md.loaded || !md.selected.size;
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
   const message = md.message ?? (slot?.configured ? 'mdSaved' : 'mdReady');
