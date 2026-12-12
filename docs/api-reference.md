@@ -674,3 +674,8 @@ An optional authenticated usage-only surface under `/api/v1/token-usage`. See th
 See [SDK text inference](guides/omnigate-phase-ii.md) for the opt-in `/v1` routes and
 [Universal API Keys](guides/universal-model-keys.md) for the separate issuer
 management paths and request contracts. Neither option replaces the legacy MCP bridge.
+
+## Feature Control
+
+[Feature Control Center](guides/feature-control.md) describes the operator-only
+feature inventory, change previews, and revision-checked runtime toggle.

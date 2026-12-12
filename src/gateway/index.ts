@@ -1,4 +1,5 @@
 import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
+import type { StaleFeatureControl as StaleControlError } from './feature-control.js';
 import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 /**
@@ -733,6 +734,17 @@ export class Gateway {
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
+    if (this.config.modelHub || this.config.controlPlane?.configApi) {
+      const {createFeatureControl,StaleFeatureControl} = await import('./feature-control.js');
+      this.app.use('/api/v1/admin/feature-control', createFeatureControl({
+        config:()=>this.config,
+        generation:()=>this.gens.current.id,
+        authenticate:this.router.authenticate,
+        isOperator:req=>this.router!.isOperator(req),
+        apply:(next, generation)=>this.reload(next, {generation,error:new StaleFeatureControl()}),
+      }));
+    }
+
     // Live dashboard data: GET /api/v1/stats and the /api/v1/events SSE stream.
     this.live = createLiveRouter(this.metrics, this.registry, { authenticate: this.router.authenticate });
     this.app.use('/api/v1', this.live);
@@ -1351,10 +1363,10 @@ export class Gateway {
    * port, host, monitor.retentionHours, health and controlPlane
    * still require a restart.
    */
-  async reload(next: GatewayConfig): Promise<void> {
+  async reload(next: GatewayConfig, ifCurrent?: {generation:number;error:StaleControlError}): Promise<void> {
     return runInScope(this.instanceScope, async () => {
       try {
-        await this.reloadInScope(next);
+        await this.reloadInScope(next,ifCurrent);
       } catch (err) {
         emitOpsEvent({ kind: 'config-apply', severity: 'error', detail: `config apply failed: ${err instanceof Error ? err.message : String(err)}`, source: 'gateway' });
         throw err;
@@ -1364,7 +1376,7 @@ export class Gateway {
     });
   }
 
-  private async reloadInScope(next: GatewayConfig): Promise<void> {
+  private async reloadInScope(next: GatewayConfig, ifCurrent?: {generation:number;error:StaleControlError}): Promise<void> {
     // 13.9.0: deprecated fields introduced by a reload are warned about too (once per field per process)
     for (const d of next.deprecations ?? []) deprecate(d);
     { const n = schemaNotice(next); if (n) deprecate({ id: 'schema.v11', message: n, removedIn: '15.0.0' } as never); }
@@ -1373,6 +1385,7 @@ export class Gateway {
     // Concurrent reloads (admin API, file watcher, control plane, catalog installs) are serialized: each one prepares
     // and commits against the generation the previous one published.
     await this.reloadLock.runExclusive(async () => {
+      if (ifCurrent && (this.stopping || this.gens.current.id!==ifCurrent.generation)) throw ifCurrent.error;
       if (this.stopping) return;
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       const pq = pqTlsSettings(next);

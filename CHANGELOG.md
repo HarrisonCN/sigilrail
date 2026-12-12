@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a [Feature Control Center](docs/guides/feature-control.md) with a real Gateway inventory, deployment-only and locked rows, and preview plus generation-checked hot changes for protected Prometheus export. Runtime-only; no deployment files are modified.
+
 - Added opt-in [Universal API Keys](docs/guides/universal-model-keys.md) for scoped loopback Model Hub clients, with authenticated SQLite verifiers, one-time display, rotation, revocation and exports without secrets. Remote use and spending budgets remain unsupported.
 
 - Added default-off [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) for exact configured aliases over local Chat Completions and Responses. Both reuse existing Model Hub authorization and dispatch; streaming and universal key issuance are not included.
