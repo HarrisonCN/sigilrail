@@ -59,6 +59,20 @@ describe('AI Model Hub dashboard actions', () => {
     expect(h.el('#mhFacts').hidden).toBe(true);
   });
 
+  it('keeps identical model IDs distinct across providers and checks the response binding', async () => {
+    const api = vi.fn().mockResolvedValueOnce({models:[configured, {...configured, provider:'gemini'}]})
+      .mockResolvedValueOnce({provider:'openai',requestedModel:'operator-test',text:'Wrong provider',status:'completed'});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mhModel').options).toHaveLength(3);
+    h.el('#mhModel').value = 'gemini/operator-test';
+    h.el('#mhPrompt').value = 'Fixture only';
+    await h.submit();
+    expect(JSON.parse(api.mock.calls[1]?.[1].body)).toEqual({provider:'gemini',model:'operator-test',input:'Fixture only'});
+    expect(h.el('#mhState').textContent).toBe('mhUnknownOutcome');
+    expect(h.el('#mhResponse').textContent).toBe('mhNoResult');
+  });
+
   it.each([{demo:true},{key:''}])('makes no request without a live authorized context (%o)', async options => {
     const api = vi.fn(), h = harness(api,options);
     await h.load();

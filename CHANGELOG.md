@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extended the default-off [Model Hub text preview](docs/guides/model-hub-text-preview.md) with native Anthropic Messages and Gemini GenerateContent adapters, provider-specific allowlists, and provider-labeled Dashboard selection. Local protocol contracts only; no live provider, pricing, or production qualification claim.
+
 - Added opt-in [Agent Token Intelligence](docs/guides/token-intelligence.md): authenticated usage-only ingestion, tenant-scoped summaries, bounded SQLite retention, and a live dashboard. Coverage is limited to observed sources.
 
 - Added experimental independently signed Admission and Recovery Anchor budget reservations before original group commit. [Operator settings](docs/v18/admission-original-reservation.md)

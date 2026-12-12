@@ -1884,13 +1884,21 @@ async function mhLoad() {
     const body = await api('/ai/models', { redirect:'error', signal:op.signal });
     if (mh.listCall !== op) return;
     if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
-    mh.models = [...new Set(body.models.slice(0, 256).filter(m => m?.provider === 'openai' && m.verification === 'operator-configured'
-      && Array.isArray(m.modalities) && m.modalities.includes('text') && typeof m.id === 'string' && m.id.length <= 128 && m.id.length > 0).map(m => m.id))];
+    const catalog = new Map();
+    const names = new Map([['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini']]);
+    for (const m of body.models.slice(0, 48)) {
+      if (!names.has(m?.provider) || m.verification !== 'operator-configured' ||
+          !Array.isArray(m.modalities) || !m.modalities.includes('text') ||
+          typeof m.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(m.id)) continue;
+      const key = m.provider + '/' + m.id;
+      catalog.set(key, {key, id:m.id, provider:m.provider, label:names.get(m.provider) + ' · ' + m.id});
+    }
+    mh.models = [...catalog.values()];
     mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
     const nodes = [new Option(t('mhNoModel'), '')];
-    for (const id of mh.models) nodes.push(new Option(id, id));
+    for (const entry of mh.models) nodes.push(new Option(entry.label, entry.key));
     $('#mhModel').replaceChildren(...nodes);
-    $('#mhModel').value = mh.models.includes(selected) ? selected : mh.models.length === 1 ? mh.models[0] : '';
+    $('#mhModel').value = catalog.has(selected) ? selected : mh.models.length === 1 ? mh.models[0].key : '';
   } catch (e) {
     if (mh.listCall === op) mh.status = e.status === 401 || e.status === 403 ? 'mhDenied' : e.status === 404 ? 'mhUnavailable' : 'mhListError';
   } finally {
@@ -1900,17 +1908,18 @@ async function mhLoad() {
 }
 async function mhSend(event) {
   event.preventDefault();
-  const model = $('#mhModel').value, input = $('#mhPrompt').value;
-  if (window.__MCP_GATEWAY_DEMO__ || !getKey() || mh.request || mh.listCall || !mh.models.includes(model)) return;
+  const selection = mh.models.find(entry => entry.key === $('#mhModel').value), input = $('#mhPrompt').value;
+  if (window.__MCP_GATEWAY_DEMO__ || !getKey() || mh.request || mh.listCall || !selection) return;
+  const {provider, id:model} = selection;
   if (!input.trim() || mhEncoder.encode(input).byteLength > MH_MAX_BYTES) { mh.status = 'mhInvalid'; mhRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(() => op.abort(), 90000);
   mh.request = op; mh.status = 'mhWaiting'; mh.result = null; mhRender();
   try {
     const body = await api('/ai/inference', { method:'POST', redirect:'error', signal:op.signal, headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({provider:'openai',model,input}) });
+      body:JSON.stringify({provider,model,input}) });
     if (mh.request !== op) return;
-    if (body?.provider !== 'openai' || body.requestedModel !== model || typeof body.text !== 'string' ||
+    if (body?.provider !== provider || body.requestedModel !== model || typeof body.text !== 'string' ||
       !['completed','incomplete'].includes(body.status)) {
       mh.status = 'mhUnknownOutcome'; return;
     }
