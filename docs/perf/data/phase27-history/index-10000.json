@@ -1,0 +1,30 @@
+{
+  "records": 10000,
+  "prefixCount": 1024,
+  "host": "AMD EPYC 9V74 80-Core Processor",
+  "node": "v24.22.3",
+  "openssl": "3.5.9",
+  "commit": "02e446bdd067a01b60af9f9eb4cbd36d15362f79",
+  "retained": {
+    "format": 3,
+    "sequence": 10000,
+    "segments": 36,
+    "manifest": "e7914aca8ae2872bcb76465853c113deafe032d2bfd2a90057342c722fbcb49c"
+  },
+  "prefixBytes": 5619712,
+  "successorBytes": 49262592,
+  "stage": {
+    "wallMs": 15885.365790000002,
+    "cpuMs": 15975.924
+  },
+  "replay": {
+    "wallMs": 4540.516087,
+    "cpuMs": 4610.425
+  },
+  "lookupWithKeyHashAndAssertions": {
+    "wallMs": 23.781592999999702,
+    "cpuMs": 35.058
+  },
+  "processPeakRssKiBOnLinux": 275576,
+  "scope": "Offline signed V2 prefix and V3 continuation. Fixture retains the pin locally. No live writer or independent custody."
+}

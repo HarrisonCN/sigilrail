@@ -1,12 +1,12 @@
 /** Offline signed-history projection. No admission, activation, or startup authorization. */
-import { closeSync, fsyncSync, lstatSync, openSync, writeFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { z } from 'zod';
 import { executionAdmissionFloorV2, MAX_V2_ADMISSIONS, type ExecutionAdmissionFloor } from './execution-admission.js';
 import { readExecutionAdmissionV2CheckpointEntries, readExecutionAdmissionV2IndexEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
-import { readDetachedArchive } from './execution-admission-archive.js';
+import { copyDetachedArchive } from './execution-admission-archive.js';
 import { canonical } from './pq-documents.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -146,10 +146,7 @@ export function stageAdmissionCheckpointIndex(
   }
   const priorPin = persistentAdmissionRootPin(previous);
   // Same bounded private snapshot as detached archives; refuses any SQLite sidecars.
-  const snapshot = readDetachedArchive(retained);
-  const target = databasePath(candidate, true);
-  const fd = openSync(target, 'r+');
-  try { writeFileSync(fd, snapshot); fsyncSync(fd); } finally { closeSync(fd); }
+  copyDetachedArchive(retained, candidate);
   return project(candidate, history, priorPin, previous.head);
 }
 
