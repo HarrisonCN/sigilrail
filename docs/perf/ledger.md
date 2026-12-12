@@ -330,3 +330,15 @@ All eight reports observed the exact Anchor floor. Their counted upstream effect
 Reproduce each side from its recorded revision with Node 24 and the lockfile. Set `SIGILRAIL_ANCHORED_BENCH_RESERVE=1` for the candidate. Use `node bench/h2-strict-concurrent.mjs --mode open --rate 8 --concurrency 4 --samples 16 --admission group --trace --out ./run.json`. For closed-loop use `--mode closed` and omit the rate. Each invocation requires a new output file.
 
 The follow-up at `a9dc093` counts all four original slots together. While one singleton owns the floor, three requests can wait. A full two-original batch still admits at most two waiters. The first closed-width-four run and a separate repeat both completed 32/32 with 16 Connect and 16 GraphQL effects, zero refusals, zero drops and an exact independently confirmed floor. Open 2/s completed 32/32. Open 8/s completed 30/32, with two offers dropped by the driver and no server refusals. The raw files are `singleton-closed` and `final-*` in the same data directory. These runs used the original challenge budget and existing final authorization. They exercise one tenant and one Gateway.
+
+### OMNIGATE SDK HTTP and Universal Key preview
+
+Source baseline: [611e446](https://github.com/HarrisonCN/sigilrail/tree/611e446488ade796d7bbfb1788f66180efffd070).
+The SDK projection and key issuer use the original Model Hub outbound budget.
+No new end-to-end throughput or savings claim. An isolated dual-adapter
+browser/SDK run verifies actual dispatch counts, not load or tail latency.
+The unmodified Node 24.24.0 linux-x64 cold-start gate passed (five subprocesses
+per profile, key issuer disabled by default). Opt-in call costs include two
+bounded authenticated SQLite snapshot reads and the existing Gateway
+rate/admission handling. An enabled/disabled paired runtime comparison with
+matched policy and history is still necessary before production adoption.

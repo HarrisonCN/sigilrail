@@ -61,6 +61,24 @@ program.command('init-model-hub-vault')
     }
   });
 
+program.command('init-universal-model-keys')
+  .description('Initialize a new private Universal Model Key database without overwriting an existing file')
+  .requiredOption('-c, --config <path>', 'Path to the Universal Model Key configuration')
+  .action(async ({config}: {config:string}) => {
+    try {
+      const cfg = await loadConfig(config);
+      if (!cfg.modelHub?.universalKeys) throw new Error();
+      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub.js');
+      assertModelHubSecretIsolation(cfg);
+      const {UniversalModelKeys} = await import('./secrets/universal-model-keys.js');
+      UniversalModelKeys.open(cfg.modelHub.universalKeys,true).clear();
+      console.log('Initialized Universal Model Key store');
+    } catch {
+      console.error('Could not initialize a new Universal Model Key store; check configuration, key and private directory. Existing files are not overwritten.');
+      process.exitCode = 1;
+    }
+  });
+
 // ─── start ────────────────────────────────────────────────────────────────────
 
 program

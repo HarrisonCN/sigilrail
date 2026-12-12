@@ -70,7 +70,7 @@ an assertion of model entitlement.
 | Live vendor availability, pricing, paid calls | Unverified; no live accounts used |
 | Official Python and JavaScript SDKs | Tested with JS 7.74.0 and Python 3.68.0 for list, Chat, Responses and ambiguous outcome in the local fixture |
 | Cherry Studio, Chatbox, Open WebUI, LobeChat, NextChat, Cline and Roo Code | Unverified, not listed as compatible |
-| `sk-si-` issuance, rotation, scoped export and Public Base URL | Pending; the existing named key is not a Universal API Key |
+| `sk-si-` issuance, rotation and scoped export | See the separately optional [local issuer](universal-model-keys.md); no remote Public Base URL |
 | Native streams, token ledger settlement, budgets, strict execution, and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed

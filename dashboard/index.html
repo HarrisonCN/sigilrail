@@ -592,7 +592,8 @@ tbody tr:hover { background: var(--surface-2); }
   <section class="view" id="view-models" role="tabpanel" aria-labelledby="tab-models">
     <div class="page-head">
       <div><h1 data-i18n="mhTitle">AI Model Hub</h1><p data-i18n="mhIntro">Run one text request against an operator-configured model.</p></div>
-      <button class="btn sm" type="button" id="mhRefresh" data-i18n="refresh">Refresh</button>
+      <div class="row"><button class="btn sm" type="button" id="ukOpen" data-i18n="ukTitle">Universal API Keys</button>
+      <button class="btn sm" type="button" id="mhRefresh" data-i18n="refresh">Refresh</button></div>
     </div>
     <aside class="mh-banner">
       <b data-i18n="mhExperimental">Experimental · text only</b>
@@ -634,6 +635,51 @@ tbody tr:hover { background: var(--surface-2); }
           <button id="mcRefresh" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
         </div>
       </form>
+    </div>
+  </section>
+
+  <section class="view" id="view-universal-keys" aria-labelledby="ukTitle">
+    <div class="page-head"><h1 id="ukTitle" tabindex="-1" data-i18n="ukTitle">Universal API Keys</h1>
+      <button class="btn sm" id="ukBack" type="button" data-i18n="ukBack">Back to Model Hub</button></div>
+    <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. Limits below apply to this process; there is no spending cap.</p></aside>
+    <p id="ukStatus" class="mh-state muted" role="status" aria-live="polite"></p>
+    <div class="mh-grid">
+      <div class="card">
+        <h2 data-i18n="ukGrant">Model permissions</h2>
+        <form id="ukForm" class="mh-form" autocomplete="off">
+          <label><span data-i18n="ukModels">Configured model aliases (select up to 16)</span><select id="ukModels" class="input" multiple size="5" required></select></label>
+          <div class="grid two">
+            <label><span data-i18n="ukExpiry">Valid for (minutes)</span><input id="ukExpiry" class="input" type="number" min="1" max="1440" value="60" required></label>
+            <label><span>RPM</span><input id="ukRpm" class="input" type="number" min="1" max="6" value="2" required></label>
+            <label><span data-i18n="ukConcurrency">Concurrency</span><input id="ukConcurrency" class="input" type="number" min="1" max="2" value="1" required></label>
+          </div>
+          <button id="ukCreate" class="btn primary" type="submit" disabled data-i18n="ukCreate">Create API key</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2 data-i18n="ukManage">Your keys</h2>
+        <ul id="ukList" class="stream rows"></ul>
+        <button id="ukRefresh" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
+      </div>
+    </div>
+    <div id="ukOnce" class="card mc-card" hidden>
+      <h2 data-i18n="ukOnce">Copy your key now</h2>
+      <p class="muted" data-i18n="ukRisk">This secret cannot be retrieved again. Do not share it. A copy can remain in your system clipboard.</p>
+      <input id="ukSecret" class="input mono" aria-labelledby="ukTitle" type="password" readonly autocomplete="off" spellcheck="false">
+      <div class="row"><button id="ukCopyKey" class="btn primary" type="button" data-i18n="ukCopyKey">Copy secret</button>
+        <button id="ukReveal" class="btn sm" type="button" data-i18n="ukReveal">Show or hide</button>
+        <button id="ukTest" class="btn sm" type="button" data-i18n="ukTest">Test model catalog</button>
+        <button id="ukDone" class="btn ghost" type="button" data-i18n="ukDone">Clear secret</button></div>
+    </div>
+    <div class="card mc-card">
+      <h2 data-i18n="ukExport">Export Center</h2>
+      <p class="muted" data-i18n="ukExportHelp">Templates contain placeholders only. Explicitly enter this Gateway’s loopback Base URL to include it; no public address is inferred.</p>
+      <div class="mh-form">
+        <label><span>Base URL</span><input class="input" id="ukBase" type="url" autocomplete="off" placeholder="http://127.0.0.1:4000/v1"></label>
+        <label><span data-i18n="ukFormat">Format</span><select class="input" id="ukFormat"><option>Base URL</option><option>JSON</option><option>YAML</option><option>.env</option><option>cURL</option><option>Python SDK</option><option>TypeScript SDK</option><option>Model Catalog</option></select></label>
+        <textarea id="ukExportData" class="input mono" readonly aria-label="Export" autocomplete="off" rows="5"></textarea>
+        <button class="btn sm" id="ukCopyExport" type="button" data-i18n="ukCopyExport">Copy template</button>
+      </div>
     </div>
   </section>
 
@@ -889,6 +935,41 @@ const I18N = {
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
     mcTitle: 'Provider keys', mcEncryptedHelp: 'Keys are encrypted in this gateway’s local store and survive restart. Saving a key does not test its validity or discover models.', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
+    ukTitle: "Universal API Keys",
+    ukBack: "Back to Model Hub",
+    ukBoundary: "Local preview. Only explicitly allowed model aliases. These process-local limits are not spending caps.",
+    ukGrant: "Model permissions",
+    ukModels: "Configured model aliases (select up to 16)",
+    ukExpiry: "Valid for (minutes)",
+    ukConcurrency: "Concurrency",
+    ukCreate: "Create API key",
+    ukManage: "Your keys",
+    ukOnce: "Copy your key now",
+    ukRisk: "This secret cannot be retrieved again. Do not share it. A copy can remain in your system clipboard.",
+    ukCopyKey: "Copy secret",
+    ukReveal: 'Show or hide', ukObserved: 'Observed tokens: {n} · missing usage: {u}',
+    ukTest: "Test model catalog",
+    ukDone: "Clear secret",
+    ukExport: "Export Center",
+    ukExportHelp: "Templates contain placeholders only. Explicitly enter this Gateway’s loopback Base URL to include it; no public address is inferred.",
+    ukFormat: "Format",
+    ukCopyExport: "Copy template",
+    ukUnavailable: "Key management is not enabled for this caller.",
+    ukLoading: "Loading keys and operator-configured aliases…",
+    ukReady: "Ready. Model aliases are not proof of provider access.",
+    ukFailure: "Could not confirm the action. Refresh before retrying.",
+    ukEmpty: "No keys yet.",
+    ukRotate: "Rotate",
+    ukRevoke: "Revoke",
+    ukConfirmRotate: "Rotate this key and immediately invalidate the old secret?",
+    ukConfirmRevoke: "Revoke this key? Previously dispatched work may still complete.",
+    ukCopyWarn: "Copy this secret to the system clipboard? Treat it like a password.",
+    ukCopied: "Copied to clipboard.",
+    ukTested: "Key authenticated successfully. No provider request was made.",
+    ukBadBase: "Enter the exact Base URL of this loopback Gateway ending in /v1.",
+    ukMetadata: "{n} attempts in this process · expires {at}",
+    ukLast: "Last dispatch: {at}",
+    ukExpired: "Expired",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
     mcConfigured: 'A key is set. Its validity has not been tested.',
@@ -967,6 +1048,41 @@ const I18N = {
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
     mcTitle: '供应商密钥', mcEncryptedHelp: '密钥加密保存在当前网关的本地存储中，重启后仍可使用。保存不代表通过供应商验证，也不会发现模型。', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
+    ukTitle: "通用 API 密钥",
+    ukBack: "返回 Model Hub",
+    ukBoundary: "仅限本机预览和显式授权的模型。此处限额按进程计量，不代表消费上限。",
+    ukGrant: "模型权限",
+    ukModels: "已配置模型别名（最多选 16 项）",
+    ukExpiry: "有效分钟数",
+    ukConcurrency: "并发",
+    ukCreate: "创建 API 密钥",
+    ukManage: "你的密钥",
+    ukOnce: "现在复制密钥",
+    ukRisk: "完整密钥无法再次读取。不要分享；系统剪贴板可能保留副本。",
+    ukCopyKey: "复制密钥",
+    ukReveal: '显示或隐藏', ukObserved: '观测 Token：{n} · 缺少用量：{u}',
+    ukTest: "测试模型目录",
+    ukDone: "清除密钥",
+    ukExport: "导出中心",
+    ukExportHelp: "模板不含真实密钥。仅在你明确填写后加入当前回环网关的 Base URL，不自动推断外网地址。",
+    ukFormat: "格式",
+    ukCopyExport: "复制模板",
+    ukUnavailable: "此身份未启用密钥管理。",
+    ukLoading: "正在读取密钥和运维配置的模型…",
+    ukReady: "可操作。配置别名不代表供应商账户已获模型权限。",
+    ukFailure: "无法确认操作结果。请刷新后再决定是否重试。",
+    ukEmpty: "还没有密钥。",
+    ukRotate: "轮换",
+    ukRevoke: "吊销",
+    ukConfirmRotate: "轮换密钥并立即使旧密钥失效？",
+    ukConfirmRevoke: "吊销这把密钥？已发出的调用仍可能完成。",
+    ukCopyWarn: "将完整密钥复制到系统剪贴板？请像密码一样保管。",
+    ukCopied: "已复制到剪贴板。",
+    ukTested: "密钥认证成功，未向供应商发起调用。",
+    ukBadBase: "填写当前本机网关的准确 Base URL，路径必须以 /v1 结尾。",
+    ukMetadata: "本进程已发起 {n} 次 · 有效期至 {at}",
+    ukLast: "最近一次派发：{at}",
+    ukExpired: "已过期",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
     mcConfigured: '已设置密钥，但未验证其有效性。',
@@ -1096,7 +1212,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 // ─── API ─────────────────────────────────────────────────────────────────────
 function getKey() { try { return sessionStorage.getItem(LS.key) || store.get(LS.key) || ''; } catch { return store.get(LS.key) || ''; } }
 function setKey(key, remember) {
-  tiReset(); mhReset(); mcReset();
+  tiReset(); mhReset(); mcReset(); ukReset();
   try { sessionStorage.removeItem(LS.key); } catch {}
   store.del(LS.key);
   if (!key) return;
@@ -1162,24 +1278,24 @@ function buildNav() {
 for (const nav of [$('#tabs'), $('#bottomNav')]) nav.addEventListener('keydown', (e) => {
   if (!['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
   e.preventDefault();
-  const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
+  const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
   const v = e.key === 'Home' ? VIEWS[0] : e.key === 'End' ? VIEWS.at(-1) : VIEWS[(i + VIEWS.length) % VIEWS.length];
   go(v); $(`[data-view="${v}"]`, nav).focus();
 });
 function markNav() {
   $$('[data-view]').forEach((b) => {
-    const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view);
+    const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.tabIndex = on ? 0 : -1;
   });
-  const active = $(`#tab-${state.view === 'tokens' ? 'overview' : state.view}`), ink = $('#tabInk');
+  const active = $(`#tab-${state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view}`), ink = $('#tabInk');
   if (active && active.offsetWidth) {
     ink.style.width = '10px';
     ink.style.transform = `translateX(${active.offsetLeft}px) scaleX(${active.offsetWidth / 10})`;
   }
 }
 function go(view, push = true) {
-  if (!VIEWS.includes(view) && view !== 'tokens') view = 'overview';
+  if (!VIEWS.includes(view) && !['tokens','universal-keys'].includes(view)) view = 'overview';
   if (view === state.view && $(`#view-${view}`).classList.contains('active')) return;
   state.view = view;
   transition(() => {
@@ -1195,6 +1311,8 @@ function go(view, push = true) {
   if (view === 'ops') loadOpsConsole();
   if (view === 'models') { mhLoad(); mcLoad(); }
   else mcReset();
+  if (view === 'universal-keys') { ukLoad(); requestAnimationFrame(() => $('#ukTitle').focus()); }
+  else ukReset();
   if (view === 'config') loadConfigEditor();
   if (view === 'connect') { renderSnippets($('#connectCard'), 'main'); loadSecurity(); }
   if (view === 'overview') requestAnimationFrame(renderCharts);
@@ -1861,7 +1979,7 @@ $('#tiFilters').addEventListener('submit', (e) => { e.preventDefault(); tiApply(
 $('#tiOpen').addEventListener('click', () => { tiFocusTarget = '#tiDetailTitle'; go('tokens'); });
 $('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('overview'); });
 window.addEventListener('storage', (event) => {
-  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); mcReset(); if (state.view === 'models') { mhLoad(); mcLoad(); } }
+  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); mcReset(); if (state.view === 'models') { mhLoad(); mcLoad(); } else if (state.view === 'universal-keys') ukLoad(); }
 });
 
 // ─── AI Model Hub (experimental, operator-configured text only) ───────────────
@@ -2082,6 +2200,155 @@ $('#mcProvider').addEventListener('change', () => { $('#mcSecret').value = ''; m
 $('#mcSecret').addEventListener('input', mcRender);
 window.addEventListener('pagehide', mcReset);
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
+
+// ─── Universal model keys (local preview) ─────────────────────────────────────
+const uk = {ready:false,op:null,models:[],keys:[],secret:null,timer:null,status:'ukUnavailable'};
+const ukAlias = /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ukId = /^[a-f0-9-]{36}$/;
+function ukStatus(message) { uk.status = message; $('#ukStatus').textContent = t(message); }
+function ukClear() {
+  clearTimeout(uk.timer); uk.timer = null; uk.secret = null;
+  $('#ukSecret').value = ''; $('#ukSecret').type='password'; $('#ukOnce').hidden = true;
+}
+function ukReset() {
+  uk.op?.abort(); uk.op = null; uk.ready = false; uk.models = []; uk.keys = [];
+  ukClear(); $('#ukBase').value = ''; ukRender(); ukStatus('ukUnavailable');
+}
+function ukRender() {
+  const panel = $('#ukList');
+  const current = new Set(Array.from($('#ukModels').selectedOptions, e => e.value));
+  $('#ukModels').replaceChildren(...uk.models.map(model => new Option(model,model,false,current.has(model))));
+  const locked = !uk.ready || !!uk.op;
+  for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency']) $('#'+id).disabled = locked;
+  $('#ukRefresh').disabled = !!uk.op || !!window.__MCP_GATEWAY_DEMO__;
+  panel.replaceChildren();
+  if (uk.ready && !uk.keys.length) {
+    const row = document.createElement('li'); row.textContent = t('ukEmpty'); panel.append(row);
+  }
+  for (const key of uk.keys) {
+    const row = document.createElement('li');
+    const card = document.createElement('div'), label = document.createElement('b');
+    label.className = 'mono'; label.textContent = key.models.join(', ');
+    label.style.overflowWrap = 'anywhere';
+    const meta = document.createElement('p'); meta.className = 'muted';
+    meta.textContent = key.expiresAt <= Date.now() ? t('ukExpired') :
+      t('ukMetadata',{n:key.localAttempts,at:new Date(key.expiresAt).toLocaleString(lang)});
+    if (key.lastUsedAt) meta.textContent += ' · ' + t('ukLast',{at:new Date(key.lastUsedAt).toLocaleString(lang)});
+    const observed = document.createElement('p'); observed.className='muted';
+    observed.textContent=t('ukObserved',{n:Number.isSafeInteger(key.observedTokens)?key.observedTokens:t('tiUnknown'),u:key.unknownUsageAttempts ?? 0});
+    const actions = document.createElement('div'); actions.className='row';
+    for (const mode of ['Rotate','Revoke']) {
+      const button = document.createElement('button'); button.className='btn sm'; button.type='button';
+      button.textContent=t('uk'+mode); button.disabled=locked || (mode==='Rotate' && key.expiresAt<=Date.now());
+      button.addEventListener('click',()=>ukMutate(mode,key)); actions.append(button);
+    }
+    card.append(label,meta,observed,actions); row.append(card); panel.append(row);
+  }
+  ukExport();
+}
+function ukSafeBase() {
+  const value = $('#ukBase').value.trim();
+  if (!value) return null;
+  try {
+    const base = new URL(value);
+    return base.protocol==='http:' && base.hostname==='127.0.0.1' && base.origin===location.origin &&
+      base.pathname==='/v1' && !base.username && !base.password && !base.search && !base.hash ? base.href : null;
+  } catch { return null; }
+}
+function ukExport() {
+  const base = ukSafeBase() ?? '<SIGILRAIL_BASE_URL>';
+  const model = Array.from($('#ukModels').selectedOptions, e=>e.value)[0] ?? '<AUTHORIZED_MODEL_ALIAS>';
+  const placeholder = '<SIGILRAIL_API_KEY>';
+  let value = '';
+  switch ($('#ukFormat').value) {
+    case 'Base URL': value = base; break;
+    case 'JSON': value = JSON.stringify({base_url:base,api_key:placeholder,model},null,2); break;
+    case 'YAML': value = 'base_url: '+JSON.stringify(base)+'\napi_key: '+JSON.stringify(placeholder)+'\nmodel: '+JSON.stringify(model); break;
+    case '.env': value = 'SIGILRAIL_BASE_URL='+JSON.stringify(base)+'\nSIGILRAIL_API_KEY='+JSON.stringify(placeholder); break;
+    case 'cURL': value = 'curl '+JSON.stringify(base+'/models')+' -H "Authorization: Bearer '+placeholder+'"'; break;
+    case 'Python SDK': value = 'from openai import OpenAI\nclient = OpenAI(base_url='+JSON.stringify(base)+', api_key='+JSON.stringify(placeholder)+', max_retries=0)\nprint(client.models.list())'; break;
+    case 'TypeScript SDK': value = 'import OpenAI from "openai";\nconst client = new OpenAI({ baseURL: '+JSON.stringify(base)+', apiKey: '+JSON.stringify(placeholder)+', maxRetries: 0 });\nconsole.log(await client.models.list());'; break;
+    case 'Model Catalog': value = JSON.stringify({selected_configured_aliases:Array.from($('#ukModels').selectedOptions,e=>e.value)},null,2); break;
+  }
+  $('#ukExportData').value = value;
+}
+function ukReadRows(list) {
+  if (!Array.isArray(list?.keys) || list.keys.length>8) throw Error();
+  return list.keys.filter(row=>ukId.test(row?.id ?? '') && Number.isSafeInteger(row?.expiresAt) &&
+    Number.isSafeInteger(row?.localAttempts) && Array.isArray(row?.models) &&
+    row.models.length<=16 && row.models.every(m=>typeof m==='string' && ukAlias.test(m)));
+}
+async function ukLoad() {
+  if (uk.op || state.view !== 'universal-keys') return;
+  if (window.__MCP_GATEWAY_DEMO__ || !getKey()) { ukReset(); return; }
+  const op = new AbortController(); uk.op=op; ukStatus('ukLoading'); ukRender();
+  const timer = setTimeout(()=>op.abort(),8000);
+  try {
+    const keys = await api('/ai/keys',{redirect:'error',signal:op.signal});
+    const models = await api('/ai/models',{redirect:'error',signal:op.signal});
+    if (uk.op!==op) return;
+    if (!Array.isArray(models?.models) || models.models.length>128) throw Error();
+    uk.models = models.models.map(m=>m?.provider+'/'+m?.id).filter(m=>ukAlias.test(m));
+    uk.keys = ukReadRows(keys);
+    uk.ready=true; ukStatus('ukReady');
+  } catch (e) {
+    if (uk.op===op) { uk.ready=false; uk.keys=[]; uk.models=[]; ukStatus([401,403,404].includes(e.status)?'ukUnavailable':'ukFailure'); }
+  } finally { clearTimeout(timer); if (uk.op===op) { uk.op=null; ukRender(); } }
+}
+async function ukMutate(mode,key) {
+  if (!uk.ready || uk.op || state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__) return;
+  if (key && !confirm(t('ukConfirm'+mode))) return;
+  const models = key?.models ?? Array.from($('#ukModels').selectedOptions,e=>e.value);
+  const grant = {models,ttlSeconds:60*Number($('#ukExpiry').value),rpm:Number($('#ukRpm').value),concurrency:Number($('#ukConcurrency').value)};
+  if (mode!=='Revoke' && (!models.length || models.length>16)) { ukStatus('ukFailure'); return; }
+  ukClear();
+  const op = new AbortController(); uk.op=op; ukStatus('ukLoading'); ukRender();
+  const endpoint = '/ai/keys'+(key ? '/'+encodeURIComponent(key.id)+(mode==='Rotate'?'/rotate':''):'');
+  const timer = setTimeout(()=>op.abort(),8000);
+  try {
+    const out = await api(endpoint,{redirect:'error',signal:op.signal,method:mode==='Revoke'?'DELETE':'POST',
+      ...(mode==='Create'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(grant)}:{})});
+    if (uk.op!==op) return;
+    if (mode!=='Revoke') {
+      if (!/^sk-si-[A-Za-z0-9_-]{43}$/.test(out?.apiKey ?? '')) throw Error();
+      uk.secret=out.apiKey; $('#ukSecret').value=out.apiKey; $('#ukOnce').hidden=false;
+      uk.timer=setTimeout(ukClear,60000);
+    }
+    uk.op=null; await ukLoad();
+  } catch {
+    if (uk.op===op) { uk.ready=false; ukStatus('ukFailure'); }
+  } finally { clearTimeout(timer); if (uk.op===op) { uk.op=null; ukRender(); } }
+}
+$('#ukForm').addEventListener('submit',e=>{ e.preventDefault(); ukMutate('Create'); });
+$('#ukOpen').addEventListener('click',()=>go('universal-keys'));
+$('#ukBack').addEventListener('click',()=>go('models'));
+$('#ukDone').addEventListener('click',ukClear);
+$('#ukReveal').addEventListener('click',()=>{ if (uk.secret) $('#ukSecret').type=$('#ukSecret').type==='password'?'text':'password'; });
+$('#ukRefresh').addEventListener('click',ukLoad);
+for (const id of ['ukModels','ukBase','ukFormat']) $('#'+id).addEventListener('input',ukExport);
+$('#ukCopyExport').addEventListener('click',async()=>{
+  if (!ukSafeBase() && $('#ukBase').value.trim()) return ukStatus('ukBadBase');
+  if (window.__MCP_GATEWAY_DEMO__) return;
+  try { await navigator.clipboard.writeText($('#ukExportData').value); ukStatus('ukCopied'); }
+  catch { ukStatus('ukFailure'); }
+});
+$('#ukCopyKey').addEventListener('click',async()=>{
+  if (!uk.secret || !confirm(t('ukCopyWarn'))) return;
+  try { await navigator.clipboard.writeText(uk.secret); ukStatus('ukCopied'); } catch { ukStatus('ukFailure'); }
+});
+$('#ukTest').addEventListener('click',async()=>{
+  const base = ukSafeBase(), token = uk.secret;
+  if (!base || !token) return ukStatus('ukBadBase');
+  try {
+    const result = await fetch(base+'/models',{headers:{authorization:'Bearer '+token},redirect:'error',
+      cache:'no-store',signal:AbortSignal.timeout(6000)});
+    if (state.view!=='universal-keys' || uk.secret!==token) return;
+    if (!result.ok || !Array.isArray((await result.json()).data)) throw Error();
+    ukStatus('ukTested');
+  } catch { if (state.view==='universal-keys' && uk.secret===token) ukStatus('ukFailure'); }
+});
+window.addEventListener('pagehide',ukReset);
+// No minted key is given to setKey(), browser storage or a generated template.
 
 // ─── End temporary provider credentials ──────────────────────────────────────
 // ─── Overview rendering ──────────────────────────────────────────────────────
@@ -2787,6 +3054,7 @@ async function reloadAll() {
   startLive(); tiSchedule();
   if (state.view === 'models' && mh.dirty) mhLoad();
   if (state.view === 'models' && mc.dirty) mcLoad();
+  if (state.view === 'universal-keys' && !uk.ready) ukLoad();
   if (state.view === 'playground') { delete $('#pgMain').dataset.built; renderPlayground($('#pgMain'), 'main'); }
   if (state.view === 'history') loadHistory();
 }

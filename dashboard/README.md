@@ -37,6 +37,7 @@ reopen it any time from the **?** button.
 | **Servers** | One card per upstream server: status, transport, last ping, tools (click to try one), last error and next retry, **Reconnect** |
 | **Playground** | The same schema-driven tool runner as the guide, with search and *copy as curl* |
 | **Model Hub** | Experimental single-turn OpenAI text, using models explicitly configured by an operator and only available to authorized Gateway credentials |
+| **Universal API Keys** | Within Model Hub: real key issuance, scoped model permissions, rotation/revocation and placeholder exports for an [opt-in local issuer](../docs/guides/universal-model-keys.md) |
 | **History** | `GET /api/v1/requests` with server / tool / client / result / via / kind filters and cursor paging (audit log when enabled) |
 | **Operations** | 14.8: cluster status (generations, data planes, regions, edges, plugin circuits, DLQ), call traces step by step with denial explanations, 15.1 lineage lookup (request id / correlation id) and cost rollup (**Lineage & costs** tab), incident timeline with filters, troubleshooting wizard with a redacted shareable report. Operators and console viewers (`controlPlane.console.viewers`); see [operations console](../docs/guides/operations-console.md) |
 | **Connect** | The client snippets from the guide |

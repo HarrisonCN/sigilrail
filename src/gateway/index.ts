@@ -194,6 +194,7 @@ export class Gateway {
    */
   faults?: Partial<Record<ReloadPhase, () => void>>;
   private modelProviderCredentials?: ProviderCredentialStore;
+  private universalModelKeys?: import('../secrets/universal-model-keys.js').UniversalModelKeys;
   /** Developer portal keys (3.8). */
   readonly portal: PortalStore;
   /** Peer gateways (3.6). */
@@ -298,6 +299,7 @@ export class Gateway {
   async start(): Promise<void> {
     return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
       this.modelProviderCredentials?.clear();
+      this.universalModelKeys?.clear();
       await this.stopWorkloadAudit?.();
       throw error;
     }));
@@ -308,6 +310,10 @@ export class Gateway {
     if (this.config.modelHub) {
       this.installed.load();
       assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
+      if (this.config.modelHub.universalKeys) {
+        const {UniversalModelKeys} = await import('../secrets/universal-model-keys.js');
+        this.universalModelKeys = UniversalModelKeys.open(this.config.modelHub.universalKeys);
+      }
       if (this.config.modelHub.credentialManagement?.mode === 'encrypted-local') {
         const { EncryptedModelHubCredentials } = await import('../secrets/model-hub-vault.js');
         this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub);
@@ -710,10 +716,15 @@ export class Gateway {
       const sdkCatalog = this.config.modelHub.openaiCompatibleCatalog ? express.Router({caseSensitive:true, strict:true}) : undefined;
       const sdkInference = this.config.modelHub.openaiCompatibleInference
         ? await import('./omnigate-inference.js') : undefined;
+      const keyModule = this.universalModelKeys ? await import('../secrets/universal-model-keys.js') : undefined;
       this.app.use('/api/v1/ai', createModelHubRouter({
         config: () => this.config,
         active: () => !this.stopping,
         managedCredentials: this.modelProviderCredentials,
+        ...(this.universalModelKeys && keyModule ? {keys:{
+          store:this.universalModelKeys, module:keyModule,
+          resolveClient:id=>this.router!.resolveClient(id), lockout:()=>this.router!.lockout(),
+        }} : {}),
         authenticate: this.router.authenticate,
         takeRateLimit: req => this.router!.takeRateLimit(req),
         admit: this.admitFor('rest'),
@@ -1072,6 +1083,7 @@ export class Gateway {
 
   private async _stop(): Promise<void> {
     this.modelProviderCredentials?.clear();
+    this.universalModelKeys?.clear();
     logger.info('Shutting down mcp-gateway...');
     this.overload.close();
     await this.dataPlane?.stop();

@@ -1,0 +1,103 @@
+# Universal API Keys (local preview)
+
+The optional Model Hub issuer creates `sk-si-` bearer credentials with 256 random
+bits. They are **model credentials**, not Gateway administrator, MCP, A2A,
+workload, Agent, tenant or project credentials. They work only on the four
+SDK model routes, under the active named issuer's current authorization.
+A Gateway login credential is still required to manage its delegated keys.
+
+## Enable
+
+Set up the [local SDK inference routes](omnigate-phase-ii.md) and provider
+secret sources first. The gateway must bind to literal `127.0.0.1` and use the
+default MCP and OpenAI bridge mounts. Choose a uniquely named caller listed in
+one or more provider `clientIds` allowlists. Add this object under `modelHub`:
+
+```yaml
+universalKeys:
+  file: /path/to/private/sigilrail-model-keys.sqlite
+  storeId: d66f34a2-153b-4516-8a17-4ec63b18af49
+  integrityKeyEnv: SIGILRAIL_UNIVERSAL_KEYS_MAIN
+  issuerClientIds:
+    - key:my-model-caller
+```
+
+Generate your own store UUID and inject a separate, 32-byte random,
+unpadded Base64URL secret into that environment variable. Use a private
+directory (0700) and an explicitly provisioned store; the CLI creates the file
+with private permissions and refuses an existing file. Do not put that secret
+in configuration, a provider field or an MCP environment.
+
+```sh
+sigilrail init-universal-model-keys --config /path/to/sigilrail.yml
+```
+
+Then start the gateway with the same configuration. The integrity key and
+database are required at each restart. No stdio peers, generic secret providers
+or non-local/unsupported governance modes are allowed by this preview.
+To remove it, omit `universalKeys` and restart. Keep the database private until
+the retention decision is made; removing the option does not delete files.
+
+## API and Dashboard
+
+In **Model Hub → Universal API Keys**, choose model aliases, expiry, RPM and
+concurrency, then create the key. It is returned only on creation or rotation.
+The page keeps this key in temporary view state for at most 60 seconds, clears it
+on exit, and does not set it as a Dashboard login key or store it in browser
+storage. Copying it explicitly writes to your clipboard. If a submission outcome
+is uncertain, refresh the list rather than repeating the request blindly.
+
+| Method and path | Request and result |
+| --- | --- |
+| `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2). Returns 201 with `key` metadata and one-time `apiKey`. |
+| `GET /api/v1/ai/keys` | Metadata only, scoped to the current issuer. Includes process-local attempt count, last dispatch time and known provider-reported token samples. |
+| `POST /api/v1/ai/keys/:id/rotate` | No body. Atomically invalidates the old bearer, preserves permissions, expiry and process-local limits, and returns a new bearer once. |
+| `DELETE /api/v1/ai/keys/:id` | No body. Revokes the named issuer's key; 204 if removed. Does not stop already submitted provider work. |
+
+Exports for Base URL, JSON, YAML, .env, cURL, Python, TypeScript and selected
+configured model aliases use placeholders, never a provider credential or full
+delegated key. The URL must explicitly match the current loopback deployment;
+the app does not infer a public URL from browser origin, Docker internals or
+Host headers. The **Test model catalog** control uses the one-time key for a
+read-only auth check. It makes no provider request or entitlement claim.
+
+### Authorization and storage
+
+- Activation requires both the stored grant and the issuer's current named
+  Gateway identity, credential digest binding, model allowlist and expiry.
+  The caller may not use a delegated key on management, native Model Hub or
+  other Gateway routes. Changing a parent key invalidates the prior delegations.
+- SHA-256 verifiers are irreversible; the high entropy prevents offline search.
+  A separately provisioned HMAC authenticates the bounded SQLite snapshot and
+  parent binding. The file has a single private POSIX writer and durable local
+  transactions. The implementation detects alteration, not restoration of a
+  whole previously valid snapshot with the same integrity key. Do not restore
+  old SQLite snapshots into service; reinitialize under separate custody and
+  reissue keys after an uncertain restore.
+- Up to eight keys per issuer and 64 active keys total; the Dashboard does not
+  add providers or widen permissions. Child RPM/concurrency are in-process and
+  **additional** to issuer/global limits. They are not TPM, cost budgets, or
+  distributed enforcement. The clock must be trustworthy.
+- The process-local key usage display sums only known normalized provider
+  token samples. It counts missing usage separately, does not include pending
+  calls in those totals, and resets at restart. There is no cost calculation or
+  persistent Token Intelligence ledger settlement.
+
+### Integration evidence
+
+The 393 px Dashboard harness uses real browser HTTP, Gateway, private SQLite
+and two HTTP fixtures linked through the compiled OpenAI and Anthropic adapters.
+It verifies creation, allowed model catalog, a shared delegated key across both
+adapters, redacted export, atomic rotation and revocation. No real account or
+paid request was used. It also tests Python SDK 3.68.0 and JavaScript SDK 7.74.0 with the same delegated
+key. Reproduce after `npm run build` with `node scripts/omnigate/universal-keys-smoke.mjs
+/path/to/playwright-core/index.mjs /path/to/chromium /path/to/openai/index.mjs`
+and make the Python SDK importable by `python3`.
+
+| Clients or deployment | Verified status |
+| --- | --- |
+| Custom REST on loopback | Tested with delegated bearer on catalogue and both adapter paths |
+| Official Python and JavaScript SDKs | Scoped key tested in local dual-adapter fixture; Python Chat and JS Responses |
+| Cherry Studio, Chatbox, Open WebUI, LobeChat, NextChat, Cline, Roo Code | Not tested; no uniform paste string or compatibility claimed |
+| LAN, proxy, Docker ingress, VPS, HTTPS domain | Not enabled by this feature; deployment guardrails preserved |
+| Streaming, embedding, media, Agent/workflow, tenant/project and monetary budgets | Pending; unsupported options fail closed |
