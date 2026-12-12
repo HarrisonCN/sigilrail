@@ -43,6 +43,32 @@ program
   .description('Sigilrail (formerly mcp-gateway): the security gateway for AI agents, MCP and A2A')
   .version(VERSION);
 
+program.command('setup-local')
+  .description('Start the one-time browser setup for a new private loopback Gateway')
+  .option('--directory <path>', 'New private setup directory', join(homedir(),'.sigilrail-local'))
+  .action(async ({directory}: {directory:string})=>{
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      console.error('Local setup requires an interactive, private terminal.');
+      process.exitCode=1;return;
+    }
+    if (resolveConfigPath() || ['MCP_GATEWAY_HOST','MCP_GATEWAY_PORT','MCP_GATEWAY_REDIS_URL','MCP_GATEWAY_API_KEYS'].some(k=>process.env[k]?.trim())) {
+      console.error('An existing Gateway configuration or deployment override was found. Local setup will not change it.');
+      process.exitCode=1;return;
+    }
+    try {
+      const {beginLocalBootstrap}=await import('./setup/local-bootstrap.js');
+      const setup=await beginLocalBootstrap(directory);
+      console.log('Open the local setup page: '+setup.url);
+      console.log('One-time terminal code: '+setup.code);
+      const path=await setup.result;
+      console.log('Local Gateway configuration: '+JSON.stringify(path));
+      console.log('Start with sigilrail start --config <configuration path above>, then open http://127.0.0.1:4000/dashboard.');
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Local setup failed.');
+      process.exitCode=1;
+    }
+  });
+
 program.command('init-model-hub-vault')
   .description('Initialize a new, empty private Model Hub credential database; never overwrites an existing file')
   .requiredOption('-c, --config <path>', 'Path to the encrypted-local Model Hub configuration')

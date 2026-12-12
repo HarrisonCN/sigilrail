@@ -119,7 +119,8 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     output.on('line', line => { if (JSON.parse(line).event === 'lookup') calls++; });
     const dir = f.directory('runtime'), file = join(dir, 'settings.json'), config = join(dir, 'gateway.json');
     const evidenceFile = join(dir, 'workload-evidence.sqlite');
-    const gatewayPort = await port(), base = 'http://127.0.0.1:' + gatewayPort, upstreamOrigin = 'http://127.0.0.1:' + upstreamPort;
+    const upstreamOrigin = 'http://127.0.0.1:' + upstreamPort;
+    let base: string;
     const dns = 'example.Inventory', rpc = 'Lookup';
     const effectsFile = join(dir, 'external-effects');
     writeFileSync(effectsFile, '');
@@ -156,13 +157,14 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       ] } });
     expect(cli('pq', 'trust', 'init-runtime', file, '--json')).toMatchObject({ ok: true, revision: 5 });
     const adminKey = randomBytes(32).toString('hex');
-    seal(config, { version: 13, port: gatewayPort, host: '127.0.0.1', logLevel: 'error', servers: [],
+    const gatewayConfig = { version: 13, port: 4000, host: '127.0.0.1', logLevel: 'error', servers: [],
       auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file, workloadEvidenceFile: evidenceFile },
       features: { apiUpstreams: [{ id: 'inventory', kind: 'grpc', url: upstreamOrigin, destinationPolicy: 'loopback-only', timeoutMs: 2000,
         methods: [{ name: 'lookup', service: dns, method: rpc }] },
         { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
           operations: [{ name: 'read', document }] },
-      ] } });
+      ] } };
+    seal(config, gatewayConfig);
 
     const route = '/api/v1/workload/api-upstreams';
     const post = (path: string, value: unknown, diagnosticId?: string, signal?: AbortSignal) => fetch(base + route + path, { method: 'POST', signal,
@@ -174,8 +176,10 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') }, diagnosticId, signal);
     };
     const startGateway = async () => {
-      embeddedGateway = new Gateway(await loadConfig(config));
+      // Let the actual listener reserve its own port; no close-and-rebind race.
+      embeddedGateway = new Gateway({ ...await loadConfig(config), port: 0 });
       await embeddedGateway.start();
+      base = 'http://127.0.0.1:' + embeddedGateway.address()!.port;
     };
     await startGateway();
     const args = { sku: 'demo' };
@@ -338,7 +342,13 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         ...(orderedOriginal ? { orderedOriginalAdmission: true } : {}),
         ...(benchmarkAdmission === 'tenant-rotation' ? { tenantRotation: true } : {}),
         ...(floorRecovery ? { floorRecovery: { historyFile: adHistory, anchorReaderFile: recoveryReader } } : {}) } });
+    let childPort: number | undefined;
     const startStrictGateway = async () => {
+      if (childPort === undefined) {
+        childPort = await port();
+        seal(config, { ...gatewayConfig, port: childPort });
+      }
+      base = 'http://127.0.0.1:' + childPort;
       const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], traceEnabled || lostAck);
       children.push(child);
       await until(() => fetch(base + '/api/v1/health'), r => r.ok);
