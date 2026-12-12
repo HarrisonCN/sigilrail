@@ -622,7 +622,7 @@ tbody tr:hover { background: var(--surface-2); }
       </div>
     </div>
     <div id="mcCard" class="card mc-card" hidden>
-      <h2 data-i18n="mcTitle">Temporary provider keys</h2>
+      <h2 data-i18n="mcTitle">Provider keys</h2>
       <p id="mcHelp" class="muted" data-i18n="mcHelp">Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.</p>
       <form id="mcForm" class="mh-form mc-form" autocomplete="off">
         <label><span data-i18n="mcProvider">Provider slot</span><select id="mcProvider" class="input" disabled aria-describedby="mcHelp"></select></label>
@@ -888,7 +888,7 @@ const I18N = {
     mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
-    mcTitle: 'Temporary provider keys', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
+    mcTitle: 'Provider keys', mcEncryptedHelp: 'Keys are encrypted in this gateway’s local store and survive restart. Saving a key does not test its validity or discover models.', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
     mcConfigured: 'A key is set. Its validity has not been tested.',
@@ -966,7 +966,7 @@ const I18N = {
     mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
-    mcTitle: '临时供应商密钥', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
+    mcTitle: '供应商密钥', mcEncryptedHelp: '密钥加密保存在当前网关的本地存储中，重启后仍可使用。保存不代表通过供应商验证，也不会发现模型。', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
     mcConfigured: '已设置密钥，但未验证其有效性。',
@@ -1982,7 +1982,7 @@ $('#mhModel').addEventListener('change', mhRender);
 $('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
 
 // ─── Temporary provider credentials ───────────────────────────────────────────
-const mc = {slots:new Map(), op:null, status:null, visible:false, dirty:true};
+const mc = {slots:new Map(), op:null, status:null, visible:false, dirty:true, encrypted:false};
 const mcKeyPattern = /^[!-~]{16,512}$/;
 function mcParse(value) {
   if (!modelHubProviderNames.has(value?.provider) || typeof value.configured !== 'boolean' ||
@@ -1993,6 +1993,8 @@ function mcRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const editable = mc.visible && !mc.op && !!slot && !mc.status;
   $('#mcCard').hidden = !mc.visible;
+  $('#mcHelp').dataset.i18n = mc.encrypted ? 'mcEncryptedHelp' : 'mcHelp';
+  $('#mcHelp').textContent = t($('#mcHelp').dataset.i18n);
   $('#mcProvider').disabled = !!mc.op || !mc.slots.size;
   $('#mcSecret').disabled = !editable;
   $('#mcSave').disabled = !editable || !mcKeyPattern.test($('#mcSecret').value);
@@ -2003,7 +2005,7 @@ function mcRender() {
   $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed'].includes(message) ? 'warning' : 'info';
 }
 function mcReset() {
-  mc.op?.abort(); mc.op = null; mc.status = null; mc.visible = false; mc.dirty = true;
+  mc.op?.abort(); mc.op = null; mc.status = null; mc.visible = false; mc.dirty = true; mc.encrypted = false;
   mc.slots.clear();
   $('#mcSecret').value = ''; $('#mcProvider').replaceChildren(); mcRender();
 }
@@ -2025,6 +2027,8 @@ async function mcLoad() {
       if (!row || slots.has(row.provider)) throw Error();
       slots.set(row.provider, row);
     }
+    if (response.storage !== undefined && response.storage !== 'encrypted-local') throw Error();
+    mc.encrypted = response.storage === 'encrypted-local';
     mc.slots = slots; mc.visible = true; mc.status = null;
     $('#mcProvider').replaceChildren(...Array.from(slots.keys(), id => new Option(modelHubProviderNames.get(id), id)));
     $('#mcProvider').value = slots.has(selected) ? selected : slots.keys().next().value;

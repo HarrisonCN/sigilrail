@@ -180,7 +180,83 @@ Management endpoints (only available in the opted-in loopback mode):
 Durable encrypted storage, external secret backends for this manager, verification and
 discovery are not included. No live vendor calls are needed to set or remove a slot.
 
-### Optional OpenAI model observations (environment credential only)
+## Optional encrypted local credential store
+
+Use this opt-in mode only on a dedicated, direct-loopback, API-key-authenticated
+Gateway on local POSIX storage. The existing named manager/caller separation and
+the preview's restrictions still apply. The mode refuses enabled stdio peers or
+the generic Secret Manager on that Gateway. It does not isolate hostile software
+running as the same OS user, or a compromised Gateway, backup operator or host.
+
+Create a private directory owned by the Gateway's OS user (0700); use a new
+database filename within it. Inject one **dedicated, randomly generated, 32-byte
+key as unpadded base64url** via your service manager's secret injection. Never put
+the key value in this configuration, a repository, CLI arguments, shared
+environment files or a backup alongside the database. Keep a separately protected
+copy under your recovery policy. Use a unique configuration `storeId` and key
+for this deployment. The following uses existing Gateway auth entries named
+`model-caller` and `credential-manager`:
+
+```yaml
+modelHub:
+  openai:
+    credentialSource: managed-encrypted
+    models: [your-exact-supported-model-id]
+    clientIds: [key:model-caller]
+  credentialManagement:
+    mode: encrypted-local
+    managerClientIds: [key:credential-manager]
+    file: /srv/sigilrail-private/provider-keys.db
+    storeId: c48be4f3-56b5-48f1-b33d-9742336ed58c # generate a new UUID for this deployment
+    masterKeyEnv: SIGILRAIL_MODEL_VAULT_MAIN
+    keyId: preview-vault
+    keyVersion: 1
+```
+
+With the same configuration, OS user and secret injection, run
+`sigilrail init-model-hub-vault --config /path/to/gateway.yaml` **once**.
+It creates a new, empty store and never overwrites an existing file. Normal
+startup does not create missing stores. The Dashboard's Provider keys card
+and the existing `/api/v1/ai/credentials` API manage the selected slots.
+Enter the provider keys again if moving from memory mode; the Gateway never
+copies memory credentials to disk. Environment-backed slots can coexist, but
+memory and encrypted management are mutually exclusive.
+
+- The bounded SQLite file (128 KiB) uses an exclusive writer and a durable
+  rollback journal. Updates atomically advance a slot revision and an
+  authenticated seal over the complete set of rows. AES-256-GCM binds the
+  store, compiled provider/default slot and key/credential versions; a
+  separately derived key authenticates the entire record set. Incorrect keys,
+  unexpected schemas, missing rows, and modified or isolated replayed rows
+  refuse startup or dispatch. The managed secret is resolved synchronously
+  after the final authorization check. Existing provider request budgets
+  are unchanged. Encrypted mutations are also capped at 12 attempts per minute per Gateway. Each slot is limited to 99,999 credential changes in v1.
+- Replace a provider credential with its current revision. On a conflict or
+  uncertain response, refresh status rather than repeating the operation.
+  Removal is a durable local change, not provider-side revocation or erasure
+  of previously taken backups; it cannot cancel already submitted requests.
+- Back up only the stopped Gateway's clean, encrypted database, with the
+  non-secret settings needed to identify it. Keep the key separately. Restore
+  only a known-current trusted backup while stopped, and revoke any exposed or
+  superseded provider keys at the provider before resuming if the backup may be
+  old. A full valid snapshot rollback under the retained key is **not**
+  independently detectable; this is not a distributed store or rollback
+  authority. On an unexpected missing file or crash during initialization,
+  investigate instead of automatically creating another vault.
+- This slice supports one configured slot per provider, not multi-connection or
+  multi-tenant custody. No automatic master-key rotation, cloud KMS custody,
+  live credential validation, or forensic erasure is claimed. Changing the key
+  or its version without a separate migration fails closed. Credential bytes
+  in Gateway process memory are not guaranteed to be physically erased.
+
+| Capability | Evidence |
+| --- | --- |
+| Local SQLite + encrypted slot CAS | Gateway and SQLite integration tests; no production qualification |
+| Encrypted recovery after restart | Stored key and deletion verified through real Gateway routes with synthetic credentials |
+| Per-provider calls | Pinned contract fixtures only; no verified live account or paid call |
+| Independent rollback protection, KMS, unattended master-key rotation | Not implemented |
+
+## Optional OpenAI model observations (environment credential only)
 
 For the existing local, opt-in OpenAI preview, an authorized OpenAI model
 caller may explicitly refresh observations with
@@ -190,8 +266,8 @@ The Gateway makes one read-only request to the
 and returns only matches with the operator's exact model allowlist. It does not
 report upstream ownership metadata, infer model capabilities, change the
 allowlist, or verify that a model can actually be invoked. No inference is
-performed. Discovery is not supported with managed-memory credentials or with
-other providers in this slice.
+performed. Discovery is not supported with managed credentials (memory or encrypted)
+or with other providers in this slice.
 
 `GET /api/v1/ai/models/discovery/openai` reads the existing process-local
 observation without calling the provider. A snapshot expires after 60 seconds

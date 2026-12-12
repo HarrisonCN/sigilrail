@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added an opt-in [encrypted local Model Hub credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) with explicit initialization, durable revision checks, and authenticated slot records. Existing environment and temporary credential modes are unchanged.
+
 - Expanded the opt-in [Model Hub text preview](docs/guides/model-hub-text-preview.md) to Grok, DeepSeek, Kimi, Qwen and GLM via pinned official endpoints. Single-turn non-streaming contracts verified with isolated HTTP fixtures, not with live vendor accounts.
 
 - Added a default-off, loopback-only [temporary Model Hub credential manager](docs/guides/model-hub-text-preview.md#optional-temporary-credential-manager) with separate roles, revision-checked rotation, and no secret persistence.

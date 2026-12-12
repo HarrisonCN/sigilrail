@@ -1,4 +1,4 @@
-import { MemoryProviderCredentials } from '../providers/memory-credentials.js';
+import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 /**
@@ -193,7 +193,7 @@ export class Gateway {
    * commit:router, commit:modules, commit:plugins, commit:servers, commit:final.
    */
   faults?: Partial<Record<ReloadPhase, () => void>>;
-  private readonly modelProviderCredentials?: MemoryProviderCredentials;
+  private modelProviderCredentials?: ProviderCredentialStore;
   /** Developer portal keys (3.8). */
   readonly portal: PortalStore;
   /** Peer gateways (3.6). */
@@ -240,7 +240,7 @@ export class Gateway {
     private config: GatewayConfig,
     private readonly options: GatewayOptions = {},
   ) {
-    this.modelProviderCredentials = config.modelHub?.credentialManagement ? new MemoryProviderCredentials() : undefined;
+    this.modelProviderCredentials = config.modelHub?.credentialManagement?.mode === 'memory' ? new MemoryProviderCredentials() : undefined;
     this.overload.configure(config.overload ?? {});
     this.registry = new ServerRegistry(config.health?.intervalMs ?? 30_000);
     this.toolDescriptions = new ToolDescriptionGuard(() => this.cfgNow().policy?.toolDescriptions);
@@ -297,6 +297,7 @@ export class Gateway {
 
   async start(): Promise<void> {
     return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
+      this.modelProviderCredentials?.clear();
       await this.stopWorkloadAudit?.();
       throw error;
     }));
@@ -307,6 +308,10 @@ export class Gateway {
     if (this.config.modelHub) {
       this.installed.load();
       assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
+      if (this.config.modelHub.credentialManagement?.mode === 'encrypted-local') {
+        const { EncryptedModelHubCredentials } = await import('../secrets/model-hub-vault.js');
+        this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub);
+      }
     }
     const insecure = insecureBindError(this.config);
     if (insecure) throw new Error(insecure);
@@ -705,7 +710,7 @@ export class Gateway {
       this.app.use('/api/v1/ai', createModelHubRouter({
         config: () => this.config,
         active: () => !this.stopping,
-        memoryCredentials: this.modelProviderCredentials,
+        managedCredentials: this.modelProviderCredentials,
         authenticate: this.router.authenticate,
         takeRateLimit: req => this.router!.takeRateLimit(req),
         admit: this.admitFor('rest'),

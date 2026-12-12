@@ -7,9 +7,10 @@ const unique = (values: string[]) => new Set(values).size === values.length;
 export const modelProviderIds = ['openai', 'anthropic', 'gemini', 'xai', 'deepseek', 'moonshot', 'qwen', 'zai'] as const;
 export type ModelProviderId = typeof modelProviderIds[number];
 export const geminiModelId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const managerClientIds = z.array(clientId).min(1).max(8).refine(unique);
 const providerSettings = z.object({
   apiKeyEnv: z.string().regex(/^SIGILRAIL_PROVIDER_[A-Z][A-Z0-9_]{0,63}$/).optional(),
-  credentialSource: z.literal('managed-memory').optional(),
+  credentialSource: z.enum(['managed-memory', 'managed-encrypted']).optional(),
   models: z.array(modelId).min(1).max(16).refine(unique),
   clientIds: z.array(clientId).min(1).max(8).refine(unique),
   maxOutputTokens: z.number().int().min(16).max(4096).optional(),
@@ -26,18 +27,27 @@ export const ModelHubSchema = z.object({
   moonshot: providerSettings.optional(),
   qwen: providerSettings.optional(),
   zai: providerSettings.optional(),
-  credentialManagement: z.object({
-    mode: z.literal('memory'),
-    managerClientIds: z.array(clientId).min(1).max(8).refine(unique),
-  }).strict().optional(),
+  credentialManagement: z.discriminatedUnion('mode', [
+    z.object({mode: z.literal('memory'), managerClientIds}).strict(),
+    z.object({
+      mode: z.literal('encrypted-local'),
+      managerClientIds,
+      file: z.string().max(512).regex(/^\/(?!\/)[^\u0000]+$/),
+      storeId: z.uuid(),
+      masterKeyEnv: z.string().regex(/^SIGILRAIL_MODEL_VAULT_[A-Z][A-Z0-9_]{0,63}$/),
+      keyId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+      keyVersion: z.number().int().min(1).max(1_000_000),
+    }).strict(),
+  ]).optional(),
 }).strict().superRefine((hub, ctx) => {
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });
   const refs = providers.flatMap(([, c]) => c.apiKeyEnv ? [c.apiKeyEnv] : []);
   if (!unique(refs)) ctx.addIssue({ code: 'custom', message: 'Use a distinct credential reference for each provider' });
-  const hasMemory = providers.some(([, c]) => c.credentialSource === 'managed-memory');
-  if (hasMemory !== !!hub.credentialManagement) {
-    ctx.addIssue({ code: 'custom', path: ['credentialManagement'], message: 'Memory management and explicitly managed slots are both required' });
+  const managed = providers.flatMap(([, c]) => c.credentialSource ? [c.credentialSource] : []);
+  const expected = hub.credentialManagement?.mode === 'memory' ? 'managed-memory' : 'managed-encrypted';
+  if (!!managed.length !== !!hub.credentialManagement || managed.some(source => source !== expected)) {
+    ctx.addIssue({ code: 'custom', path: ['credentialManagement'], message: 'Credential management mode must match all explicitly managed slots' });
   }
   for (const [id, c] of providers) {
     if (!!c.apiKeyEnv === !!c.credentialSource) ctx.addIssue({ code: 'custom', path: [id], message: 'Select exactly one credential source' });

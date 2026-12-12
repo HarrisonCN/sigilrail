@@ -37,6 +37,17 @@ function harness(api: ReturnType<typeof vi.fn>, {demo = false, key = 'fixture-ga
 }
 
 describe('temporary Model Hub credential controls', () => {
+  it('labels encrypted persistence without changing the existing slot workflow', async () => {
+    const api = vi.fn().mockResolvedValueOnce({credentials:[slot],storage:'encrypted-local'})
+      .mockResolvedValueOnce({credentials:[slot]});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mcHelp').textContent).toBe('mcEncryptedHelp');
+    await h.load();
+    expect(h.el('#mcHelp').textContent).toBe('mcHelp');
+    expect(h.el('#mcSecret').value).toBe('');
+  });
+
   it('uses a same-origin revision-checked lifecycle and clears secret before awaiting', async () => {
     let release!: (v: unknown) => void;
     const api = vi.fn().mockResolvedValueOnce({credentials: [slot]})
