@@ -1009,6 +1009,22 @@ for (const [command, subcommand] of [
       } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessUnavailable' })); process.exitCode = 1; }
     });
 }
+for (const [kind, subcommand] of [
+  ['init', trustCommand(pqWitness.command('catalog-init <config> <approval>'))],
+  ['publish', trustCommand(pqWitness.command('catalog-publish <config> <approval>'))],
+  ['read', trustCommand(pqWitness.command('catalog-read <config>'))],
+] as const) {
+  subcommand.description('Operate the independent local catalog generation register')
+    .action(async (file: string, approval: string) => {
+      try {
+        const { catalogRegister } = await import('./security/catalog-register.js');
+        const { protectedText } = await import('./security/trust-service-io.js');
+        const { pin } = catalogRegister(file, kind === 'read' ? { kind } :
+          { kind, document: JSON.parse(protectedText(approval, 32768, true)) });
+        console.log(JSON.stringify({ ok: true, pin }));
+      } catch { console.error(JSON.stringify({ ok: false, problem: 'CatalogRegisterRejected' })); process.exitCode = 1; }
+    });
+}
 pqWitness.command('observe-catalog <reader-config>').description('Observe an independently pinned Admission catalog over witness TLS')
   .option('--json', 'Print machine-readable status').action(async (file: string) => {
     try {
