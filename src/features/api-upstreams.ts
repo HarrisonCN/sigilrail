@@ -517,7 +517,7 @@ function mountWorkload(router: Router, ctx: FeatureContext, admin: Router) {
         }
         if (group) release = admissionClient.reservedOriginalGroups
           ? await group.reserveWhenReady(owner.operationKey, binding.tenant, until, controller.signal)
-          : group.reserve(owner.operationKey);
+          : group.reserve(owner.operationKey, binding.tenant);
         else if (orderedAdmission) {
           const wait = diagnosticSpan('gateway', 'admission-ownership-wait');
           const turn = await orderedAdmission.enter(owner.operationKey, until, controller.signal, binding.tenant);
