@@ -3,8 +3,8 @@ import { Router, json, type Request, type RequestHandler, type Response } from '
 import { normalizeApiKeys, type AuthedRequest } from '../auth/middleware.js';
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
-import { ModelHubSchema, ModelInferenceSchema } from '../providers/model-hub-config.js';
-import { runOpenAiText } from '../providers/openai-text.js';
+import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
+import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
 import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
@@ -21,18 +21,20 @@ interface ModelHubContext {
 
 /** Reject an explicitly configured exposure before MCP peers are started or changed. */
 export function assertModelHubSecretIsolation(config: GatewayConfig, servers: readonly McpServerConfig[] = config.servers): void {
-  const name = config.modelHub?.openai.apiKeyEnv;
-  if (!name) return;
-  const match = (value: string) => envAllowed(value, [name]);
-  const invokes = (value: string) =>
-    [...value.matchAll(/\$\{([^}]+)\}/g)].some(r => match(r[1]!)) ||
-    [...value.matchAll(new RegExp(SECRET_REF.source, 'g'))].some(r => match(r[2]!));
-  if (envAllowed(name, config.security?.stdioEnvPassthrough ?? []) || servers.some(server => {
-    if (server.enabled === false) return false;
-    const values = [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {}),
-      ...server.args ?? [], ...server.inject?.map(inject => inject.ref) ?? [], server.command ?? '', server.url ?? ''];
-    return envAllowed(name, server.envPassthrough ?? []) || values.some(invokes);
-  })) throw new Error('Model Hub provider credential must not be shared with MCP upstreams');
+  for (const id of modelProviderIds) {
+    const name = config.modelHub?.[id]?.apiKeyEnv;
+    if (!name) continue;
+    const match = (value: string) => envAllowed(value, [name]);
+    const invokes = (value: string) =>
+      [...value.matchAll(/\$\{([^}]+)\}/g)].some(r => match(r[1]!)) ||
+      [...value.matchAll(new RegExp(SECRET_REF.source, 'g'))].some(r => match(r[2]!));
+    if (envAllowed(name, config.security?.stdioEnvPassthrough ?? []) || servers.some(server => {
+      if (server.enabled === false) return false;
+      const values = [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {}),
+        ...server.args ?? [], ...server.inject?.map(inject => inject.ref) ?? [], server.command ?? '', server.url ?? ''];
+      return envAllowed(name, server.envPassthrough ?? []) || values.some(invokes);
+    })) throw new Error('Model Hub provider credential must not be shared with MCP upstreams');
+  }
 }
 
 /** Never offer a parallel execution path in deployments with unsupported controls. */
@@ -49,7 +51,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
   const env = new EnvProvider('model-hub');
   let parserLimit = 16 * 1024;
   let parser = json({ limit: parserLimit, inflate: false });
-  const credentials = new WeakMap<Response, { secret: string; reference: string }>();
+  const credentials = new WeakMap<Response, { secret: string; reference: string; provider: ModelProviderId }>();
   // Shared for all authorized keys. At most six dispatch attempts in a rolling minute, two concurrent.
   const dispatchedAt: number[] = [];
   let active = 0;
@@ -57,7 +59,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     const current = ctx.config();
     if (!ctx.active() || blocksModelHub(current)) return undefined;
     const parsed = ModelHubSchema.safeParse(current.modelHub);
-    return parsed.success ? parsed.data.openai : undefined;
+    return parsed.success ? parsed.data : undefined;
   };
   const enabled: RequestHandler = (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -85,7 +87,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
   const access: RequestHandler = (req, res, next) => {
     const current = settings();
     if (!current) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
-    if (!canUse(req, current.clientIds)) return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
+    if (!modelProviderIds.some(id => current[id] && canUse(req, current[id].clientIds))) return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     next();
   };
   const rate: RequestHandler = async (req, res, next) => {
@@ -112,33 +114,50 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
       res.status(status).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     });
   };
-  const resolveKey: RequestHandler = async (_req, res, next) => {
+  const resolveKey: RequestHandler = async (req, res, next) => {
     const config = settings();
     if (!config) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
+    if (Object.keys(req.query).length) return void res.status(400).json({ error: 'inference-query-not-supported', status: 'not-dispatched' });
+    const parsed = ModelInferenceSchema.safeParse(req.body);
+    if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
+    const { provider, model } = parsed.data;
+    const connection = config[provider];
+    if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(model)) {
+      return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
+    }
     let secret: string;
     try {
-      secret = await env.read(config.apiKeyEnv);
+      secret = await env.read(connection.apiKeyEnv);
       if (!/^[!-~]{16,512}$/.test(secret)) throw new Error('Invalid provider secret');
     } catch { return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' }); }
-    credentials.set(res, { secret, reference: config.apiKeyEnv });
+    credentials.set(res, { secret, reference: connection.apiKeyEnv, provider });
     next();
   };
   router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
     const current = settings();
-    if (!current || !canUse(req, current.clientIds)) return void res.status(403).json({ error: 'model-access-denied' });
-    res.json({ models: current.models.map(id => ({ provider: 'openai', id, modalities: ['text'], verification: 'operator-configured' })) });
+    if (!current || !modelProviderIds.some(id => current[id] && canUse(req, current[id].clientIds))) return void res.status(403).json({ error: 'model-access-denied' });
+    res.json({ models: modelProviderIds.flatMap(provider => {
+      const connection = current[provider];
+      return connection && canUse(req, connection.clientIds)
+        ? connection.models.map(id => ({ provider, id, modalities: ['text'], verification: 'operator-configured' }))
+        : [];
+    }) });
   });
 
   router.post('/inference', enabled, ctx.authenticate, access, rate, readInput, ctx.admit, resolveKey, ctx.authenticate, access, async (req, res) => {
-    const current = settings();
     const key = credentials.get(res);
     credentials.delete(res);
     if (res.destroyed) return;
-    if (!current || !key || key.reference !== current.apiKeyEnv) return void res.status(503).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
-    if (Object.keys(req.query).length) return void res.status(400).json({ error: 'inference-query-not-supported', status: 'not-dispatched' });
     const parsed = ModelInferenceSchema.safeParse(req.body);
     if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
-    if (!current.models.includes(parsed.data.model)) return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
+    const { provider, model } = parsed.data;
+    const current = settings()?.[provider];
+    if (!current || !key || key.provider !== provider || key.reference !== current.apiKeyEnv) {
+      return void res.status(503).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
+    }
+    if (!canUse(req, current.clientIds) || !current.models.includes(model)) {
+      return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
+    }
 
     const now = performance.now();
     while (dispatchedAt[0] !== undefined && dispatchedAt[0] <= now - 60_000) dispatchedAt.shift();
@@ -150,7 +169,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
     const onClose = () => disconnect.abort();
     res.once('close', onClose);
-    const outcome = await runOpenAiText(parsed.data, key.secret, {
+    const outcome = await textAdapters[provider].run(parsed.data, key.secret, {
       maxOutputTokens: current.maxOutputTokens ?? 1024,
       signal: AbortSignal.any([disconnect.signal, timeout]),
     }).finally(() => {
@@ -159,15 +178,15 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     });
 
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
-      source: 'model-hub', subject: attemptId, detail: 'OpenAI text attempt: ' + outcome.status });
+      source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status });
     if (res.destroyed) return;
     if (outcome.status === 'unknown') return void res.status(timeout.aborted ? 504 : 502)
-      .json({ error: 'provider-outcome-unknown', provider: 'openai', attemptId, status: 'unknown' });
+      .json({ error: 'provider-outcome-unknown', provider, attemptId, status: 'unknown' });
     if (outcome.status === 'failed') return void res.status(502)
-      .json({ error: outcome.reason, provider: 'openai', attemptId, status: 'failed', usage: outcome.usage ?? null });
+      .json({ error: outcome.reason, provider, attemptId, status: 'failed', usage: outcome.usage ?? null });
     res.json({ ...outcome, text: outcome.text.replaceAll(key.secret, '[REDACTED]'),
       actualModel: outcome.actualModel?.includes(key.secret) ? null : outcome.actualModel,
-      provider: 'openai', attemptId });
+      provider, attemptId });
   });
   return router;
 }

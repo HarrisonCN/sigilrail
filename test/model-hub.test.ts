@@ -17,6 +17,15 @@ const auth: GatewayConfig['auth'] = {
 };
 const hub = { openai: { apiKeyEnv: env, models: ['configured-test-model'], clientIds: ['key:model'], timeoutMs: 1000 } };
 const cfg: GatewayConfig = { host: '127.0.0.1', port: 0, auth, servers: [], modelHub: hub, logLevel: 'error' };
+const claudeEnv = 'SIGILRAIL_PROVIDER_ANTHROPIC_TEST';
+const geminiEnv = 'SIGILRAIL_PROVIDER_GEMINI_TEST';
+const claudeKey = 'fixture-anthropic-credential';
+const geminiKey = 'fixture-gemini-credential';
+const multiple = {
+  ...hub,
+  anthropic: { ...hub.openai, apiKeyEnv: claudeEnv, clientIds: ['key:other'] },
+  gemini: { ...hub.openai, apiKeyEnv: geminiEnv },
+};
 const input = { provider: 'openai', model: 'configured-test-model', input: 'isolated text fixture' };
 const originalFetch = fetch;
 
@@ -24,13 +33,14 @@ describe('Model Hub experimental OpenAI text runtime', () => {
   let gateway: Gateway | undefined;
   let provider: Server | undefined;
   let seen: Array<{ path: string; auth: string | undefined; body: Record<string, unknown> }>;
+  let headersSeen: import('node:http').IncomingHttpHeaders[];
   let responseStatus = 200;
   let responseBody: unknown;
   let responseDelay = 0;
   let responseHeaders: Record<string, string> = {};
   async function start(config: GatewayConfig = cfg): Promise<string> {
-    seen = [];
-    vi.stubEnv(env, providerKey);
+    seen = []; headersSeen = [];
+    vi.stubEnv(env, providerKey); vi.stubEnv(claudeEnv, claudeKey); vi.stubEnv(geminiEnv, geminiKey);
     responseStatus = 200; responseDelay = 0; responseHeaders = {};
     responseBody = {
       object: 'response', status: 'completed', model: 'resolved-test-model-01',
@@ -44,6 +54,7 @@ describe('Model Hub experimental OpenAI text runtime', () => {
       const body: Buffer[] = [];
       req.on('data', chunk => body.push(chunk));
       req.on('end', () => {
+        headersSeen.push(req.headers);
         seen.push({ path: req.url!, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(body).toString('utf8')) });
         const send = () => res.writeHead(responseStatus, { 'content-type': 'application/json', ...responseHeaders }).end(JSON.stringify(responseBody));
         if (responseDelay) {
@@ -56,7 +67,8 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     const fixture = 'http://127.0.0.1:' + (provider.address() as AddressInfo).port;
     vi.spyOn(globalThis, 'fetch').mockImplementation((target, options) => {
       const url = String(target);
-      if (url === 'https://api.openai.com/v1/responses') {
+      if (['https://api.openai.com/v1/responses', 'https://api.anthropic.com/v1/messages',
+        'https://generativelanguage.googleapis.com/v1beta/models/configured-test-model:generateContent'].includes(url)) {
         // Only the test's fixed official endpoint is routed to this real HTTP fixture.
         return originalFetch(fixture + new URL(url).pathname, options);
       }
@@ -89,6 +101,9 @@ describe('Model Hub experimental OpenAI text runtime', () => {
       { openai: { ...hub.openai, models: ['a', 'a'] } },
       { openai: { ...hub.openai, url: 'https://example.test' } },
     ];
+    invalid.push({} as typeof hub,
+      { ...multiple, gemini: { ...multiple.gemini, apiKeyEnv: claudeEnv } },
+      { ...multiple, gemini: { ...multiple.gemini, models: ['configured-test-model:other-method'] } });
     for (const modelHub of invalid) expect(() => validateConfig({ version: 13, ...common, modelHub })).toThrow();
     expect(() => validateConfig({ version: 12, ...common, modelHub: hub })).toThrow();
   });
@@ -106,6 +121,55 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     });
     expect(seen).toEqual([{ path: '/v1/responses', auth: 'Bearer ' + providerKey,
       body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
+  });
+
+  it('dispatches Anthropic and Gemini with distinct scoped credentials and native usage', async () => {
+    const url = await start({ ...cfg, modelHub: multiple });
+    const catalog = async (key?: string) => (await originalFetch(url + '/models', { headers: headers(key) })).json();
+    expect((await catalog()).models.map((m: { provider: string }) => m.provider)).toEqual(['openai', 'gemini']);
+    expect((await catalog('other-gateway-key')).models.map((m: { provider: string }) => m.provider)).toEqual(['anthropic']);
+    const claude = { ...input, provider: 'anthropic' };
+    const gemini = { ...input, provider: 'gemini' };
+    expect((await call(url, claude)).status).toBe(403);
+    expect((await call(url, gemini, 'other-gateway-key')).status).toBe(403);
+    expect(seen).toHaveLength(0);
+
+    responseBody = { type: 'message', role: 'assistant', model: 'actual-claude-test', stop_reason: 'end_turn',
+      content: [{ type: 'thinking', thinking: 'not public' }, { type: 'text', text: 'Claude text' }],
+      usage: { input_tokens: 10, output_tokens: 6, cache_read_input_tokens: 4, cache_creation_input_tokens: 2 } };
+    expect(await (await call(url, claude, 'other-gateway-key')).json()).toMatchObject({
+      provider: 'anthropic', actualModel: 'actual-claude-test', status: 'completed', text: 'Claude text',
+      usage: { inputTokens: 16, outputTokens: 6, totalTokens: 22, cacheReadTokens: 4, cacheWriteTokens: 2 },
+    });
+    expect(seen[0]).toEqual({ path: '/v1/messages', auth: undefined,
+      body: { model: input.model, max_tokens: 1024, messages: [{ role: 'user', content: input.input }] } });
+    expect(headersSeen[0]).toMatchObject({ 'x-api-key': claudeKey, 'anthropic-version': '2023-06-01' });
+    expect(headersSeen[0]?.['x-goog-api-key']).toBeUndefined();
+
+    responseBody = { modelVersion: 'actual-gemini-test', candidates: [{ finishReason: 'STOP', content: { role: 'model',
+      parts: [{ text: 'not public', thought: true }, { text: 'Gemini text ' + geminiKey }] } }],
+      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 4, thoughtsTokenCount: 3, totalTokenCount: 27 } };
+    expect(await (await call(url, gemini)).json()).toMatchObject({
+      provider: 'gemini', actualModel: 'actual-gemini-test', status: 'completed', text: 'Gemini text [REDACTED]',
+      usage: { inputTokens: 20, outputTokens: 7, reasoningTokens: 3, totalTokens: 27 },
+    });
+    expect(seen[1]).toEqual({ path: '/v1beta/models/configured-test-model:generateContent', auth: undefined,
+      body: { contents: [{ role: 'user', parts: [{ text: input.input }] }], generationConfig: { maxOutputTokens: 1024, candidateCount: 1 } } });
+    expect(headersSeen[1]?.['x-goog-api-key']).toBe(geminiKey);
+    expect(headersSeen[1]?.['x-api-key']).toBeUndefined();
+    responseBody = { promptFeedback: { blockReason: 'SAFETY' }, usageMetadata: { promptTokenCount: 12, totalTokenCount: 12 } };
+    expect(await (await call(url, gemini)).json()).toMatchObject({ status: 'failed', usage: { totalTokens: 12 } });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('allows a single configured non-OpenAI adapter and rejects exposing its secret to MCP', async () => {
+    const googleOnly = { ...cfg, modelHub: { gemini: multiple.gemini } };
+    gateway = new Gateway({ ...googleOnly, security: { stdioEnvPassthrough: [geminiEnv] } });
+    await expect(gateway.start()).rejects.toThrow('must not be shared');
+    await gateway.stop();
+    const url = await start(googleOnly);
+    expect((await call(url)).status).toBe(403);
+    expect(seen).toHaveLength(0);
   });
 
   it('refuses unauthenticated, disallowed, and restricted identities; caller headers and fields cannot grant access', async () => {

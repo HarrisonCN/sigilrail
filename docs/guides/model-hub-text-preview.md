@@ -1,10 +1,21 @@
 # Model Hub text preview
 
 This default-off preview allows an explicitly named local Sigilrail operator to run single-turn
-text on an operator-configured OpenAI model using the official
-[Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create).
-It has no providers or model discovery until an operator configures exact model IDs. The
-model list is **operator-configured**, not proof that a provider key can invoke those models.
+text on an exact operator-configured model. The same gateway endpoint and safety limits apply
+to the three native adapters below. The model list is **operator-configured**, not discovery
+or proof that a provider key can invoke those models.
+
+| Provider ID | Native API | Verification |
+| --- | --- | --- |
+| `openai` | [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | Local HTTP contract, not live-tested |
+| `anthropic` | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | Local HTTP contract, not live-tested |
+| `gemini` | [Gemini GenerateContent](https://ai.google.dev/api/generate-content) | Local HTTP contract, not live-tested |
+
+Protocol reference review: 2026-12-12. Supported scope is single-turn, non-streaming text;
+model availability and account entitlement are not verified. Each adapter sends only its own
+credential to its compiled official HTTPS endpoint. Gemini expects a bare model ID, without
+a `models/` prefix or any method or region suffix.
+
 The adapter accepts no upstream URL, organization/project headers, tools, images, streaming,
 previous response ID or arbitrary provider options. It neither retries nor falls back.
 
@@ -33,6 +44,12 @@ modelHub:
     maxOutputTokens: 1024
     timeoutMs: 30000
 ```
+
+Optional `anthropic` and `gemini` blocks use the same fields as `openai`; any one provider
+can be configured alone. Use a distinct environment variable for each provider, enter the
+exact model IDs from that account, and assign named Gateway clients per provider. The
+Dashboard labels options by provider and model; an identical ID at two providers remains
+two distinct options. The API filters its catalog by the signed-in Gateway identity.
 
 Navigate to `http://127.0.0.1:3000` directly, not via a reverse proxy or a custom host alias.
 The server requires the literal loopback host and local peer. An Origin, if present, must equal
@@ -63,9 +80,10 @@ Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not c
 
 - `GET /api/v1/ai/models` lists the configured IDs with provider, text modality and `operator-configured` status.
 - `POST /api/v1/ai/inference` accepts exactly `{"provider":"openai","model":"<allowed-id>","input":"<plain text>"}`.
+  Substitute `anthropic` or `gemini` in the same request shape for those providers.
   Input is bounded to 8192 UTF-8 bytes and the JSON body to the lower of the gateway limit
   and 16 KiB, without compressed request bodies. The adapter caps decoded JSON response
-  bytes at 256 KiB. It sends `store:false` as a provider parameter; this alone does not
+  bytes at 256 KiB. The OpenAI adapter sends `store:false` as a provider parameter; this alone does not
   override provider retention terms.
 - Successful JSON includes status (`completed` or `incomplete`), server-generated attempt ID,
   requested model, provider-reported actual model if known, normalized assistant-visible text
