@@ -7,7 +7,7 @@ name: Dashboard demo (GitHub Pages)
 on:
   push:
     branches: [main]
-    paths: [site/**, dashboard/**, assets/brand/**, .github/workflows/pages.yml]
+    paths: [site/**, dashboard/**, assets/brand/**, package.json, scripts/build-dashboard-demo.mjs, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -26,20 +26,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - name: Assemble _site
-        run: |
-          mkdir -p _site/dashboard _site/brand
-          # Front page (site/index.html), a static showcase with no backend.
-          cp site/index.html _site/index.html
-          cp assets/brand/social-preview.png assets/brand/favicon.svg assets/brand/logo-mark.svg _site/brand/
-          cp dashboard/demo/mock.js _site/demo.js
-          # Live console at dashboard/: load the simulated backend before the dashboard script.
-          awk 'BEGIN{d=0} /^<script>/ && !d {print "<script src=\"../demo.js\"></script>"; d=1} {print}' dashboard/index.html > _site/dashboard/index.html
-          grep -q 'src="../demo.js"' _site/dashboard/index.html
-          # Developer portal (3.8) with the same simulated backend.
-          awk 'BEGIN{d=0} /^<script>/ && !d {print "<script src=\"demo.js\"></script>"; d=1} {print}' dashboard/portal.html > _site/portal.html
-          grep -q 'src="demo.js"' _site/portal.html
-          touch _site/.nojekyll
+        run: node scripts/build-dashboard-demo.mjs _site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

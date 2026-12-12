@@ -10,7 +10,12 @@
  */
 (() => {
   'use strict';
-  const VERSION = '17.1.2';
+  const build = document.currentScript?.dataset;
+  const VERSION = typeof build?.demoVersion === 'string' && build.demoVersion.length <= 128 &&
+    /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(build.demoVersion)
+    ? build.demoVersion : null;
+  const COMMIT = typeof build?.demoCommit === 'string' && /^[a-f0-9]{40}$/.test(build.demoCommit)
+    ? build.demoCommit : null;
   const realFetch = window.fetch.bind(window);
   const started = Date.now();
   // Two workspaces so the tenants card can be tried out.
@@ -229,7 +234,7 @@
   const healthSummary = () => {
     const hs = [...health.values()], c = (st) => hs.filter((h) => h.status === st).length;
     const online = c('online');
-    return { status: online === hs.length ? 'healthy' : online ? 'degraded' : 'unhealthy', version: VERSION, uptime: (Date.now() - started) / 1000 + 9 * 86400, servers: { total: hs.length, online, offline: c('offline'), degraded: c('degraded'), reconnecting: c('reconnecting'), unknown: 0, totalTools: hs.reduce((a, h) => a + h.toolCount, 0) } };
+    return { status: online === hs.length ? 'healthy' : online ? 'degraded' : 'unhealthy', version: VERSION, simulated: true, sourceCommit: COMMIT, uptime: (Date.now() - started) / 1000 + 9 * 86400, servers: { total: hs.length, online, offline: c('offline'), degraded: c('degraded'), reconnecting: c('reconnecting'), unknown: 0, totalTools: hs.reduce((a, h) => a + h.toolCount, 0) } };
   };
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -272,7 +277,7 @@
     const path = url.pathname.replace(/^.*?(\/api\/v1)/, '$1');
     const q = url.searchParams, method = (init?.method || 'GET').toUpperCase();
     let m;
-    if (!path.startsWith('/api/v1')) return json({ name: 'mcp-gateway', version: VERSION, docs: '/api/v1/health', mcp: '/mcp', dashboard: '/dashboard' });
+    if (!path.startsWith('/api/v1')) return json({ name: 'mcp-gateway', version: VERSION, simulated: true, sourceCommit: COMMIT, docs: '/api/v1/health', mcp: '/mcp', dashboard: '/dashboard' });
     const p = path.slice(7);
     await sleep(rnd(40, 160));
     if (p === '/health') return json(healthSummary());
@@ -405,7 +410,7 @@
     // 3.8: developer portal (also served as portal.html on GitHub Pages).
     if (p.startsWith('/portal/')) {
       const demoKey = { id: 'demo1234', name: 'Demo app', email: 'you@example.com', prefix: 'mgw_demo00', status: 'active', createdAt: iso(started - 86400e3 * 3), servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, expiresAt: iso(started + 86400e3 * 87), clientId: 'key:portal-demo1234' };
-      if (p === '/portal/info') return json({ title: 'Sigilrail developer portal (demo)', signup: 'open', allowedEmailDomains: [], version: VERSION, defaults: { servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, keyTtlDays: 90 } });
+      if (p === '/portal/info') return json({ title: 'Sigilrail developer portal (demo)', signup: 'open', allowedEmailDomains: [], version: VERSION, simulated: true, sourceCommit: COMMIT, defaults: { servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, keyTtlDays: 90 } });
       if (p === '/portal/signup' && method === 'POST') {
         let b = {};
         try { b = JSON.parse(init?.body || '{}'); } catch {}
@@ -934,11 +939,14 @@
     const zh = (localStorage.getItem('mcp-gateway.lang') || navigator.language || '').startsWith('zh');
     const bar = document.createElement('div');
     bar.setAttribute('role', 'note');
-    bar.style.cssText = 'position:fixed;left:50%;bottom:' + (innerWidth < 760 ? 'calc(78px + env(safe-area-inset-bottom))' : '14px') + ';white-space:nowrap;transform:translateX(-50%);z-index:9999;display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-radius:999px;font:500 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#E8EDF5;background:rgba(9,11,16,.9);border:1px solid rgba(232,237,245,.12);box-shadow:0 6px 24px rgba(0,0,0,.25);backdrop-filter:blur(8px);max-width:calc(100vw - 24px)';
+    bar.style.cssText = 'position:fixed;left:50%;bottom:' + (innerWidth < 760 ? 'calc(78px + env(safe-area-inset-bottom))' : '14px') + ';flex-wrap:wrap;justify-content:center;text-align:center;transform:translateX(-50%);z-index:9999;display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-radius:999px;font:500 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#E8EDF5;background:rgba(9,11,16,.9);border:1px solid rgba(232,237,245,.12);box-shadow:0 6px 24px rgba(0,0,0,.25);backdrop-filter:blur(8px);max-width:calc(100vw - 24px)';
     // The Pages front page sits one level up from dashboard/ and beside portal.html.
     const home = /\/dashboard\/(index\.html)?$/.test(location.pathname) ? '../' : './';
     const link = 'color:#7198FF;text-decoration:none;white-space:nowrap';
-    bar.innerHTML = (zh ? '在线演示 · 模拟数据' : 'Live demo · simulated data') +
+    const buildLabel = VERSION ? (zh ? ' · 构建 v' : ' · build v') + VERSION : '';
+    const sourceLink = COMMIT ? ' <a href="https://github.com/HarrisonCN/sigilrail/commit/' + COMMIT +
+      '" title="' + COMMIT + '" style="' + link + '">' + COMMIT.slice(0, 7) + '</a>' : '';
+    bar.innerHTML = (zh ? '演示 · 模拟数据' : 'Demo · simulated data') + buildLabel + sourceLink +
       ' <a href="' + home + '" style="' + link + '">' + (zh ? 'Sigilrail 首页' : 'Sigilrail home') + '</a>' +
       ' <a href="https://github.com/HarrisonCN/sigilrail" style="' + link + '">' + (zh ? '自己部署 →' : 'Run your own →') + '</a>' +
       '<button type="button" aria-label="Close" style="all:unset;cursor:pointer;padding:0 6px;opacity:.7">✕</button>';

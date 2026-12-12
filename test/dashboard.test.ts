@@ -1,20 +1,15 @@
 /**
  * Static checks for the dashboard page and its GitHub Pages demo backend (dashboard/demo/mock.js).
  * Regression tests for 3.0.1: list rows laid out in the 8px dot column, demo gaps for the 1.6 – 3.0
- * features, stale demo version.
+ * features, and demo source build metadata.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import vm from 'vm';
-import { stableRegistryVersion } from '../src/utils/version.js';
-
 const root = fileURLToPath(new URL('..', import.meta.url));
-// The demo continues to display the published registry version.
-const VERSION = stableRegistryVersion(
-  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')),
-  JSON.parse(readFileSync(new URL('../scripts/docs-check.json', import.meta.url), 'utf8')).prerelease?.stable,
-);
+const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const DEMO_COMMIT = 'f'.repeat(40);
 const html = readFileSync(`${root}dashboard/index.html`, 'utf8');
 const mockSrc = readFileSync(`${root}dashboard/demo/mock.js`, 'utf8');
 
@@ -30,14 +25,14 @@ function i18n(): Record<string, Record<string, string>> {
 }
 
 /** Load mock.js in a sandbox and return its fetch. Long timers are dropped so nothing keeps running. */
-function demoFetch(): (path: string, init?: RequestInit) => Promise<Response> {
+function demoFetch(stamped = true): (path: string, init?: RequestInit) => Promise<Response> {
   const origin = 'https://demo.example';
   const win: Record<string, unknown> = { fetch: () => Promise.reject(new Error('real fetch')) };
   const ctx = vm.createContext({
     window: win,
     location: { href: `${origin}/mcp-gateway/`, origin },
     localStorage: { getItem: () => '1', setItem: () => {} },
-    document: { readyState: 'complete', addEventListener: () => {}, createElement: () => ({ style: {}, setAttribute: () => {}, append: () => {}, appendChild: () => {}, addEventListener: () => {}, querySelector: () => null }), body: { append: () => {}, appendChild: () => {} }, querySelector: () => null, getElementById: () => null, head: { append: () => {}, appendChild: () => {} } },
+    document: { currentScript: stamped ? { dataset: { demoVersion: VERSION, demoCommit: DEMO_COMMIT } } : null, readyState: 'complete', addEventListener: () => {}, createElement: () => ({ style: {}, setAttribute: () => {}, append: () => {}, appendChild: () => {}, addEventListener: () => {}, querySelector: () => null }), body: { append: () => {}, appendChild: () => {} }, querySelector: () => null, getElementById: () => null, head: { append: () => {}, appendChild: () => {} } },
     crypto: globalThis.crypto,
     URL, Response, ReadableStream, TextEncoder, DOMException, Math, Date, JSON, Promise, Map, Set, Number, String, Array, Object,
     setTimeout: (fn: () => void, ms: number) => (ms <= 200 ? setTimeout(fn, 0) : 0),
@@ -73,9 +68,15 @@ describe('dashboard page', () => {
 });
 
 describe('GitHub Pages demo backend', () => {
+  it('does not present a published version when local build metadata is absent', async () => {
+    const f = demoFetch(false);
+    expect(await (await f('/api/v1/health')).json()).toMatchObject({ version: null, sourceCommit: null, simulated: true });
+  });
+
   it('reports the package version', async () => {
     const f = demoFetch();
-    expect(((await (await f('/')).json()) as { version: string }).version).toBe(VERSION);
+    expect(await (await f('/')).json()).toMatchObject({ version: VERSION, sourceCommit: DEMO_COMMIT, simulated: true });
+    expect(await (await f('/api/v1/portal/info')).json()).toMatchObject({ version: VERSION, sourceCommit: DEMO_COMMIT, simulated: true });
   });
 
   it('serves every endpoint the dashboard reads, in the gateway shapes', async () => {
