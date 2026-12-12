@@ -6,7 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
-import { discoverOpenAIModels } from '../providers/openai-model-discovery.js';
+import { discoverProviderModels, hasModelDiscovery } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -88,12 +88,16 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   // Shared for all authorized keys. At most six dispatch attempts in a rolling minute, two concurrent.
   const dispatchedAt: number[] = [];
   let active = 0;
-  const acquireOutbound = () => {
+  const takeOutboundRequestToken = () => {
     const now = performance.now();
     while (dispatchedAt[0] !== undefined && dispatchedAt[0] <= now - 60_000) dispatchedAt.shift();
-    if (active >= 2 || dispatchedAt.length >= 6) return false;
-    active++;
+    if (dispatchedAt.length >= 6) return false;
     dispatchedAt.push(now);
+    return true;
+  };
+  const acquireOutbound = () => {
+    if (active >= 2 || !takeOutboundRequestToken()) return false;
+    active++;
     return true;
   };
   const settings = () => {
@@ -334,52 +338,94 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     });
   }
 
-  // One bounded, process-local snapshot for the existing env-backed OpenAI slot.
-  // Never reuse authorization from the snapshot or use it to expand inference access.
-  type DiscoverySnapshot = { binding: string; expiresAt: number; checkedAt: string; models: string[] };
-  let discovery: DiscoverySnapshot | undefined;
+  // At most one process-local snapshot per compiled provider. The SDK and dispatch
+  // projections below do not consult these observations for authorization.
+  type DiscoverySnapshot = { binding: string; expiresAt: number; checkedAt: string; models: string[]; complete: boolean };
+  const discovery = new Map<ModelProviderId, DiscoverySnapshot>();
   let refreshing = false;
   const discoveryDrafts = new WeakMap<Response, DiscoverySnapshot>();
+  const discoveryPage = z.object({
+    search: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional(),
+    offset: z.string().regex(/^(0|[1-9][0-9]{0,3})$/).optional().transform(value => value ? Number(value) : 0),
+    limit: z.string().regex(/^([1-9]|[1-4][0-9]|50)$/).optional().transform(value => value ? Number(value) : 50),
+  }).strict();
   const discoveryConnection = (req: Request) => {
-    const connection = settings()?.openai;
-    return connection?.apiKeyEnv && canUse(req, connection.clientIds) ? connection : undefined;
+    const provider = parseProvider.safeParse(req.params.provider);
+    if (!provider.success) return undefined;
+    const current = settings();
+    const connection = current?.[provider.data];
+    if (!connection) return undefined;
+    const inventory = !!connection.credentialSource && !!ctx.managedCredentials &&
+      canUse(req, current?.credentialManagement?.managerClientIds ?? []);
+    if (!inventory && !canUse(req, connection.clientIds)) return undefined;
+    return { provider: provider.data, connection, inventory };
   };
   const discoverAccess: RequestHandler = (req, res, next) => {
-    if (Object.keys(req.query).length || req.headers['transfer-encoding'] ||
-      (req.headers['content-length'] && req.headers['content-length'] !== '0')) {
+    const selected = discoveryConnection(req);
+    if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
+    if ((req.method === 'GET' && selected.inventory
+      ? !discoveryPage.safeParse(req.query).success : Object.keys(req.query).length !== 0) ||
+      req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length'] !== '0')) {
       return void res.status(400).json({ error: 'invalid-discovery-request' });
     }
-    if (!discoveryConnection(req)) return void res.status(403).json({ error: 'model-discovery-denied' });
     next();
   };
-  const discoveryContext = (req: Request) => {
-    const connection = discoveryConnection(req);
-    if (!connection?.apiKeyEnv) return undefined;
-    // The existing environment backend is synchronous at its trust boundary.
-    const secret = process.env[connection.apiKeyEnv];
+  type DiscoverySelection = NonNullable<ReturnType<typeof discoveryConnection>>;
+  const discoveryContext = (selection: DiscoverySelection) => {
+    const { provider, connection } = selection;
+    const record = connection.credentialSource ? ctx.managedCredentials?.read(provider) : undefined;
+    const secret = connection.credentialSource ? record?.secret
+      : connection.apiKeyEnv ? process.env[connection.apiKeyEnv] : undefined;
     if (!secret || !providerSecretPattern.test(secret)) return undefined;
-    const binding = hashApiKey(JSON.stringify([connection.apiKeyEnv, hashApiKey(secret), connection.models]));
-    return { connection, binding, secret };
+    const binding = hashApiKey(JSON.stringify([provider, connection.credentialSource, record?.revision,
+      connection.apiKeyEnv, hashApiKey(secret), connection.models, connection.clientIds, connection.timeoutMs, connection.discoveryCacheSeconds]));
+    return { binding, secret };
   };
-  const renderDiscovery = (res: Response, snapshot?: DiscoverySnapshot) => {
+  const renderDiscovery = (req: Request, res: Response, selected: DiscoverySelection, snapshot?: DiscoverySnapshot) => {
+    const { provider, connection, inventory } = selected;
+    const dynamic = hasModelDiscovery(provider);
+    const status = !dynamic ? 'manual' : snapshot ? 'listed' : 'unchecked';
+    const ids = !dynamic ? connection.models : !snapshot ? [] : inventory ? snapshot.models
+      : connection.models.filter(id => snapshot.models.includes(id));
+    const page = inventory ? discoveryPage.parse(req.query) : undefined;
+    const matched = page?.search
+      ? ids.filter(id => id.toLowerCase().includes(page.search!.toLowerCase())) : ids;
+    const visible = page ? matched.slice(page.offset, page.offset + page.limit) : matched;
     res.json({
-      provider: 'openai',
-      status: snapshot ? 'listed' : 'unchecked',
-      checkedAt: snapshot?.checkedAt ?? null,
-      models: snapshot?.models.map(id => ({ id, verification: 'listed-by-provider', entitlement: 'unknown' })) ?? [],
+      provider, status, checkedAt: snapshot?.checkedAt ?? null,
+      // Preserve the original OpenAI caller contract.
+      ...((provider !== 'openai' || inventory) ? { complete: snapshot?.complete ?? null } : {}),
+      models: visible.map(id => ({
+        id, verification: dynamic ? 'listed-by-provider' : 'operator-configured', entitlement: 'unknown',
+        ...(inventory ? { configuredForGateway: connection.models.includes(id) } : {}),
+      })),
+      ...(page ? { total: matched.length, expiresInMs: snapshot ? Math.max(1, Math.floor(snapshot.expiresAt - performance.now())) : null,
+        nextOffset: page.offset + page.limit < matched.length ? page.offset + page.limit : null } : {}),
     });
   };
-  router.get('/models/discovery/openai', enabled, ctx.authenticate, discoverAccess, rate, ctx.authenticate, discoverAccess,
+  const discoveryPath = '/models/discovery/:provider';
+  router.get(discoveryPath, enabled, ctx.authenticate, discoverAccess, rate, ctx.authenticate, discoverAccess,
     (req, res) => {
-      const current = discoveryContext(req);
-      const snapshot = discovery && discovery.binding === current?.binding && discovery.expiresAt > performance.now()
-        ? discovery : undefined;
-      renderDiscovery(res, snapshot);
+      const selected = discoveryConnection(req);
+      if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
+      let current;
+      try { current = discoveryContext(selected); }
+      catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
+      const cached = discovery.get(selected.provider);
+      const snapshot = cached && cached.binding === current?.binding && cached.expiresAt > performance.now()
+        ? cached : undefined;
+      if (!snapshot) discovery.delete(selected.provider);
+      renderDiscovery(req, res, selected, snapshot);
     });
-  router.post('/models/discovery/openai', enabled, ctx.authenticate, discoverAccess, rate, ctx.admit,
+  router.post(discoveryPath, enabled, ctx.authenticate, discoverAccess, rate, ctx.admit,
     ctx.authenticate, discoverAccess, async (req, res, next) => {
       if (res.destroyed) return;
-      const current = discoveryContext(req);
+      const selected = discoveryConnection(req);
+      if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
+      if (!hasModelDiscovery(selected.provider)) return renderDiscovery(req, res, selected);
+      let current;
+      try { current = discoveryContext(selected); }
+      catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
       if (!current) return void res.status(503).json({ error: 'provider-credential-unavailable' });
       if (refreshing || !acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity' });
       refreshing = true;
@@ -391,31 +437,51 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       res.once('finish', releaseRefresh);
       res.once('close', releaseRefresh);
       // Do not continue serving old observations if an explicit refresh fails.
-      discovery = undefined;
+      discovery.delete(selected.provider);
       const disconnect = new AbortController();
       const onClose = () => disconnect.abort();
       res.once('close', onClose);
-      const timeout = AbortSignal.timeout(Math.min(current.connection.timeoutMs ?? 5000, 5000));
-      const result = await discoverOpenAIModels(current.secret, current.connection.models,
-        AbortSignal.any([disconnect.signal, timeout])).finally(() => {
+      const timeout = AbortSignal.timeout(Math.min(selected.connection.timeoutMs ?? 5000, 5000));
+      const signal = AbortSignal.any([disconnect.signal, timeout]);
+      const binding = current.binding;
+      const owner = (req as AuthedRequest).clientId;
+      const verifier = owner ? issuerVerifier(owner) : undefined;
+      const result = await discoverProviderModels(selected.provider, current.secret, signal, () => {
+        const updated = discoveryConnection(req);
+        if (!updated || signal.aborted || !owner || !verifier || issuerVerifier(owner) !== verifier ||
+          discoveryContext(updated)?.binding !== binding) return false;
+        // The parent operation holds one concurrency slot; each page consumes its own rolling request token.
+        return takeOutboundRequestToken();
+      }).finally(() => {
         active--;
         res.off('close', onClose);
       });
       if (res.destroyed) return;
-      if (result.status !== 'listed') return void res.status(timeout.aborted ? 504 : 502)
-        .json({ error: 'provider-discovery-unavailable' });
-      discoveryDrafts.set(res, { models: result.models, binding: current.binding,
-        expiresAt: performance.now() + 60_000, checkedAt: new Date().toISOString() });
+      if (result.status !== 'listed' || timeout.aborted) {
+        const reason = timeout.aborted ? 'deadline-exceeded' : result.status === 'unavailable' ? result.reason : 'provider-unavailable';
+        const legacy = selected.provider === 'openai' && !selected.connection.credentialSource;
+        return void res.status(timeout.aborted ? 504 : 502)
+          .json({ error: 'provider-discovery-unavailable', ...(!legacy ? { reason } : {}) });
+      }
+      discoveryDrafts.set(res, { models: selected.connection.credentialSource ? result.models
+        : result.models.filter(id => selected.connection.models.includes(id)), complete: result.complete, binding,
+        expiresAt: performance.now() + (selected.connection.discoveryCacheSeconds ?? 60) * 1000, checkedAt: new Date().toISOString() });
       next();
     }, ctx.authenticate, discoverAccess, (req, res) => {
       const snapshot = discoveryDrafts.get(res);
       discoveryDrafts.delete(res);
       if (res.destroyed) return;
-      if (!snapshot || snapshot.binding !== discoveryContext(req)?.binding) {
-        return void res.status(409).json({ error: 'discovery-context-changed' });
-      }
-      discovery = snapshot;
-      renderDiscovery(res, snapshot);
+      const selected = discoveryConnection(req);
+      if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
+      try {
+        if (!snapshot || snapshot.binding !== discoveryContext(selected)?.binding) {
+          return void res.status(409).json({ error: 'discovery-context-changed' });
+        }
+      } catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
+      discovery.set(selected.provider, snapshot);
+      emitOpsEvent({ kind: 'audit', severity: 'info', source: 'model-hub',
+        subject: selected.provider, detail: 'Provider metadata catalog refreshed' });
+      renderDiscovery(req, res, selected, snapshot);
     });
 
   type KeyUsage = {active:number;times:number[];expiresAt:number;attempts:number;lastUsedAt:number|null;

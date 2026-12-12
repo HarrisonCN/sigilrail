@@ -204,6 +204,10 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .mc-card { margin-top:14px; }
 .mc-form { margin-top:12px; }
 .mc-form input { width:100%; min-width:0; }
+.md-panel { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
+.md-list { margin:0; padding:0; list-style:none; max-height:18rem; overflow:auto; }
+.md-list li { padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+.md-list small { display:block; margin-top:2px; }
 @media (max-width:760px) { .mh-grid { grid-template-columns:minmax(0,1fr); } .mh-form button { min-height:42px; } }
 /* ── Charts ──────────────────────────────────────────── */
 .chart { width: 100%; height: 190px; display: block; overflow: visible; }
@@ -646,6 +650,21 @@ tbody tr:hover { background: var(--surface-2); }
           <button id="mcRefresh" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
         </div>
       </form>
+      <section class="md-panel mh-form" aria-labelledby="mdTitle">
+        <h3 id="mdTitle" data-i18n="mdTitle">Provider model discovery</h3>
+        <p class="muted" data-i18n="mdHelp">Read provider metadata without running inference. Discovery never changes Gateway permissions.</p>
+        <label><span data-i18n="mdSearch">Search model ID</span><input id="mdSearch" class="input" type="search" maxlength="128" autocomplete="off"></label>
+        <div class="row">
+          <button id="mdRefresh" class="btn primary" type="button" disabled data-i18n="mdRefresh">Verify connection and list models</button>
+          <button id="mdSearchBtn" class="btn sm" type="button" disabled data-i18n="mdFind">Search cached catalog</button>
+        </div>
+        <p id="mdState" class="mh-state muted" role="status" aria-live="polite"></p>
+        <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
+        <div class="row">
+          <button id="mdPrevious" class="btn sm" type="button" disabled data-i18n="mdPrevious">Previous models</button>
+          <button id="mdNext" class="btn sm" type="button" disabled data-i18n="mdNext">More models</button>
+        </div>
+      </section>
     </div>
   </section>
 
@@ -1143,6 +1162,19 @@ const I18N = {
     mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
+    mdTitle: 'Provider model discovery', mdHelp: 'Read provider metadata without running inference. Discovery never changes Gateway permissions.',
+    mdSearch: 'Search model ID', mdRefresh: 'Verify connection and list models', mdFind: 'Search cached catalog',
+    mdPrevious: 'Previous models', mdNext: 'More models', mdReady: 'Save a key, then verify the connection and list models.',
+    mdSaved: 'Key saved. Provider metadata access has not been verified.', mdLoading: 'Checking model catalog…',
+    mdListed: 'Provider catalog access verified. Inference has not been verified.',
+    mdPartial: 'Provider catalog access verified. The listing is partial. Inference has not been verified.',
+    mdUnchecked: 'No current observation. Refresh from the provider to verify metadata access.',
+    mdManual: 'Manual catalog for this connection. The provider was not contacted.',
+    mdConfigured: 'Configured for the Gateway', mdDiscoveredOnly: 'Discovered only, not authorized by the Gateway',
+    mdNoMatches: 'No matching models.', mdAuth: 'The provider rejected the credential.',
+    mdPermission: 'The provider denied catalog access.', mdPayment: 'The provider reported that payment is required.',
+    mdRate: 'Catalog request rate-limited. Try again later.', mdNetwork: 'Provider network request failed or timed out.',
+    mdFailure: 'Catalog could not be verified.', mdSearchInvalid: 'Use only letters, digits, dot, colon, underscore or hyphen.',
     mcTitle: 'Provider keys', mcEncryptedHelp: 'Keys are encrypted in this gateway’s local store and survive restart. Saving a key does not test its validity or discover models.', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
     ukTitle: "Universal API Keys",
     ukBack: "Back to Model Hub",
@@ -1305,6 +1337,19 @@ const I18N = {
     mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
+    mdTitle: '发现供应商模型', mdHelp: '只读取供应商元数据，不调用推理。发现模型不会改变网关权限。',
+    mdSearch: '搜索模型 ID', mdRefresh: '验证连接并列出模型', mdFind: '搜索缓存目录',
+    mdPrevious: '上一页模型', mdNext: '更多模型', mdReady: '先保存供应商密钥，再验证连接并获取模型。',
+    mdSaved: '密钥已保存，但尚未验证供应商目录访问权限。', mdLoading: '正在检查模型目录…',
+    mdListed: '已验证供应商目录访问权限，尚未验证推理调用。',
+    mdPartial: '已验证供应商目录访问权限。目录不完整，尚未验证推理调用。',
+    mdUnchecked: '没有当前目录记录，请刷新以验证供应商目录访问权限。',
+    mdManual: '此连接使用手动配置的目录，未联系供应商。',
+    mdConfigured: '已在网关配置', mdDiscoveredOnly: '仅发现，未获网关授权',
+    mdNoMatches: '未找到匹配的模型。', mdAuth: '供应商拒绝了此密钥。',
+    mdPermission: '供应商拒绝访问模型目录。', mdPayment: '供应商报告需要付费。',
+    mdRate: '目录请求触发限流，请稍后重试。', mdNetwork: '供应商网络请求失败或超时。',
+    mdFailure: '无法验证目录。', mdSearchInvalid: '仅允许字母、数字、点、冒号、下划线或连字符。',
     mcTitle: '供应商密钥', mcEncryptedHelp: '密钥加密保存在当前网关的本地存储中，重启后仍可使用。保存不代表通过供应商验证，也不会发现模型。', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
     ukTitle: "通用 API 密钥",
     ukBack: "返回 Model Hub",
@@ -2494,16 +2539,17 @@ function mcRender() {
   const message = mc.status ?? (slot?.configured ? 'mcConfigured' : 'mcEmpty');
   $('#mcState').textContent = t(message);
   $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed'].includes(message) ? 'warning' : 'info';
+  mdRender();
 }
 function mcReset() {
   mc.op?.abort(); mc.op = null; mc.status = null; mc.visible = false; mc.dirty = true; mc.encrypted = false;
-  mc.slots.clear();
+  mc.slots.clear(); mdReset();
   $('#mcSecret').value = ''; $('#mcProvider').replaceChildren(); mcRender();
 }
 async function mcLoad() {
   if (mc.op || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
   const selected = $('#mcProvider').value;
-  mc.dirty = false;
+  mc.dirty = false; mdReset();
   mc.slots.clear(); $('#mcProvider').replaceChildren(); $('#mcSecret').value = '';
   const op = new AbortController();
   const timeout = setTimeout(() => op.abort(), 8000);
@@ -2540,7 +2586,7 @@ async function mcMutate(method) {
   if (method === 'PUT' && !mcKeyPattern.test(field.value)) { field.value = ''; mcRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(() => op.abort(), 8000);
-  mc.op = op; mc.status = 'mcWorking';
+  mc.op = op; mc.status = 'mcWorking'; mdReset();
   // Never retain an input value in view state, or read it again after submission.
   try {
     let pending;
@@ -2569,10 +2615,88 @@ async function mcMutate(method) {
 $('#mcForm').addEventListener('submit', event => { event.preventDefault(); mcMutate('PUT'); });
 $('#mcRemove').addEventListener('click', () => mcMutate('DELETE'));
 $('#mcRefresh').addEventListener('click', mcLoad);
-$('#mcProvider').addEventListener('change', () => { $('#mcSecret').value = ''; mcRender(); });
+$('#mcProvider').addEventListener('change', () => { mdReset(); $('#mcSecret').value = ''; mcRender(); });
 $('#mcSecret').addEventListener('input', mcRender);
 window.addEventListener('pagehide', mcReset);
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
+
+// ─── Provider metadata discovery ────────────────────────────────────────────
+const md = {op:null,timer:null,rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const mdPageSize = 12;
+const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+function mdReset() {
+  md.op?.abort(); clearTimeout(md.timer);
+  Object.assign(md,{op:null,timer:null,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
+  $('#mdSearch').value = '';
+}
+function mdRender() {
+  const slot = mc.slots.get($('#mcProvider').value);
+  const unavailable = !mc.visible || !slot?.configured || !!mc.status || !!mc.op || !!md.op;
+  for (const id of ['mdRefresh','mdSearchBtn','mdSearch']) $('#'+id).disabled = unavailable;
+  $('#mdPrevious').disabled = unavailable || !md.offset;
+  $('#mdNext').disabled = unavailable || md.next === null;
+  const message = md.message ?? (slot?.configured ? 'mdSaved' : 'mdReady');
+  $('#mdState').textContent = t(message) + (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '');
+  const rows = md.rows.map(row => {
+    const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
+    model.textContent = row.id;
+    metadata.className = 'muted';
+    metadata.textContent = t(row.configuredForGateway ? 'mdConfigured' : 'mdDiscoveredOnly');
+    item.append(model,metadata);
+    return item;
+  });
+  $('#mdRows').replaceChildren(...rows);
+}
+async function mdLoad(refresh, offset, search) {
+  const slot = mc.slots.get($('#mcProvider').value);
+  if (!mc.visible || !slot?.configured || mc.status || mc.op || md.op || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  if (search && !/^[A-Za-z0-9._:-]{1,128}$/.test(search)) { md.message = 'mdSearchInvalid'; mdRender(); return; }
+  const op = new AbortController();
+  const timeout = setTimeout(()=>op.abort(),8000);
+  clearTimeout(md.timer);
+  Object.assign(md,{op,timer:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search});
+  mdRender();
+  const path = '/ai/models/discovery/' + slot.provider;
+  const request = {redirect:'error',signal:op.signal};
+  try {
+    // POST deliberately has no query or body. Page only through the cached GET projection.
+    if (refresh) await api(path,{...request,method:'POST'});
+    if (md.op !== op) return;
+    const query = new URLSearchParams({offset:String(offset),limit:String(mdPageSize)});
+    if (search) query.set('search',search);
+    const out = await api(path+'?'+query,request);
+    if (md.op !== op || mc.slots.get(slot.provider)?.revision !== slot.revision || $('#mcProvider').value !== slot.provider) return;
+    if (out?.provider !== slot.provider || !['listed','manual','unchecked'].includes(out.status) ||
+        !Array.isArray(out.models) || out.models.length > mdPageSize ||
+        !Number.isInteger(out.total) || out.total < out.models.length || out.total > 2048 ||
+        (out.nextOffset !== null && (out.nextOffset !== offset+mdPageSize || out.nextOffset >= out.total))) throw Error();
+    if (out.status === 'listed' && (!Number.isInteger(out.expiresInMs) || out.expiresInMs < 1 || out.expiresInMs > 300000 ||
+        typeof out.complete !== 'boolean')) throw Error();
+    const rows = out.models.map(row => {
+      if (typeof row?.id !== 'string' || !mdModelId.test(row.id) || typeof row.configuredForGateway !== 'boolean' ||
+          row.verification !== (out.status==='manual' ? 'operator-configured' : 'listed-by-provider')) throw Error();
+      return {id:row.id,configuredForGateway:row.configuredForGateway};
+    });
+    const message = out.status === 'manual' ? 'mdManual' : out.status === 'unchecked' ? 'mdUnchecked'
+      : out.complete === false ? 'mdPartial' : 'mdListed';
+    Object.assign(md,{rows,message,offset,next:out.nextOffset,loaded:out.status!=='unchecked'});
+    if(out.status==='listed') md.timer=setTimeout(()=>{
+      Object.assign(md,{rows:[],offset:0,next:null,loaded:false,message:'mdUnchecked'}); mdRender();
+    },out.expiresInMs);
+  } catch (error) {
+    if (md.op !== op) return;
+    const reasons = {'authentication-rejected':'mdAuth','permission-rejected':'mdPermission',
+      'payment-required':'mdPayment','rate-limited':'mdRate','transport-unavailable':'mdNetwork',
+      'deadline-exceeded':'mdNetwork'};
+    md.message = Object.hasOwn(reasons,error?.body?.reason) ? reasons[error.body.reason] :
+      error?.status===429 ? 'mdRate' : 'mdFailure';
+  } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
+}
+$('#mdRefresh').addEventListener('click',()=> { $('#mdSearch').value=''; mdLoad(true,0,''); });
+$('#mdSearchBtn').addEventListener('click',()=>mdLoad(false,0,$('#mdSearch').value.trim()));
+$('#mdSearch').addEventListener('keydown',event=>{ if(event.key==='Enter'){event.preventDefault(); mdLoad(false,0,$('#mdSearch').value.trim());} });
+$('#mdPrevious').addEventListener('click',()=>mdLoad(false,Math.max(0,md.offset-mdPageSize),md.search));
+$('#mdNext').addEventListener('click',()=>{ if(md.next!==null) mdLoad(false,md.next,md.search); });
 
 // ─── Universal model keys (local preview) ─────────────────────────────────────
 const uk = {ready:false,op:null,models:[],keys:[],secret:null,timer:null,status:'ukUnavailable'};
