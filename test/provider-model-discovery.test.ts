@@ -1,0 +1,170 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Gateway } from '../src/gateway/index.js';
+import { discoverProviderModels } from '../src/providers/provider-model-discovery.js';
+import { EncryptedModelHubCredentials } from '../src/secrets/model-hub-vault.js';
+import type { GatewayConfig } from '../src/utils/types.js';
+
+const secret = 'fixture-provider-credential';
+const realFetch = fetch;
+const json = (body: unknown, init?: ResponseInit) => Response.json(body, init);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('fixed vendor model discovery adapters', () => {
+  it.each([
+    ['openai', 'https://api.openai.com/v1/models'],
+    ['xai', 'https://api.x.ai/v1/models'],
+    ['deepseek', 'https://api.deepseek.com/models'],
+    ['moonshot', 'https://api.moonshot.ai/v1/models'],
+  ] as const)('uses the documented %s GET endpoint without retaining non-ID fields', async (provider, endpoint) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ object:'list', data:[
+      {object:'model', id:'listed-v1', cost: 72, owner: secret},
+      {object:'model', id:secret},
+      {object:'model', id:'listed-v1'},
+    ] }));
+    expect(await discoverProviderModels(provider, secret, new AbortController().signal, () => false))
+      .toEqual({status:'listed', models:['listed-v1'], complete:true});
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({
+      method:'GET', redirect:'manual', headers:{authorization:'Bearer '+secret,accept:'application/json'},
+    }));
+    expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty('body');
+  });
+
+  it('uses Anthropic cursor with no change to vendor origin, reports partial on outbound budget exhaustion', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({data:[{id:'claude-a',type:'model'}],has_more:true,last_id:'claude-a'}))
+      .mockResolvedValueOnce(json({data:[{id:'claude-b',type:'model'}],has_more:true,last_id:'claude-b'}));
+    const acquire = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    expect(await discoverProviderModels('anthropic', secret, new AbortController().signal, acquire))
+      .toEqual({status:'listed', models:['claude-a','claude-b'], complete:false});
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.anthropic.com/v1/models?limit=100',
+      'https://api.anthropic.com/v1/models?limit=100&after_id=claude-a',
+    ]);
+    expect(fetch.mock.calls[1]?.[1]?.headers).toEqual({accept:'application/json','x-api-key':secret,'anthropic-version':'2023-06-01'});
+    expect(acquire).toHaveBeenCalledTimes(2);
+  });
+
+  it('normalizes Gemini resource IDs and treats the opaque page token only as an encoded parameter', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({models:[{name:'models/gemini-a'}], nextPageToken:'reserved/+?='}))
+      .mockResolvedValueOnce(json({models:[{name:'models/gemini-b'}]}));
+    expect(await discoverProviderModels('gemini', secret, new AbortController().signal, () => true))
+      .toEqual({status:'listed', models:['gemini-a','gemini-b'], complete:true});
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&pageToken=reserved%2F%2B%3F%3D',
+    ]);
+    expect(fetch.mock.calls[1]?.[1]?.headers).toEqual({accept:'application/json','x-goog-api-key':secret});
+  });
+
+  it.each([[401,'authentication-rejected'],[403,'permission-rejected'],[402,'payment-required'],[429,'rate-limited'],[302,'provider-unavailable']])(
+    'reports only defensible detail for HTTP %s, without following a redirect', async (status, reason) => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({message:secret}, {
+        status:Number(status), headers:{location:'https://example.test'},
+      }));
+      expect(await discoverProviderModels('deepseek', secret, new AbortController().signal, () => true))
+        .toEqual({status:'unavailable', reason});
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+  it('does not publish a repeated or malformed page as usable metadata', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      json({models:[{name:'models/record'}],nextPageToken:'loop'}));
+    expect(await discoverProviderModels('gemini',secret,new AbortController().signal,()=>true))
+      .toEqual({status:'unavailable',reason:'invalid-response'});
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+const auth: GatewayConfig['auth'] = {
+  strategy:'api-key',
+  apiKeys:[{name:'caller',key:'model-caller-fixture'}, {name:'manager',key:'model-manager-fixture'},
+    {name:'other',key:'model-other-fixture'}],
+};
+const headers = (key = 'model-manager-fixture') => ({authorization:'Bearer ' + key, 'content-type':'application/json'});
+
+describe('Gateway catalog discovery', () => {
+  it.each(['memory','encrypted-local'] as const)('scopes %s managed catalog separately from model call authorization', async mode => {
+    const dir = mkdtempSync(join(tmpdir(),'sigil-discovery-'));
+    const keyRef = 'SIGILRAIL_MODEL_VAULT_DISCOVERY_TEST';
+    vi.stubEnv(keyRef, randomBytes(32).toString('base64url'));
+    const slot = { models:['authorized-model'], clientIds:['key:caller'] };
+    const modelHub: NonNullable<GatewayConfig['modelHub']> = {
+      deepseek:{...slot,discoveryCacheSeconds:5,credentialSource:mode === 'memory' ? 'managed-memory' : 'managed-encrypted'},
+      qwen:{...slot,apiKeyEnv:'SIGILRAIL_PROVIDER_QWEN_DISCOVERY_TEST'},
+      credentialManagement:mode === 'memory' ? {mode,managerClientIds:['key:manager']} :
+        {mode: 'encrypted-local',managerClientIds:['key:manager'],file:join(dir,'vault.db'),
+          storeId:randomUUID(),masterKeyEnv:keyRef,keyId:'discovery-fixture',keyVersion:1},
+    };
+    let gateway: Gateway | undefined;
+    const seen: Array<{ url: string|undefined; method:string|undefined; auth:string|undefined }> = [];
+    const fixture = createServer((req,res) => {
+      seen.push({url:req.url, method:req.method, auth:req.headers.authorization});
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({object:'list',
+        data:[ {object:'model',id:'unconfigured-model'}, {object:'model',id:'authorized-model'}, {object:'model',id:secret} ]}));
+    });
+    try {
+      if (mode === 'encrypted-local') (await EncryptedModelHubCredentials.open(modelHub,true)).clear();
+      await new Promise<void>(resolve => fixture.listen(0,'127.0.0.1',resolve));
+      vi.spyOn(globalThis,'fetch').mockImplementation((target,options) => {
+        if (target !== 'https://api.deepseek.com/models') throw Error('Unexpected provider request');
+        return realFetch('http://127.0.0.1:' + (fixture.address() as AddressInfo).port + '/models', options);
+      });
+      gateway = new Gateway({ auth, modelHub, host:'127.0.0.1', port:0, servers:[], logLevel:'error' });
+      await gateway.start();
+      const base = 'http://127.0.0.1:' + gateway.address()!.port + '/api/v1/ai';
+      const endpoint = base+'/models/discovery/deepseek';
+      const caller = {headers:headers('model-caller-fixture')};
+      const response = await realFetch(base+'/credentials',{headers:headers()});
+      const {credentials:[credential]} = await response.json();
+      const save = (revision: string, value: string) => realFetch(base+'/credentials/deepseek', {
+        headers:headers(), method:'PUT',body:JSON.stringify({expectedRevision:revision,secret:value}),
+      });
+      const stored = await save(credential.revision,secret);
+      expect(stored.status).toBe(200);
+      const refreshed = await realFetch(endpoint,{headers:headers(),method:'POST'});
+      expect(refreshed.status).toBe(200);
+      const observed = await refreshed.json();
+      expect(observed.expiresInMs).toBeGreaterThan(0);
+      expect(observed.expiresInMs).toBeLessThanOrEqual(5000);
+      expect(observed).toMatchObject({status:'listed',complete:true,total:2,
+        models:[{id:'unconfigured-model',configuredForGateway:false},{id:'authorized-model',configuredForGateway:true}]});
+      expect(await (await realFetch(endpoint+'?offset=0&limit=1&search=unconfigured',{headers:headers()})).json())
+        .toMatchObject({total:1,nextOffset:null,models:[{id:'unconfigured-model'}]});
+      expect(await (await realFetch(endpoint+'?limit=1',{headers:headers()})).json()).toMatchObject({total:2,nextOffset:1});
+      expect((await realFetch(endpoint+'?limit=51',{headers:headers()})).status).toBe(400);
+      expect((await realFetch(endpoint+'?search=unconfigured',caller)).status).toBe(400);
+      expect(await (await realFetch(endpoint,caller)).json()).toMatchObject({models:[
+        {id:'authorized-model',verification:'listed-by-provider',entitlement:'unknown'},
+      ]});
+      expect((await realFetch(endpoint,{headers:headers('model-other-fixture')})).status).toBe(403);
+      expect((await realFetch(base+'/models',{headers:headers()})).status).toBe(403);
+      expect((await realFetch(base+'/inference',{ ...caller,method:'POST',body:JSON.stringify({
+        provider:'deepseek',model:'unconfigured-model',input:'must not dispatch',
+      }) })).status).toBe(403);
+      expect(await (await realFetch(base+'/models/discovery/qwen',{...caller,method:'POST'})).json())
+        .toMatchObject({status:'manual',complete:null,models:[{id:'authorized-model',verification:'operator-configured'}]});
+      expect(seen).toEqual([{url:'/models',method:'GET',auth:'Bearer '+secret}]);
+      const {revision} = await stored.json();
+      expect((await save(revision,'rotated-fixture-credential')).status).toBe(200);
+      expect(await (await realFetch(endpoint,caller)).json()).toMatchObject({status:'unchecked',models:[]});
+    } finally {
+      await gateway?.stop();
+      if (fixture.listening) await new Promise<void>(resolve => {
+        fixture.closeAllConnections();
+        fixture.close(() => resolve());
+      });
+      rmSync(dir,{recursive:true,force:true});
+    }
+  });
+});

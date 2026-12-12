@@ -15,6 +15,7 @@ const providerSettings = z.object({
   clientIds: z.array(clientId).min(1).max(8).refine(unique),
   maxOutputTokens: z.number().int().min(16).max(4096).optional(),
   timeoutMs: z.number().int().min(1000).max(60_000).optional(),
+  discoveryCacheSeconds: z.number().int().min(5).max(300).optional(),
 }).strict();
 export type ProviderSettings = z.infer<typeof providerSettings>;
 

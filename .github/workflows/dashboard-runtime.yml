@@ -50,6 +50,11 @@ jobs:
       - name: Local ownership, browser setup and first Dashboard login
         if: matrix.os == 'ubuntu-latest'
         run: node scripts/local-bootstrap-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+      - name: Browser provider model discovery (isolated HTTP fixture)
+        run: node scripts/provider-discovery-browser-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+      - name: Browser Gemini onboarding, issuer separation and encrypted store reopen
+        if: matrix.os == 'ubuntu-latest'
+        run: node scripts/provider-onboarding-browser-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
       - name: Install private npm tarball and validate the same browser contract
         if: matrix.browser == 'chromium'
         run: |
