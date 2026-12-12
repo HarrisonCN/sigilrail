@@ -35,7 +35,10 @@ const catalog = 'model-catalog';
 const hub = 'model-hub';
 const inference = 'sdk-inference';
 const metrics = 'prometheus-export';
-const input = z.object({feature:z.literal(metrics),enabled:z.boolean(),revision:z.string().regex(/^[a-f0-9-]{36}:\d{1,15}(?::(?:\d{1,15}|x))?$/)}).strict();
+const revisionToken = z.string().regex(/^[a-f0-9-]{36}:\d{1,15}(?::(?:\d{1,15}|x))?$/);
+const change = z.object({feature:z.literal(metrics),enabled:z.boolean(),revision:revisionToken}).strict();
+const restore = z.object({feature:z.literal(metrics),restoreRevision:z.number().int().nonnegative(),revision:revisionToken}).strict();
+const input = z.union([change,restore]);
 
 function metricsBlock(config:GatewayConfig): string|undefined {
   if (gitopsEnforced(config)) return 'gitops-managed';
@@ -115,7 +118,9 @@ export function createFeatureControl(deps:ControlDeps) {
   const revision = ()=>bootId+':'+deps.generation()+(deps.managed?':'+(deps.managed.head?.revision??'x'):'');
   const snapshot = ()=>({revision:revision(),runtimeGeneration:deps.generation(),features:all(deps.config(),deps.managed),
     ...(deps.managed?{managed:{health:!deps.managed.head?'unavailable':managedBlock(deps.config(),deps.managed)?'deployment-owned':'ready',
-      revision:deps.managed.head?.revision??null,modifiedAt:deps.managed.head?.modifiedAt??null}}:{})});
+      revision:deps.managed.head?.revision??null,modifiedAt:deps.managed.head?.modifiedAt??null,
+      ...(managedBlock(deps.config(),deps.managed)?{}:{restorable:deps.managed.history?.slice(0,-1)
+        .filter(row=>row.enabled!==deps.managed!.head?.enabled).map(({revision,enabled,modifiedAt})=>({revision,enabled,modifiedAt}))??[]})}}:{})});
   const operator:RequestHandler = (req,res,next)=>{
     res.set('Cache-Control','no-store');
     const config=deps.config();
@@ -149,7 +154,12 @@ export function createFeatureControl(deps:ControlDeps) {
     if (blocked) return void res.status(409).json({error:blocked});
     const head=store?.head;
     const from = head?.enabled ?? config.monitor?.prometheus===true;
-    if (!apply) return void res.json({revision:revision(),feature:metrics,from,to:requested.enabled,
+    const restoreRevision='restoreRevision' in requested ? requested.restoreRevision : undefined;
+    const retained=restoreRevision===undefined ? undefined : store?.history?.find(row=>row.revision===restoreRevision);
+    if (restoreRevision!==undefined && (!head || !retained || retained.revision>=head.revision || retained.enabled===from))
+      return void res.status(409).json({error:'feature-restore-unavailable'});
+    const enabled='enabled' in requested ? requested.enabled : retained!.enabled;
+    if (!apply) return void res.json({revision:revision(),feature:metrics,from,to:enabled,...(restoreRevision===undefined?{}:{restoreRevision}),
       scope:store?'managed-store':'this-process',persistent:!!store,restartRequired:false});
     if (res.destroyed) return;
     try {
@@ -159,16 +169,17 @@ export function createFeatureControl(deps:ControlDeps) {
         await deps.commitManaged(()=>{
           if (res.destroyed || requested.revision!==revision() || !managedMetricsEligible(deps.config()) || !deps.isOperator(req))
             throw new StaleFeatureControl();
-          if (!store.set(head.revision,requested.enabled,actor)) throw new StaleFeatureControl();
+          if (!store.set(head.revision,enabled,actor)) throw new StaleFeatureControl();
         });
       } else {
         if (store) throw new Error('Managed feature control unavailable');
-        if (from===requested.enabled) return void res.json(snapshot());
-        await deps.apply({...config,monitor:{...config.monitor,prometheus:requested.enabled}},generation);
+        if (from===enabled) return void res.json(snapshot());
+        await deps.apply({...config,monitor:{...config.monitor,prometheus:enabled}},generation);
       }
       emitOpsEvent({kind:'config-apply',severity:'info',source:'feature-control',subject:actor,
-        detail:'Protected Prometheus export '+(requested.enabled?'enabled':'disabled')+
-          (store?' by durable managed update':' by revision-checked runtime update')});
+        detail:'Protected Prometheus export '+(enabled?'enabled':'disabled')+
+          (restoreRevision!==undefined ? ' by restoring retained revision '+restoreRevision :
+            store?' by durable managed update':' by revision-checked runtime update')});
       res.json(snapshot());
     } catch (error) {
       res.status(error instanceof StaleFeatureControl ? 409 : 503)

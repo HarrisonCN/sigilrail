@@ -184,8 +184,9 @@ discovery are not included. No live vendor calls are needed to set or remove a s
 ## Optional encrypted local credential store
 
 Use this opt-in mode only on a dedicated, direct-loopback, API-key-authenticated
-Gateway on local POSIX storage. The existing named manager/caller separation and
-the preview's restrictions still apply. The mode refuses enabled stdio peers or
+Gateway on local POSIX storage. See the [platform compatibility boundary](model-hub-storage-platform.md)
+for native Windows alternatives and qualification requirements. The existing named
+manager/caller separation and the preview's restrictions still apply. The mode refuses enabled stdio peers or
 the generic Secret Manager on that Gateway. It does not isolate hostile software
 running as the same OS user, or a compromised Gateway, backup operator or host.
 

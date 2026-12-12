@@ -108,3 +108,47 @@ it('fails closed on expiry and persisted state alteration; refuses overwriting a
   db.close();
   expect(()=>UniversalModelKeys.open(options())).toThrow('Universal model key store unavailable');
 });
+
+it('persists pause and metadata, preserves pause on rotation, and resumes only for the bound issuer', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
+  let base=await start();
+  const created=await create(base,{...scope,name:'Build pipeline',note:'Nightly SDK'});
+  expect(created.status).toBe(201);
+  const original=await created.json();
+  expect(original.key).toMatchObject({name:'Build pipeline',note:'Nightly SDK'});
+  const action=(id:string,method:string,owner=issuer,value?:unknown)=>call(base,'/api/v1/ai/keys/'+id+'/'+method,owner,'POST',value);
+  expect((await action(original.key.id,'pause',other)).status).toBe(404);
+  expect((await action(original.key.id,'pause',issuer,{extra:true})).status).toBe(400);
+  expect((await action(original.key.id,'pause')).status).toBe(204);
+  expect((await action(original.key.id,'pause')).status).toBe(204);
+  await gateway!.stop();base=await start();
+  expect((await call(base,'/v1/models',original.apiKey)).status).toBe(401);
+  expect((await call(base,'/v1/responses',original.apiKey,'POST',{model:alias,input:'hi'})).status).toBe(401);
+  const listed=await (await call(base,'/api/v1/ai/keys',issuer)).json();
+  expect(listed.keys[0]).toMatchObject({paused:true,name:'Build pipeline',note:'Nightly SDK',localAttempts:0});
+  expect(JSON.stringify(listed)).not.toContain(original.apiKey);
+  const rotated=await action(original.key.id,'rotate');
+  expect(rotated.status).toBe(201);
+  const next=await rotated.json();
+  expect(next.key).toMatchObject({paused:true,name:'Build pipeline',note:'Nightly SDK',expiresAt:original.key.expiresAt});
+  expect((await call(base,'/v1/models',next.apiKey)).status).toBe(401);
+  expect((await action(original.key.id,'resume')).status).toBe(404);
+  expect((await action(next.key.id,'resume',other)).status).toBe(404);
+  expect((await action(next.key.id,'resume')).status).toBe(204);
+  expect((await call(base,'/v1/models',next.apiKey)).status).toBe(200);
+  expect((await call(base,'/v1/models',original.apiKey)).status).toBe(401);
+  expect(outbound).not.toHaveBeenCalled();
+});
+
+it('does not resume expired keys, keys with changed parent credentials, or no-longer-authorized grants', ()=>{
+  const store=UniversalModelKeys.open(options());
+  try {
+    const parent=hashApiKey(issuer), newParent=hashApiKey('replacement-issuer');
+    const issued=store.issue('key:a',parent,{models:[alias],rpm:1,concurrency:1},31_000,1000)!;
+    expect(store.setPaused('key:a',parent,issued.key.id,true,()=>false,2000)).toBe('updated');
+    expect(store.setPaused('key:a',parent,issued.key.id,false,()=>false,3000)).toBeUndefined();
+    expect(store.setPaused('key:a',newParent,issued.key.id,false,()=>true,3000)).toBeUndefined();
+    expect(store.setPaused('key:a',parent,issued.key.id,false,()=>true,31_000)).toBeUndefined();
+    expect(store.find(issued.secret,4000)).toBeUndefined();
+  } finally { store.clear(); }
+});
