@@ -1,4 +1,3 @@
-import { EncryptedModelHubCredentials } from '../secrets/model-hub-vault.js';
 import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
@@ -310,6 +309,7 @@ export class Gateway {
       this.installed.load();
       assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
       if (this.config.modelHub.credentialManagement?.mode === 'encrypted-local') {
+        const { EncryptedModelHubCredentials } = await import('../secrets/model-hub-vault.js');
         this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub);
       }
     }

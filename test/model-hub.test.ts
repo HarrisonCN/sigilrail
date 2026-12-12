@@ -64,7 +64,7 @@ describe('Model Hub experimental OpenAI text runtime', () => {
       req.on('data', chunk => body.push(chunk));
       req.on('end', () => {
         headersSeen.push(req.headers);
-        seen.push({ path: req.url!, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(body).toString('utf8')) });
+        seen.push({ path: req.url!, auth: req.headers.authorization, body: body.length ? JSON.parse(Buffer.concat(body).toString('utf8')) : {} });
         const send = () => res.writeHead(responseStatus, { 'content-type': 'application/json', ...responseHeaders }).end(JSON.stringify(responseBody));
         if (responseDelay) {
           const t = setTimeout(send, responseDelay);
@@ -76,7 +76,7 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     const fixture = 'http://127.0.0.1:' + (provider.address() as AddressInfo).port;
     vi.spyOn(globalThis, 'fetch').mockImplementation((target, options) => {
       const url = String(target);
-      if (['https://api.openai.com/v1/responses', 'https://api.anthropic.com/v1/messages',
+      if (['https://api.openai.com/v1/responses', 'https://api.openai.com/v1/models', 'https://api.anthropic.com/v1/messages',
         'https://generativelanguage.googleapis.com/v1beta/models/configured-test-model:generateContent'].includes(url)) {
         // Only the test's fixed official endpoint is routed to this real HTTP fixture.
         return originalFetch(fixture + new URL(url).pathname, options);
@@ -130,6 +130,85 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     });
     expect(seen).toEqual([{ path: '/v1/responses', auth: 'Bearer ' + providerKey,
       body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
+  });
+
+  it('refreshes OpenAI model observations through the official GET contract without granting access', async () => {
+    const url = await start();
+    const discovery = url + '/models/discovery/openai';
+    const refresh = (key?: string) => originalFetch(discovery, { method: 'POST', headers: headers(key) });
+    expect(await (await originalFetch(discovery, { headers: headers() })).json())
+      .toEqual({ provider: 'openai', status: 'unchecked', checkedAt: null, models: [] });
+    expect((await refresh('other-gateway-key')).status).toBe(403);
+    expect((await originalFetch(discovery + '?url=https://another.invalid/', { method: 'POST', headers: headers() })).status).toBe(400);
+    expect(seen).toHaveLength(0);
+
+    responseBody = { object: 'list', data: [
+      { object: 'model', id: 'configured-test-model' },
+      { object: 'model', id: 'private-unconfigured-model', owned_by: 'private-project' },
+      { object: 'model', id: 'configured-test-model' },
+      { object: 'model', id: providerKey },
+    ] };
+    const response = await refresh();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const snapshot = await response.json();
+    expect(snapshot).toEqual({ provider: 'openai', status: 'listed', checkedAt: expect.any(String),
+      models: [{ id: 'configured-test-model', verification: 'listed-by-provider', entitlement: 'unknown' }] });
+    expect(seen[0]).toMatchObject({ path: '/v1/models', auth: 'Bearer ' + providerKey });
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('https://api.openai.com/v1/models', expect.objectContaining({
+      method: 'GET', redirect: 'manual',
+    }));
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]).not.toHaveProperty('body');
+    expect(await (await originalFetch(discovery, { headers: headers() })).json()).toEqual(snapshot);
+    expect((await call(url, { ...input, model: 'private-unconfigured-model' })).status).toBe(403);
+    expect(seen).toHaveLength(1);
+    expect(await (await originalFetch(url + '/models', { headers: headers() })).json()).toEqual({
+      models: [{ provider: 'openai', id: 'configured-test-model', modalities: ['text'], verification: 'operator-configured' }],
+    });
+
+    vi.stubEnv(env, 'replacement-fixture-secret');
+    expect(await (await originalFetch(discovery, { headers: headers() })).json())
+      .toMatchObject({ status: 'unchecked', models: [] });
+  });
+
+  it('bounds discovery response and dispatch, rejects redirects, and does not retain failed refreshes', async () => {
+    const url = await start();
+    const discovery = url + '/models/discovery/openai';
+    const refresh = () => originalFetch(discovery, { method: 'POST', headers: headers() });
+    responseBody = { object: 'list', data: [{ object: 'model', id: 'configured-test-model' }] };
+    expect((await refresh()).status).toBe(200);
+    responseStatus = 302;
+    responseHeaders = { location: 'https://ignored.invalid/' };
+    expect(await (await refresh()).json()).toEqual({ error: 'provider-discovery-unavailable' });
+    expect(await (await originalFetch(discovery, { headers: headers() })).json()).toMatchObject({ status: 'unchecked' });
+    responseStatus = 200;
+    responseHeaders = {};
+    responseBody = { object: 'list', data: [ { object: 'model', id: 'a', ignored: 'x'.repeat(260 * 1024) } ] };
+    expect((await refresh()).status).toBe(502);
+    responseBody = { object: 'list', data: Array.from({ length: 2049 }, () => ({ object: 'model', id: 'a' })) };
+    expect((await refresh()).status).toBe(502);
+    responseBody = { object: 'list', data: [] };
+    expect((await refresh()).status).toBe(200);
+    expect((await refresh()).status).toBe(200);
+    expect((await refresh()).status).toBe(429);
+    expect((await call(url)).status).toBe(429);
+    expect(seen).toHaveLength(6);
+  });
+
+  it('does not publish an in-flight discovery result after the credential changes', async () => {
+    const url = await start();
+    const discovery = url + '/models/discovery/openai';
+    responseBody = { object: 'list', data: [{ object: 'model', id: 'configured-test-model' }] };
+    responseDelay = 300;
+    const pending = originalFetch(discovery, { method: 'POST', headers: headers() });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect((await originalFetch(discovery, { method: 'POST', headers: headers() })).status).toBe(429);
+    vi.stubEnv(env, 'replacement-fixture-secret');
+    const obsolete = await pending;
+    expect(obsolete.status).toBe(409);
+    expect(await obsolete.json()).toEqual({ error: 'discovery-context-changed' });
+    expect(await (await originalFetch(discovery, { headers: headers() })).json())
+      .toMatchObject({ status: 'unchecked', models: [] });
   });
 
   it('dispatches Anthropic and Gemini with distinct scoped credentials and native usage', async () => {

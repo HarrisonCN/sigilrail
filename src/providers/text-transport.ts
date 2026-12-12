@@ -8,7 +8,7 @@ export type InferenceResult =
 
 export const bodySchema = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-async function readResponse(response: Response): Promise<unknown> {
+export async function readBoundedProviderJson(response: Response): Promise<unknown> {
   const size = Number(response.headers.get('content-length'));
   if (!response.body || size > maxResponseBytes || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     if (response.body) await response.body.cancel().catch(() => undefined);
@@ -64,7 +64,7 @@ export async function exchangeText(request: TextRequest, signal: AbortSignal,
       : { status: 'unknown', reason: 'transport' };
   }
 
-  try { return decode(await readResponse(response)); }
+  try { return decode(await readBoundedProviderJson(response)); }
   catch { return { status: 'unknown', reason: 'malformed-response' }; }
 }
 

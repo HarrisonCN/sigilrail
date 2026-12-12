@@ -1,7 +1,7 @@
 # Model Hub capability matrix: Phase XXVIII.5
 
 Source baseline: [9bfbe949](https://github.com/HarrisonCN/sigilrail/tree/9bfbe94992e81886a2f4e87873b2ec59f768a15b).
-This matrix describes the encrypted-local credential candidate on top of that baseline, not a released version.
+This matrix describes the credential and discovery candidates combined locally on that baseline, not a released version.
 
 | Provider | Fixed preview contract | Implemented | Contract tested | Live tested | Production qualified |
 | --- | --- | --- | --- | --- | --- |
@@ -23,7 +23,8 @@ entitlement, all models in a family, account credentials or billing.
 | Environment reference and temporary managed slots | Implemented; existing behavior retained |
 | Authenticated local persistence, one slot per provider | Experimental, default off; SQLite + Gateway restart contract-tested |
 | Multi-connection selection, remote Vault/KMS and independent rollback authority | Unsupported in this candidate |
-| Dynamic discovery, live streaming, multi-turn, image, model-generated tool execution | Not part of this candidate |
+| Dynamic discovery | OpenAI environment-backed slots only; contract tested, not entitlement |
+| Live streaming, multi-turn, image, model-generated tool execution | Not part of this candidate |
 | Inline normalized usage | Contract tested; not a native-provider ledger write |
 | Gate A / B / C for 18.2.0 | Pending; no prior waiver applies |
 
