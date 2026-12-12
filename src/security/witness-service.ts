@@ -32,7 +32,8 @@ export async function startWitness(path: string) {
     try {
       if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
       const write = req.method === 'POST' && req.url === '/v2/approve';
-      const catalog = !!c.catalogObservation && req.method === 'POST' && req.url === '/v2/catalog/observe';
+      const currentCatalog = !!c.catalogObservation && 'registerConfig' in c.catalogObservation && req.url === '/v2/catalog/current';
+      const catalog = !!c.catalogObservation && req.method === 'POST' && (currentCatalog || req.url === '/v2/catalog/observe');
       const fresh = req.method === 'POST' && req.url === '/v2/freshness';
       const history = req.method === 'GET' && /^\/v2\/history\/[1-9][0-9]{0,2}$/.test(req.url ?? '');
       if (!write && !fresh && !catalog && !history && !(req.method === 'GET' && req.url === '/v2/head')) throw new TrustHttpError(404, 'NotFound');
@@ -45,7 +46,7 @@ export async function startWitness(path: string) {
         const challenge = z.object({ nonce: freshnessNonce }).strict().safeParse(await boundedBody(req, 256));
         if (!challenge.success) throw new TrustHttpError(400, 'InvalidChallenge');
         if (catalog && c.catalogObservation) {
-          return trustResponse(res, 200, observePinnedCatalog(c.catalogObservation, challenge.data.nonce, c.roots, key));
+          return trustResponse(res, 200, observePinnedCatalog(c.catalogObservation, challenge.data.nonce, c.roots, key, currentCatalog));
         }
         const publication = witnessTransaction(c);
         if (!publication) throw new TrustHttpError(503, 'NoPublishedTrust');
