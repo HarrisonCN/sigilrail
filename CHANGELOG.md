@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Expanded the opt-in [Model Hub text preview](docs/guides/model-hub-text-preview.md) to Grok, DeepSeek, Kimi, Qwen and GLM via pinned official endpoints. Single-turn non-streaming contracts verified with isolated HTTP fixtures, not with live vendor accounts.
+
 - Added a default-off, loopback-only [temporary Model Hub credential manager](docs/guides/model-hub-text-preview.md#optional-temporary-credential-manager) with separate roles, revision-checked rotation, and no secret persistence.
 
 - Extended the default-off [Model Hub text preview](docs/guides/model-hub-text-preview.md) with native Anthropic Messages and Gemini GenerateContent adapters, provider-specific allowlists, and provider-labeled Dashboard selection. Local protocol contracts only; no live provider, pricing, or production qualification claim.

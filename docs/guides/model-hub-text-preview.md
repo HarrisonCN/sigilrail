@@ -2,7 +2,7 @@
 
 This default-off preview allows an explicitly named local Sigilrail operator to run single-turn
 text on an exact operator-configured model. The same gateway endpoint and safety limits apply
-to the three native adapters below. The model list is **operator-configured**, not discovery
+to the eight adapters below. The model list is **operator-configured**, not discovery
 or proof that a provider key can invoke those models.
 
 | Provider ID | Native API | Verification |
@@ -10,11 +10,27 @@ or proof that a provider key can invoke those models.
 | `openai` | [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | Local HTTP contract, not live-tested |
 | `anthropic` | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | Local HTTP contract, not live-tested |
 | `gemini` | [Gemini GenerateContent](https://ai.google.dev/api/generate-content) | Local HTTP contract, not live-tested |
+| `xai` | [Grok global Responses](https://docs.grok.com/developers/rest-api-reference/inference/responses) | Local HTTP contract, not live-tested |
+| `deepseek` | [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) | Local HTTP contract, not live-tested |
+| `moonshot` | [Kimi international Chat Completions](https://platform.kimi.ai/docs/api/chat) | Local HTTP contract, not live-tested |
+| `qwen` | [Alibaba Model Studio Singapore compatible Chat Completions](https://www.alibabacloud.com/help/en/model-studio/singapore-regional-access-information) | Local HTTP contract, not live-tested |
+| `zai` | [Z.ai standard GLM Chat Completions](https://docs.z.ai/api-reference/llm/chat-completion) | Local HTTP contract, not live-tested |
 
 Protocol reference review: 2026-12-12. Supported scope is single-turn, non-streaming text;
 model availability and account entitlement are not verified. Each adapter sends only its own
 credential to its compiled official HTTPS endpoint. Gemini expects a bare model ID, without
 a `models/` prefix or any method or region suffix.
+
+Grok uses the global Responses API and its visible-output cap is not a reasoning-token or
+spend cap. DeepSeek, Kimi, Alibaba Model Studio and Z.ai use their documented JSON Chat
+Completions dialects. Kimi requires the international API key/platform; Qwen selects the
+pinned Singapore shared endpoint, not a workspace, Beijing, or a Coding Plan endpoint;
+Z.ai selects the standard international platform, not the Coding Plan or a domestic
+endpoint. Other regions or alternative endpoints are not selectable. Choose exact
+text models compatible with the selected endpoint **and non-streaming requests**; voice,
+image-only, region-only, thinking-mode stream-only and other special requirements are not
+covered. Unknown provider counters remain null; cache and reasoning subtotals are not
+added again, and reasoning content is never surfaced as a separate field.
 
 The adapter accepts no upstream URL, organization/project headers, tools, images, streaming,
 previous response ID or arbitrary provider options. It neither retries nor falls back.
@@ -45,7 +61,7 @@ modelHub:
     timeoutMs: 30000
 ```
 
-Optional `anthropic` and `gemini` blocks use the same fields as `openai`; any one provider
+All provider blocks use the same fields as `openai`; any one provider
 can be configured alone. Use a distinct environment variable for each provider, enter the
 exact model IDs from that account, and assign named Gateway clients per provider. The
 Dashboard labels options by provider and model; an identical ID at two providers remains
@@ -80,10 +96,10 @@ Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not c
 
 - `GET /api/v1/ai/models` lists the configured IDs with provider, text modality and `operator-configured` status.
 - `POST /api/v1/ai/inference` accepts exactly `{"provider":"openai","model":"<allowed-id>","input":"<plain text>"}`.
-  Substitute `anthropic` or `gemini` in the same request shape for those providers.
+  Substitute an exact provider ID from the table in the same request shape.
   Input is bounded to 8192 UTF-8 bytes and the JSON body to the lower of the gateway limit
   and 16 KiB, without compressed request bodies. The adapter caps decoded JSON response
-  bytes at 256 KiB. The OpenAI adapter sends `store:false` as a provider parameter; this alone does not
+  bytes at 256 KiB. The OpenAI and xAI adapters send `store:false`; this alone does not
   override provider retention terms.
 - Successful JSON includes status (`completed` or `incomplete`), server-generated attempt ID,
   requested model, provider-reported actual model if known, normalized assistant-visible text
@@ -101,7 +117,7 @@ model responses, provider error bodies or key values. This is not durable or ind
 signed execution evidence. Responses contain provider-reported usage when available, but
 native usage does not yet enter the Token Intelligence ledger; there is no duplicate charging
 or evidence of completed usage reconciliation. Streaming, true model discovery, multi-tenant
-credential storage, Image Studio, additional providers and live paid-account tests are not
+credential storage, Image Studio and live paid-account tests are not
 included. Tests use an isolated HTTP fixture and dedicated mock keys, not provider production
 access.
 

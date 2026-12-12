@@ -3,7 +3,8 @@ import { Script, createContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
-const code = html.slice(html.indexOf('const mcNames'), html.indexOf('// ─── End temporary provider credentials'));
+const providerNames = html.slice(html.indexOf('const modelHubProviderNames'), html.indexOf('const MH_MAX_BYTES'));
+const code = providerNames + html.slice(html.indexOf('const mc ='), html.indexOf('// ─── End temporary provider credentials'));
 const slot = {provider: 'gemini', configured: false, revision: 'g0'};
 const secret = 'fixture-only-provider-key';
 class Control {
@@ -87,6 +88,24 @@ describe('temporary Model Hub credential controls', () => {
     await h.load();
     await h.mutate('PUT');
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it('uses the authorized eighth slot without widening credential submission', async () => {
+    const credentials = ['openai', 'anthropic', 'gemini', 'xai', 'deepseek', 'moonshot', 'qwen', 'zai']
+      .map(provider => ({...slot, provider, revision: provider + '-0'}));
+    const api = vi.fn().mockResolvedValueOnce({credentials})
+      .mockResolvedValueOnce({provider:'zai',configured:true,revision:'zai-1'});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mcProvider').children).toHaveLength(8);
+    expect(h.el('#mcProvider').children.at(-1)).toMatchObject({textContent:'Z.ai / GLM',value:'zai'});
+    h.el('#mcProvider').value = 'zai';
+    h.el('#mcSecret').value = secret;
+    await h.mutate('PUT');
+    expect(api.mock.calls[1]).toMatchObject(['/ai/credentials/zai', {method:'PUT',redirect:'error'}]);
+    expect(JSON.parse(api.mock.calls[1]?.[1].body)).toEqual({secret,expectedRevision:'zai-0'});
+    expect(h.el('#mcSecret').value).toBe('');
+    expect(h.el('#mcState').textContent).toBe('mcConfigured');
   });
 
   it('does not expose the form without authorized, valid managed slot metadata', async () => {

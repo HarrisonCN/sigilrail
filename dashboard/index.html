@@ -1865,6 +1865,11 @@ window.addEventListener('storage', (event) => {
 });
 
 // ─── AI Model Hub (experimental, operator-configured text only) ───────────────
+const modelHubProviderNames = new Map([
+  ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini'],
+  ['xai', 'xAI / Grok'], ['deepseek', 'DeepSeek'], ['moonshot', 'Moonshot / Kimi'],
+  ['qwen', 'Alibaba Cloud / Qwen'], ['zai', 'Z.ai / GLM'],
+]);
 const MH_MAX_BYTES = 8192;
 const mh = { models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
 const mhEncoder = new TextEncoder();
@@ -1915,13 +1920,12 @@ async function mhLoad() {
     if (mh.listCall !== op) return;
     if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
     const catalog = new Map();
-    const names = new Map([['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini']]);
-    for (const m of body.models.slice(0, 48)) {
-      if (!names.has(m?.provider) || m.verification !== 'operator-configured' ||
+    for (const m of body.models.slice(0, modelHubProviderNames.size * 16)) {
+      if (!modelHubProviderNames.has(m?.provider) || m.verification !== 'operator-configured' ||
           !Array.isArray(m.modalities) || !m.modalities.includes('text') ||
           typeof m.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(m.id)) continue;
       const key = m.provider + '/' + m.id;
-      catalog.set(key, {key, id:m.id, provider:m.provider, label:names.get(m.provider) + ' · ' + m.id});
+      catalog.set(key, {key, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
     }
     mh.models = [...catalog.values()];
     mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
@@ -1978,11 +1982,10 @@ $('#mhModel').addEventListener('change', mhRender);
 $('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
 
 // ─── Temporary provider credentials ───────────────────────────────────────────
-const mcNames = new Map([['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini']]);
 const mc = {slots:new Map(), op:null, status:null, visible:false, dirty:true};
 const mcKeyPattern = /^[!-~]{16,512}$/;
 function mcParse(value) {
-  if (!mcNames.has(value?.provider) || typeof value.configured !== 'boolean' ||
+  if (!modelHubProviderNames.has(value?.provider) || typeof value.configured !== 'boolean' ||
       typeof value.revision !== 'string' || value.revision.length === 0 || value.revision.length > 128) return null;
   return {provider:value.provider, configured:value.configured, revision:value.revision};
 }
@@ -2015,7 +2018,7 @@ async function mcLoad() {
   try {
     const response = await api('/ai/credentials', {redirect:'error', signal:op.signal});
     if (mc.op !== op) return;
-    if (!Array.isArray(response?.credentials) || response.credentials.length < 1 || response.credentials.length > mcNames.size) throw Error();
+    if (!Array.isArray(response?.credentials) || response.credentials.length < 1 || response.credentials.length > modelHubProviderNames.size) throw Error();
     const slots = new Map();
     for (const value of response.credentials) {
       const row = mcParse(value);
@@ -2023,7 +2026,7 @@ async function mcLoad() {
       slots.set(row.provider, row);
     }
     mc.slots = slots; mc.visible = true; mc.status = null;
-    $('#mcProvider').replaceChildren(...Array.from(slots.keys(), id => new Option(mcNames.get(id), id)));
+    $('#mcProvider').replaceChildren(...Array.from(slots.keys(), id => new Option(modelHubProviderNames.get(id), id)));
     $('#mcProvider').value = slots.has(selected) ? selected : slots.keys().next().value;
   } catch (error) {
     if (mc.op !== op) return;

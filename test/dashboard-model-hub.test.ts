@@ -3,7 +3,7 @@ import { Script, createContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
-const code = html.slice(html.indexOf('const MH_MAX_BYTES'), html.indexOf('// ─── Temporary provider credentials'));
+const code = html.slice(html.indexOf('const modelHubProviderNames'), html.indexOf('// ─── Temporary provider credentials'));
 const configured = {provider:'openai',id:'operator-test',modalities:['text'],verification:'operator-configured'};
 class Control {
   value = '';
@@ -71,6 +71,23 @@ describe('AI Model Hub dashboard actions', () => {
     expect(JSON.parse(api.mock.calls[1]?.[1].body)).toEqual({provider:'gemini',model:'operator-test',input:'Fixture only'});
     expect(h.el('#mhState').textContent).toBe('mhUnknownOutcome');
     expect(h.el('#mhResponse').textContent).toBe('mhNoResult');
+  });
+
+  it('renders the full eight-provider catalog, with exact binding to the last authorized entry', async () => {
+    const providers = ['openai', 'anthropic', 'gemini', 'xai', 'deepseek', 'moonshot', 'qwen', 'zai'];
+    const models = providers.flatMap(provider =>
+      Array.from({length: 16}, (_, index) => ({...configured, provider, id: 'fixture-' + index})));
+    const api = vi.fn().mockResolvedValueOnce({models: [...models, {...configured, provider: 'unregistered'}]})
+      .mockResolvedValueOnce({provider:'zai',requestedModel:'fixture-15',text:'Local fixture',status:'completed'});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mhModel').options).toHaveLength(129); // The placeholder plus the bounded catalog.
+    expect(h.el('#mhModel').options.at(-1)).toMatchObject({textContent:'Z.ai / GLM · fixture-15', value:'zai/fixture-15'});
+    h.el('#mhModel').value = 'zai/fixture-15';
+    h.el('#mhPrompt').value = 'Local fixture';
+    await h.submit();
+    expect(JSON.parse(api.mock.calls[1]?.[1].body)).toEqual({provider:'zai',model:'fixture-15',input:'Local fixture'});
+    expect(h.el('#mhResponse').textContent).toBe('Local fixture');
   });
 
   it.each([{demo:true},{key:''}])('makes no request without a live authorized context (%o)', async options => {

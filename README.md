@@ -57,7 +57,7 @@ Use `/mcp` for MCP clients, `/api/v1` for applications, or the [A2A bridge](docs
 
 ## Quick start
 
-The optional [Model Hub text preview](docs/guides/model-hub-text-preview.md) supports configured OpenAI, Anthropic, and Gemini single-turn text on direct loopback. Provider protocol fixtures pass; live accounts are not qualified.
+The optional [Model Hub text preview](docs/guides/model-hub-text-preview.md) supports configured OpenAI, Anthropic, Gemini, Grok, DeepSeek, Kimi, Qwen, and GLM single-turn text on direct loopback. Provider protocol fixtures pass; live accounts are not qualified.
 
 **Requires Node.js 24+.** Run in a new directory. This first check proves the gateway is up without starting
 an upstream. Keep the listener on loopback; configure authentication before exposing it to a network.
