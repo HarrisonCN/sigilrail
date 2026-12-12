@@ -179,3 +179,31 @@ Management endpoints (only available in the opted-in loopback mode):
 
 Durable encrypted storage, external secret backends for this manager, verification and
 discovery are not included. No live vendor calls are needed to set or remove a slot.
+
+### Optional OpenAI model observations (environment credential only)
+
+For the existing local, opt-in OpenAI preview, an authorized OpenAI model
+caller may explicitly refresh observations with
+`POST /api/v1/ai/models/discovery/openai` (empty body, no query parameters).
+The Gateway makes one read-only request to the
+[official OpenAI List models endpoint](https://developers.openai.com/api/reference/resources/models/methods/list)
+and returns only matches with the operator's exact model allowlist. It does not
+report upstream ownership metadata, infer model capabilities, change the
+allowlist, or verify that a model can actually be invoked. No inference is
+performed. Discovery is not supported with managed-memory credentials or with
+other providers in this slice.
+
+`GET /api/v1/ai/models/discovery/openai` reads the existing process-local
+observation without calling the provider. A snapshot expires after 60 seconds
+and is not served if the environment key or exact model allowlist changes. Unchecked
+or expired results return `status: "unchecked"`; a verified list with no exact
+matches returns `status: "listed"` and an empty array. A failed manual refresh
+clears the previous observation. A listing is informational, never an entitlement
+or authorization decision. Keep using `GET /api/v1/ai/models` for the
+operator-configured inference allowlist.
+
+Refreshes do not follow redirects, forward provider messages, or automatically
+retry. They share the preview's outbound request limit, with at most one
+discovery refresh active at a time; requests have a five-second maximum deadline,
+a 256 KiB decoded body bound, and a 2,048-entry limit. OpenAI currently documents
+a single list response. The Gateway does not synthesize upstream paging.

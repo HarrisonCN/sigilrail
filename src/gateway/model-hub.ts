@@ -6,6 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type MemoryProviderCredentials } from '../providers/memory-credentials.js';
+import { discoverOpenAIModels } from '../providers/openai-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -64,6 +65,14 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
   // Shared for all authorized keys. At most six dispatch attempts in a rolling minute, two concurrent.
   const dispatchedAt: number[] = [];
   let active = 0;
+  const acquireOutbound = () => {
+    const now = performance.now();
+    while (dispatchedAt[0] !== undefined && dispatchedAt[0] <= now - 60_000) dispatchedAt.shift();
+    if (active >= 2 || dispatchedAt.length >= 6) return false;
+    active++;
+    dispatchedAt.push(now);
+    return true;
+  };
   const settings = () => {
     const current = ctx.config();
     if (!ctx.active() || blocksModelHub(current)) return undefined;
@@ -216,6 +225,90 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     }) });
   });
 
+  // One bounded, process-local snapshot for the existing env-backed OpenAI slot.
+  // Never reuse authorization from the snapshot or use it to expand inference access.
+  type DiscoverySnapshot = { binding: string; expiresAt: number; checkedAt: string; models: string[] };
+  let discovery: DiscoverySnapshot | undefined;
+  let refreshing = false;
+  const discoveryDrafts = new WeakMap<Response, DiscoverySnapshot>();
+  const discoveryConnection = (req: Request) => {
+    const connection = settings()?.openai;
+    return connection?.apiKeyEnv && canUse(req, connection.clientIds) ? connection : undefined;
+  };
+  const discoverAccess: RequestHandler = (req, res, next) => {
+    if (Object.keys(req.query).length || req.headers['transfer-encoding'] ||
+      (req.headers['content-length'] && req.headers['content-length'] !== '0')) {
+      return void res.status(400).json({ error: 'invalid-discovery-request' });
+    }
+    if (!discoveryConnection(req)) return void res.status(403).json({ error: 'model-discovery-denied' });
+    next();
+  };
+  const discoveryContext = (req: Request) => {
+    const connection = discoveryConnection(req);
+    if (!connection?.apiKeyEnv) return undefined;
+    // The existing environment backend is synchronous at its trust boundary.
+    const secret = process.env[connection.apiKeyEnv];
+    if (!secret || !providerSecretPattern.test(secret)) return undefined;
+    const binding = hashApiKey(JSON.stringify([connection.apiKeyEnv, hashApiKey(secret), connection.models]));
+    return { connection, binding, secret };
+  };
+  const renderDiscovery = (res: Response, snapshot?: DiscoverySnapshot) => {
+    res.json({
+      provider: 'openai',
+      status: snapshot ? 'listed' : 'unchecked',
+      checkedAt: snapshot?.checkedAt ?? null,
+      models: snapshot?.models.map(id => ({ id, verification: 'listed-by-provider', entitlement: 'unknown' })) ?? [],
+    });
+  };
+  router.get('/models/discovery/openai', enabled, ctx.authenticate, discoverAccess, rate, ctx.authenticate, discoverAccess,
+    (req, res) => {
+      const current = discoveryContext(req);
+      const snapshot = discovery && discovery.binding === current?.binding && discovery.expiresAt > performance.now()
+        ? discovery : undefined;
+      renderDiscovery(res, snapshot);
+    });
+  router.post('/models/discovery/openai', enabled, ctx.authenticate, discoverAccess, rate, ctx.admit,
+    ctx.authenticate, discoverAccess, async (req, res, next) => {
+      if (res.destroyed) return;
+      const current = discoveryContext(req);
+      if (!current) return void res.status(503).json({ error: 'provider-credential-unavailable' });
+      if (refreshing || !acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity' });
+      refreshing = true;
+      const releaseRefresh = () => {
+        refreshing = false;
+        res.off('finish', releaseRefresh);
+        res.off('close', releaseRefresh);
+      };
+      res.once('finish', releaseRefresh);
+      res.once('close', releaseRefresh);
+      // Do not continue serving old observations if an explicit refresh fails.
+      discovery = undefined;
+      const disconnect = new AbortController();
+      const onClose = () => disconnect.abort();
+      res.once('close', onClose);
+      const timeout = AbortSignal.timeout(Math.min(current.connection.timeoutMs ?? 5000, 5000));
+      const result = await discoverOpenAIModels(current.secret, current.connection.models,
+        AbortSignal.any([disconnect.signal, timeout])).finally(() => {
+        active--;
+        res.off('close', onClose);
+      });
+      if (res.destroyed) return;
+      if (result.status !== 'listed') return void res.status(timeout.aborted ? 504 : 502)
+        .json({ error: 'provider-discovery-unavailable' });
+      discoveryDrafts.set(res, { models: result.models, binding: current.binding,
+        expiresAt: performance.now() + 60_000, checkedAt: new Date().toISOString() });
+      next();
+    }, ctx.authenticate, discoverAccess, (req, res) => {
+      const snapshot = discoveryDrafts.get(res);
+      discoveryDrafts.delete(res);
+      if (res.destroyed) return;
+      if (!snapshot || snapshot.binding !== discoveryContext(req)?.binding) {
+        return void res.status(409).json({ error: 'discovery-context-changed' });
+      }
+      discovery = snapshot;
+      renderDiscovery(res, snapshot);
+    });
+
   router.post('/inference', enabled, ctx.authenticate, access, rate, readInput, ctx.admit, resolveKey, ctx.authenticate, access, async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
@@ -234,11 +327,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
       : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
-    const now = performance.now();
-    while (dispatchedAt[0] !== undefined && dispatchedAt[0] <= now - 60_000) dispatchedAt.shift();
-    if (active >= 2 || dispatchedAt.length >= 6) return void res.status(429).json({ error: 'model-hub-capacity', status: 'not-dispatched' });
-    active++;
-    dispatchedAt.push(now);
+    if (!acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity', status: 'not-dispatched' });
     const attemptId = randomUUID();
     const disconnect = new AbortController();
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
