@@ -52,6 +52,8 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 > **原名 mcp-gateway。** npm 包、CLI、镜像、配置文件名和协议标识保持兼容。
 > [改名与兼容说明](docs/migration/sigilrail.md)
 
+**可观测性：** 可选的 [Agent Token Intelligence](docs/guides/token-intelligence.md) 卡片展示可观测的模型 Token 用量、数据来源与缺失状态，不改变计费。
+
 ## 快速开始
 
 **需要 Node.js 24 或更新版本。** 在新目录操作。下面先让网关跑起来，不启动任何上游服务。

@@ -53,6 +53,8 @@ Use `/mcp` for MCP clients, `/api/v1` for applications, or the [A2A bridge](docs
 > **Previously mcp-gateway.** The npm package, CLI, image, config filename and protocol identifiers keep their
 > existing names. [Rename and compatibility guide](docs/migration/sigilrail.md).
 
+**Observability:** The opt-in [Agent Token Intelligence](docs/guides/token-intelligence.md) card shows observed model token usage with provenance and missing-data indicators. It does not change billing.
+
 ## Quick start
 
 **Requires Node.js 24+.** Run in a new directory. This first check proves the gateway is up without starting

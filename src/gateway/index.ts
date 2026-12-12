@@ -63,6 +63,7 @@ import { PortalStore } from '../portal/index.js';
 import { ToolCache } from './cache.js';
 import { ReplayRecorder } from './replay.js';
 import { UsageMeter } from './usage.js';
+import { TokenUsageLedger } from '../observability/token-usage.js';
 import { membershipsOf, resolveTenant } from '../auth/tenants.js';
 import { Catalog, InstalledServers, buildServerConfig, type InstallRequest } from '../catalog/index.js';
 import { ChainService } from '../orchestration/service.js';
@@ -201,6 +202,7 @@ export class Gateway {
   private stateStore?: StateStore;
   private tracer: Tracer = NOOP_TRACER;
   private invoker?: ToolInvoker;
+  private tokenUsage?: TokenUsageLedger;
   /** Per-gateway upstream TLS policy, SPIFFE identity and connection pools. */
   private upstreamSecurity: SessionSecurity & { upstreamTls: MtlsManager };
   get mtls(): MtlsManager {
@@ -492,6 +494,10 @@ export class Gateway {
     }
     if (runtimeTrust) this.featureStops.push(() => runtimeTrust.stop());
     if (runtimeTrust) runtimeTrust.start();
+    const tokens = this.config.tokenIntelligence;
+    if (tokens?.enabled) {
+      this.tokenUsage = new TokenUsageLedger(tokens, tokens.sqlitePath ? resolve(this.config.configDir ?? process.cwd(), tokens.sqlitePath) : undefined, Date.now, () => this.cfgNow().costs);
+    }
     this.invoker = new ToolInvoker({
       runtimeTrust,
       proxy: this.proxy,
@@ -512,6 +518,7 @@ export class Gateway {
       recorder: new ReplayRecorder(() => this.cfgNow().replay),
       usage: new UsageMeter(() => this.cfgNow().quotas),
       costs: this.costs,
+      tokenUsage: this.tokenUsage,
       stages: this.stages,
       tenantsOf: (clientId) => {
         const tenants = this.cfgNow().tenants;
@@ -682,6 +689,9 @@ export class Gateway {
           catch { return void res.status(400).json({ error: 'invalid-workload-json' }); }
           next();
         });
+    }
+    if (this.tokenUsage?.config.acceptAgentEvents) {
+      this.app.post('/api/v1/token-usage/events', this.router.authenticate, express.json({ limit: 4096, inflate: false }));
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
@@ -1258,6 +1268,8 @@ export class Gateway {
     await this.stopWorkloadAudit?.();
     this.telemetry.stop();
     this.invoker?.approvals.close();
+    this.tokenUsage?.close();
+    this.tokenUsage = undefined;
     await this.plugins.close();
     this.mcp?.close();
     this.live?.close();
@@ -1326,6 +1338,7 @@ export class Gateway {
       const pq = pqTlsSettings(next);
       const configDir = next.configDir ?? this.config.configDir;
       // A reload cannot silently install, remove or change the replica's independently provisioned trust.
+      if (!same(this.config.tokenIntelligence, next.tokenIntelligence)) throw new Error('Token Intelligence settings require restart');
       if (!same(this.config.runtimeTrust, next.runtimeTrust)) throw new Error('Runtime trust changes require restart');
       const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
       const previousSecurity = this.upstreamSecurity;

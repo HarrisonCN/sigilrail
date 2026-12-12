@@ -1,3 +1,4 @@
+import type { TokenUsageLedger } from '../observability/token-usage.js';
 import { dispatchRefusal, executionContext, targetMatches, type ExecutionContext } from '../runtime/execution.js';
 /**
  * The one place every upstream call goes through, for both the REST API and
@@ -148,6 +149,7 @@ export interface InvokerDeps {
   config?: () => import('../utils/types.js').GatewayConfig;
   /** 4.3: cost accounting and budgets. */
   costs?: CostLedger;
+  tokenUsage?: TokenUsageLedger;
   /** 13.3.0: reliability telemetry (final route, principal type, denial reasons, failovers, resends). */
   telemetry?: Telemetry;
   proxy: McpProxy;
@@ -960,18 +962,31 @@ export class ToolInvoker {
     const failure = checkDispatch();
     if (failure) return Promise.resolve({ success: false, durationMs: 0, error: failure });
     // The semaphore can suspend execution. Recheck live authority after it grants the slot.
+    let tokenDispatch = false;
+    const tokenLedger = this.deps.tokenUsage;
     const beforeDispatch = () => {
       if (ctx.snapshot) {
         const why = snapshotMismatch(ctx.snapshot, { serverId: ctx.serverId, name: ctx.name, kind: ctx.kind,
           principal: ctx.principal?.id, params: ctx.params, generation: callGeneration.getStore()?.id }, ctx.injected);
         if (why) return { code: ERR_FORBIDDEN_TARGET, message: 'Execution changed while queued', data: { decision: 'snapshot-mismatch', reason: why } };
       }
-      return checkDispatch();
+      const denied = checkDispatch();
+      if (tokenLedger && !denied) tokenDispatch = true;
+      return denied;
     };
     const configKey = this.deps.serverKey?.(target);
-    return ctx.kind === 'tool'
-      ? this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey, beforeDispatch })
-      : this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey, beforeDispatch });
+    if (ctx.kind !== 'tool') return this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey, beforeDispatch });
+    const result = this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey, beforeDispatch });
+    if (!tokenLedger || ctx.principal.kind !== 'client' || !ctx.identity?.subject || ctx.identity.subject === 'anonymous') return result;
+    return result.then(r => {
+      if (tokenDispatch && !['not-sent','session-expired'].includes(transportFailureOf(r)?.delivery ?? '')) {
+        const { subject, actors } = ctx.identity!;
+        try {
+          tokenLedger.observe({ server: ctx.serverId, tenant: this.tenantOf(ctx), agent: actors.at(-1) ?? subject!, parent: actors.at(-2) ?? (actors.length ? subject : undefined) }, r);
+        } catch { tokenLedger.noteDrop(); }
+      }
+      return r;
+    });
   }
 
   /** One upstream call, spread over replicas and failed over when the server has `replicas:`. */
@@ -1139,6 +1154,8 @@ export class ToolInvoker {
     span.setAttribute('mcp.route.final.upstream', upstream);
     this.deps.telemetry?.route(ctx.serverId, upstream);
   }
+
+  get tokenUsage(): TokenUsageLedger | undefined { return this.deps.tokenUsage; }
 
   get usage(): UsageMeter | undefined {
     return this.deps.usage;

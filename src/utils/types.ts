@@ -268,6 +268,7 @@ export interface GatewayConfig {
   streaming?: import('../gateway/stream.js').StreamLimits;
   /** Cost accounting per LLM call and budget alerts (4.3). */
   costs?: import('../costs/index.js').CostsConfig;
+  tokenIntelligence?: import('../observability/token-usage.js').TokenIntelligenceConfig;
   /** Tool chains / multi-agent orchestration (4.2). */
   chains?: import('../orchestration/chains.js').ChainsConfig;
   /** Gateway HTTP port */

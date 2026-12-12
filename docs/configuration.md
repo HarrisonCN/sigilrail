@@ -1474,3 +1474,7 @@ before publishing the configuration.
 Inspect the current state at `GET /api/v1/mtls`. Configure hybrid TLS and leaf policy with
 [`features.pqTls`](guides/pq-tls.md).
 
+
+### Token Intelligence
+
+See [Token Intelligence](guides/token-intelligence.md#enable-on-the-gateway) for opt-in settings, mutually exclusive Gateway/SDK collection, private SQLite storage and retention. Changes require a Gateway restart.

@@ -1,8 +1,10 @@
+import { summarizeTokens, tokenFields, tokenLabel, type TokenFilters, type TokenUsageEvent } from '../observability/token-usage.js';
 /**
  * Gateway HTTP API
  * Exposes REST endpoints for tool invocation, server management, and monitoring
  */
 
+import { emitOpsEvent } from './ops-events.js';
 import { announceRevocation } from './revocations.js';
 import { DlpSchema, policyFor as dlpPolicyFor } from '../features/schemas/dlp.js';
 import { dlpStats } from '../policy/dlp-stats.js';
@@ -1188,6 +1190,89 @@ export function createApiRouter(
       return;
     }
     res.json({ group: group.length ? group : ['client'], rows, generatedAt: new Date().toISOString() });
+  });
+
+  // Agent usage is an observational surface. Reuse tenant-admin scoping, auth, and rate limits;
+  // unlike public dashboards, it never returns identity details in auth:none mode.
+  const tokenAccess: RequestHandler = (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (!(req as AuthedRequest).clientId || !cfg.auth || cfg.auth.strategy === 'none') {
+      return void res.status(403).json({error:'Forbidden',message:'Authenticated token usage access required'});
+    }
+    if (!invoker.tokenUsage) return void res.status(404).json({error:'Not Found',message:'Token Intelligence is disabled'});
+    next();
+  };
+  const tokenFilters = (req:Request, scope:{tenant?:string}):TokenFilters|undefined => {
+    const now=Date.now();
+    const keys=['since','until','agent','provider','model','session','tenant','cursor','limit','format'];
+    if (Object.entries(req.query).some(([k,v])=>!keys.includes(k)||typeof v!=='string')) return undefined;
+    const time=(key:string, fallback:number) => {
+      const raw=req.query[key];
+      return raw===undefined ? fallback : typeof raw==='string' && /^\d{1,15}$/.test(raw) ? Number(raw) : NaN;
+    };
+    const since=time('since',now-86_400_000), until=time('until',now+1);
+    if (!Number.isSafeInteger(since)||!Number.isSafeInteger(until)||since<0||until<=since||until-since>32*86_400_000) return undefined;
+    for (const k of ['agent','provider','model','session','tenant']) if(req.query[k]!==undefined&&!tokenLabel.safeParse(req.query[k]).success) return undefined;
+    return {tenant:scope.tenant,since,until,agent:req.query.agent as string|undefined,provider:req.query.provider as string|undefined,model:req.query.model as string|undefined,session:req.query.session as string|undefined};
+  };
+  const tokenSubjects=['summary','agents','models','sessions','timeseries'] as const;
+  router.get(['/token-usage',...tokenSubjects.map(s=>'/token-usage/'+s)],auth,rateLimit,tokenAccess,(req,res)=>{
+    const scope=usageTenant(req,res);
+    if(!scope.ok)return;
+    const q=tokenFilters(req,scope);
+    if(!q || (req.query.format!==undefined&&req.query.format!=='json'&&req.query.format!=='csv')) return void res.status(400).json({error:'Invalid token usage query'});
+    const ledger=invoker.tokenUsage!;
+    let rows:TokenUsageEvent[];
+    try { rows=ledger.query(q); } catch { return void res.status(503).json({error:'Token usage store unavailable'}); }
+    const route=req.path.slice('/token-usage'.length);
+    if(route) {
+      if(req.query.cursor!==undefined||req.query.limit!==undefined||req.query.format==='csv') return void res.status(400).json({error:'Use the token-usage events endpoint for pagination or CSV'});
+      const s=summarizeTokens(rows,q);
+      if(route==='/summary') res.json({...s,enabled:true,storage:ledger.storage,retentionDays:ledger.config.retentionDays,
+        ...(q.tenant===undefined && isOperator(req) ? {localDropped:ledger.localDropped}: {})});
+      else res.json({coverage:s.coverage,rows:route==='/timeseries'?s.buckets:s.breakdown[route.slice(1) as 'agents'|'models'|'sessions']});
+      return;
+    }
+    const limit=req.query.limit===undefined?50:Number(req.query.limit);
+    if(!Number.isInteger(limit)||limit<1||limit>200)return void res.status(400).json({error:'limit must be 1–200'});
+    const c=req.query.cursor as string|undefined;
+    const encode=(e:TokenUsageEvent)=>e.timestamp+'_'+e.eventId;
+    if(c){
+      if(!/^\d{1,15}_(?:[a-f0-9]{64}|[a-f0-9-]{36})$/.test(c))return void res.status(400).json({error:'Invalid cursor'});
+      const [stamp,id]=c.split('_'),t=Number(stamp);
+      rows=rows.filter(e=>e.timestamp<t||(e.timestamp===t&&e.eventId<id!));
+    }
+    const data=rows.slice(0,limit);
+    const nextCursor=rows.length>limit?encode(data.at(-1)!):null;
+    if(req.query.format==='csv'){
+      const cols=['eventId','timestamp','tenantId','agentId','provider','actualModel','status','provenance','completeness',...tokenFields] as const;
+      const csv=(v:unknown)=>{let x=String(v??'');if(typeof v==='string'&&/^[=+@\-\t\r]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
+      res.set('Content-Disposition','attachment; filename="sigilrail-token-usage.csv"');
+      if(nextCursor)res.set('X-Next-Cursor',nextCursor);
+      return void res.type('text/csv').send([cols.join(','),...data.map(e=>cols.map(k=>csv(e[k])).join(','))].join('\r\n')+'\r\n');
+    }
+    res.json({events:data,nextCursor});
+  });
+
+  router.post('/token-usage/events',auth,rateLimit,tokenAccess,(req,res)=>{
+    const ledger=invoker.tokenUsage!;
+    const agent=(req as AuthedRequest).clientId!;
+    const {tenant}=req.query;
+    // Explicit configured tenant and an independently derived admin membership; never trust a body tenant or agent.
+    const membership=(scopeOf(req)?.tenants??[]).find(t=>t.id===tenant && ROLE_RANK[t.role]>=ROLE_RANK.admin);
+    if(!ledger.config.acceptAgentEvents||typeof tenant!=='string'||!membership) return void res.status(403).json({error:'Token ingestion requires an enabled tenant-admin producer'});
+    if(!req.is('application/json'))return void res.status(415).json({error:'Expected application/json'});
+    if(Buffer.byteLength(JSON.stringify(req.body??null))>4096)return void res.status(413).json({error:'Token event exceeds 4096 bytes'});
+    try {
+      const status=ledger.ingest(req.body,{tenant,agent});
+      if(status==='invalid')return void res.status(400).json({error:'Invalid token usage event'});
+      if(status==='accepted'||status==='conflict') emitOpsEvent({kind:'audit',severity:status==='accepted'?'info':'warning',
+        detail:status==='accepted'?'Accepted an authenticated token observation':'Rejected conflicting token observation',
+        source:'token-intelligence'});
+      if(status==='conflict')return void res.status(409).json({error:'Attempt already exists with different metadata'});
+      if(status==='full')return void res.status(429).json({error:'Token usage retention capacity is full'});
+      res.status(status==='duplicate'?200:201).json({status});
+    } catch { res.status(503).json({error:'Token usage store unavailable'}); }
   });
 
   router.get('/quotas', auth, (req, res) => {

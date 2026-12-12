@@ -154,6 +154,39 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .stagger > *:nth-child(6) { animation-delay: .2s; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.99); } to { opacity: 1; transform: none; } }
 
+/* Token Intelligence uses the same theme tokens as the surrounding Overview. */
+.ti-card { margin-top: 14px; border-radius: 14px; }
+#view-tokens .ti-card { margin-top: 0; }
+.ti-card [hidden] { display: none; }
+.ti-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ti-head h2 { font-size: 15px; color: var(--text); margin-bottom: 4px; }
+.ti-head h2::before { content: ''; width: 8px; height: 8px; border-radius: 999px; background: linear-gradient(120deg, var(--accent), var(--accent-2)); }
+.ti-head p, .ti-status { margin: 0; color: var(--muted); font-size: 12px; }
+.ti-ranges { flex-wrap: wrap; }
+.ti-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 14px 0 10px; }
+.ti-filters label { flex: 1 1 110px; min-width: 0; color: var(--muted); font-size: 12px; }
+.ti-filters label[data-ti-custom] { flex-basis: 185px; }
+.ti-filters .input { display: block; width: 100%; margin-top: 3px; }
+.ti-status { min-height: 1.4em; overflow-wrap: anywhere; }
+.ti-status[data-kind="error"], .ti-status[data-kind="disconnected"] { color: var(--warn); }
+.ti-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 7px; margin: 12px 0 8px; }
+.ti-metric { min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.ti-metric dt { color: var(--muted); font-size: 12px; }
+.ti-metric dd { margin: 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ti-metric:first-child dd { color: var(--accent); }
+.ti-chart { width: 100%; height: 86px; display: block; margin: 12px 0; border-bottom: 1px solid var(--border); }
+.ti-chart rect { fill: var(--accent-2); transition: y .3s var(--ease), height .3s var(--ease); }
+.ti-chart rect:hover { fill: var(--accent); }
+.ti-details, .ti-series { margin-top: 10px; }
+.ti-details summary { color: var(--accent); cursor: pointer; padding: 5px 0; }
+.ti-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 6px; }
+.ti-breakdown h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.ti-breakdown ul, .ti-series-list { margin: 0; padding: 0; list-style: none; }
+.ti-breakdown li, .ti-series-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.ti-series-list { max-height: 16rem; overflow: auto; }
+@media (max-width: 480px) { .ti-filters label { flex-basis: 42%; } .ti-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+@media (prefers-reduced-motion: reduce) { .ti-chart rect { transition: none; } }
+
 /* ── Charts ──────────────────────────────────────────── */
 .chart { width: 100%; height: 190px; display: block; overflow: visible; }
 .chart text { fill: var(--faint); font-size: 10.5px; font-family: var(--font); }
@@ -471,6 +504,39 @@ tbody tr:hover { background: var(--surface-2); }
       <ul class="stream rows" id="tenants"></ul>
     </div>
     <div class="grid kpis stagger" id="kpis"></div>
+    <div id="tiOverviewMount"></div>
+    <section class="card ti-card" id="tokenIntelligence" aria-labelledby="tiTitle">
+      <div class="ti-head">
+        <div><h2 id="tiTitle" data-i18n="tiTitle">Token Intelligence</h2><p data-i18n="tiCoverage">Observed model usage only. Unknown or unobserved values are not counted as zero.</p></div>
+        <div class="seg ti-ranges" id="tiRange" role="group" data-i18n-aria="window" aria-label="Time window">
+          <button type="button" data-ti-hours="1" aria-pressed="false">1H</button>
+          <button type="button" data-ti-hours="24" aria-pressed="true">24H</button>
+          <button type="button" data-ti-hours="168" aria-pressed="false">7D</button>
+          <button type="button" data-ti-hours="720" aria-pressed="false">30D</button>
+          <button type="button" data-ti-hours="custom" aria-pressed="false" data-i18n="tiCustom">Custom</button>
+        </div>
+      </div>
+      <form class="ti-filters" id="tiFilters">
+        <label><span data-i18n="tiAgent">Agent ID</span><input class="input" type="text" name="agent" maxlength="128" autocomplete="off"></label>
+        <label><span data-i18n="tiProvider">Provider</span><input class="input" type="text" name="provider" maxlength="128" autocomplete="off"></label>
+        <label><span data-i18n="tiModel">Model</span><input class="input" type="text" name="model" maxlength="128" autocomplete="off"></label>
+        <label><span data-i18n="tiSession">Session ID</span><input class="input" type="text" name="session" maxlength="128" autocomplete="off"></label>
+        <label><span data-i18n="tiTenant">Workspace ID</span><input class="input" type="text" name="tenant" maxlength="128" autocomplete="off"></label>
+        <label data-ti-custom hidden><span data-i18n="tiFrom">From (local time)</span><input class="input" type="datetime-local" name="start" disabled></label>
+        <label data-ti-custom hidden><span data-i18n="tiUntil">To (local time)</span><input class="input" type="datetime-local" name="end" disabled></label>
+        <button class="btn sm" type="submit" data-i18n="tiApply">Apply filters</button>
+      </form>
+      <p class="ti-status" id="tiStatus" role="status" aria-atomic="true"></p>
+      <div class="ti-metrics" id="tiMetrics" hidden></div>
+      <svg id="tiChart" class="ti-chart" viewBox="0 0 640 86" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
+      <button class="btn sm" type="button" id="tiOpen" data-i18n="tiDetails">View token usage details</button>
+      <details class="ti-details" id="tiDetails" hidden>
+        <summary data-i18n="tiBreakdown">Breakdown and data sources</summary>
+        <div id="tiBreakdown" class="ti-breakdown"></div>
+        <p id="tiProvenance" class="muted"></p>
+        <details class="ti-series"><summary data-i18n="tiTimeline">Token usage by time bucket</summary><ol id="tiSeries" class="ti-series-list"></ol></details>
+      </details>
+    </section>
     <div class="grid two" style="margin-top:14px">
       <div class="card">
         <h2><span data-i18n="reqRate">Request rate</span><span class="right" id="rateNote"></span></h2>
@@ -496,6 +562,11 @@ tbody tr:hover { background: var(--surface-2); }
       </div>
       <div class="card"><h2><span data-i18n="health">Server health</span><span class="right" id="healthNote"></span></h2><div class="mini-srv" id="healthMini"></div></div>
     </div>
+  </section>
+
+  <section class="view" id="view-tokens" aria-labelledby="tiDetailTitle">
+    <div class="page-head"><h1 id="tiDetailTitle" tabindex="-1" data-i18n="tiTitle">Token Intelligence</h1><button class="btn sm" id="tiBack" type="button" data-i18n="tiBack">Back to Overview</button></div>
+    <div id="tiDetailsMount"></div>
   </section>
 
   <!-- Servers -->
@@ -744,7 +815,20 @@ const I18N = {
     status_online: 'online', status_degraded: 'degraded', status_reconnecting: 'reconnecting', status_offline: 'offline', status_unknown: 'unknown',
     transport: 'Transport', ping: 'Ping', toolsN: 'Tools', nextRetry: 'retry in {s}s', reconnected: 'Reconnected {id}', reconnectFail: 'Reconnect failed',
     authRequired: 'This gateway needs an API key.', setKey: 'Set key', perMin: '/min', nothing: '—', serverCount: '{a}/{b} online',
-    loadErr: 'Failed to load: {e}', truncated: 'showing first {n}'
+    loadErr: 'Failed to load: {e}', truncated: 'showing first {n}',
+    tiTitle: 'Token Intelligence', tiCoverage: 'Observed model usage only. Unknown or unobserved values are not counted as zero.',
+    tiCustom: 'Custom', tiAgent: 'Agent ID', tiProvider: 'Provider', tiModel: 'Model', tiSession: 'Session ID', tiTenant: 'Workspace ID', tiLocalDropped: 'Events dropped by this instance since startup',
+    tiFrom: 'From (local time)', tiUntil: 'To (local time)', tiApply: 'Apply filters', tiDetails: 'View token usage details', tiBack: 'Back to Overview', tiBreakdown: 'Breakdown and data sources',
+    tiLoading: 'Loading observed usage…', tiEmpty: 'No usage events match this period and these filters.',
+    tiUnknown: 'Unknown', tiUnknownTotal: 'Usage events are present, but total tokens are unknown.',
+    tiPartial: 'Partial data: totals include reported values only.', tiRestricted: 'Token usage is unavailable for this credential.',
+    tiDisabled: 'Token Intelligence is not available on this gateway.', tiError: 'Could not load token usage.',
+    tiOffline: 'Disconnected. Showing the last verified response, not live data.', tiNoConnection: 'Disconnected. Usage has not been loaded.',
+    tiInvalidRange: 'Choose a valid date range inside the past 30 days.', tiInvalidFilter: 'Use an exact identifier without spaces or control characters.', tiTotal: 'Observed total', tiInput: 'Input tokens',
+    tiOutput: 'Output tokens', tiReasoning: 'Reasoning tokens', tiCacheInput: 'Cached input tokens',
+    tiCacheRead: 'Cache read tokens', tiCacheWrite: 'Cache write tokens', tiRate: 'Observed tokens/s (period average)',
+    tiEstimate: 'Estimated cost', tiTimeline: 'Token usage by time bucket', tiProvenance: 'Provenance',
+    tiComplete: 'Complete', tiIncomplete: 'Incomplete', tiEvents: 'Events', tiNoBreakdown: 'No breakdown available',
   },
   zh: {
     skip: '跳到内容', guide: '新手引导', apiKey: 'API 密钥', theme: '切换主题', keyPh: 'API 密钥或 JWT',
@@ -791,7 +875,20 @@ const I18N = {
     status_online: '在线', status_degraded: '降级', status_reconnecting: '重连中', status_offline: '离线', status_unknown: '未知',
     transport: '传输', ping: '延迟', toolsN: '工具', nextRetry: '{s} 秒后重试', reconnected: '已重新连接 {id}', reconnectFail: '重新连接失败',
     authRequired: '此网关需要 API 密钥。', setKey: '设置密钥', perMin: '/分', nothing: '—', serverCount: '{a}/{b} 在线',
-    loadErr: '加载失败：{e}', truncated: '仅显示前 {n} 个'
+    loadErr: '加载失败：{e}', truncated: '仅显示前 {n} 个',
+    tiTitle: 'Token 用量洞察', tiCoverage: '仅统计已观测用量。未知或不可观测的值不按零计入。',
+    tiCustom: '自定义', tiAgent: 'Agent ID', tiProvider: '供应商', tiModel: '模型', tiSession: '会话 ID', tiTenant: '工作区 ID', tiLocalDropped: '当前实例启动后丢失的事件',
+    tiFrom: '开始（本地时间）', tiUntil: '结束（本地时间）', tiApply: '应用筛选', tiDetails: '查看 Token 用量详情', tiBack: '返回概览', tiBreakdown: '分类统计与数据来源',
+    tiLoading: '正在加载已观测用量…', tiEmpty: '此时间段和筛选条件下没有用量事件。',
+    tiUnknown: '未知', tiUnknownTotal: '存在用量事件，但总 Token 数未知。',
+    tiPartial: '部分数据：合计仅包含已上报的值。', tiRestricted: '当前凭据无权查看 Token 用量。',
+    tiDisabled: '此网关未提供 Token 用量洞察。', tiError: '无法加载 Token 用量。',
+    tiOffline: '连接中断。当前显示上次成功读取的数据，非实时数据。', tiNoConnection: '连接中断，尚未加载用量。',
+    tiInvalidRange: '请选择最近 30 天内有效的日期范围。', tiInvalidFilter: '请输入不含空格或控制字符的完整标识符。', tiTotal: '已观测总量', tiInput: '输入 Token',
+    tiOutput: '输出 Token', tiReasoning: '推理 Token', tiCacheInput: '命中缓存的输入 Token',
+    tiCacheRead: '缓存读取 Token', tiCacheWrite: '缓存写入 Token', tiRate: '已观测 Token/秒（时段平均）',
+    tiEstimate: '估算成本', tiTimeline: '按时段查看 Token 用量', tiProvenance: '数据来源',
+    tiComplete: '完整', tiIncomplete: '不完整', tiEvents: '事件', tiNoBreakdown: '无归因数据',
   }
 };
 const LS = { key: 'mcp-gateway.apiKey', lang: 'mcp-gateway.lang', theme: 'mcp-gateway.theme', onboarded: 'mcp-gateway.onboarded.v2' };
@@ -894,6 +991,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 // ─── API ─────────────────────────────────────────────────────────────────────
 function getKey() { try { return sessionStorage.getItem(LS.key) || store.get(LS.key) || ''; } catch { return store.get(LS.key) || ''; } }
 function setKey(key, remember) {
+  tiReset();
   try { sessionStorage.removeItem(LS.key); } catch {}
   store.del(LS.key);
   if (!key) return;
@@ -953,7 +1051,7 @@ function buildNav() {
   $$('[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
   tabs.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const i = VIEWS.indexOf(state.view) + (e.key === 'ArrowRight' ? 1 : -1);
+    const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
     const v = VIEWS[(i + VIEWS.length) % VIEWS.length];
     go(v); $(`#tab-${v}`).focus();
   });
@@ -961,23 +1059,25 @@ function buildNav() {
 }
 function markNav() {
   $$('[data-view]').forEach((b) => {
-    const on = b.dataset.view === state.view;
+    const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.tabIndex = on ? 0 : -1;
   });
-  const active = $(`#tab-${state.view}`), ink = $('#tabInk');
+  const active = $(`#tab-${state.view === 'tokens' ? 'overview' : state.view}`), ink = $('#tabInk');
   if (active && active.offsetWidth) {
     ink.style.width = '10px';
     ink.style.transform = `translateX(${active.offsetLeft}px) scaleX(${active.offsetWidth / 10})`;
   }
 }
 function go(view, push = true) {
-  if (!VIEWS.includes(view)) view = 'overview';
+  if (!VIEWS.includes(view) && view !== 'tokens') view = 'overview';
   if (view === state.view && $(`#view-${view}`).classList.contains('active')) return;
   state.view = view;
   transition(() => {
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
     markNav();
+    tiPlace(view);
+    if (tiFocusTarget) { $(tiFocusTarget)?.focus(); tiFocusTarget = null; }
   });
   if (push) history.replaceState(null, '', `#${view}`);
   if (view === 'servers') loadServers();
@@ -987,6 +1087,7 @@ function go(view, push = true) {
   if (view === 'config') loadConfigEditor();
   if (view === 'connect') { renderSnippets($('#connectCard'), 'main'); loadSecurity(); }
   if (view === 'overview') requestAnimationFrame(renderCharts);
+  if (tiVisible()) tiSchedule();
 }
 // ─── Operations console (14.8.0) ─────────────────────────────────────────────
 const opsState = { tab: 'cluster' };
@@ -1274,7 +1375,9 @@ async function connectSse() {
 function onEvent(ev, data) {
   if (ev === 'request') {
     pushStream(data);
-    scheduleStats();
+    scheduleStats(); tiSchedule();
+  } else if (ev === 'token-usage') {
+    tiSchedule();
   } else if (ev === 'snapshot') {
     if (data.health) { state.healthList = data.health; renderHealthMini(); }
   }
@@ -1465,6 +1568,190 @@ async function loadTools() {
   state.tools = r.tools;
   return r.tools;
 }
+
+// ─── Token Intelligence (read-only; same API credential as the Overview) ───────
+const TI_HOUR = 3600000, TI_REFRESH_MS = 10000;
+let tiFocusTarget = null;
+const ti = { hours: '24', filters: {}, since: null, until: null, data: null, window: null,
+  error: null, invalidFilter: false, loading: false, last: 0, pending: null, request: null, unavailable: false, bars: [] };
+const tiMetric = [
+  ['totalTokens', 'tiTotal'], ['inputTokens', 'tiInput'], ['outputTokens', 'tiOutput'],
+  ['reasoningTokens', 'tiReasoning'], ['cachedInputTokens', 'tiCacheInput'], ['cacheReadTokens', 'tiCacheRead'],
+  ['cacheWriteTokens', 'tiCacheWrite'], ['rate', 'tiRate'], ['estimatedCost', 'tiEstimate'],
+];
+for (const [field, label] of tiMetric) {
+  const box = document.createElement('dl'), dt = document.createElement('dt'), dd = document.createElement('dd');
+  box.className = 'ti-metric'; dt.dataset.i18n = label; dd.id = 'ti-' + field;
+  box.append(dt, dd); $('#tiMetrics').append(box);
+}
+const tiNum = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const tiLocale = () => lang === 'zh' ? 'zh-CN' : 'en';
+function tiValue(n, digits = 0) {
+  return tiNum(n) ? new Intl.NumberFormat(tiLocale(), { maximumFractionDigits: digits }).format(n) : t('tiUnknown');
+}
+const tiVisible = () => state.view === 'overview' || state.view === 'tokens';
+function tiPlace(view) {
+  const detail = view === 'tokens';
+  const mount = $(detail ? '#tiDetailsMount' : '#tiOverviewMount');
+  const card = $('#tokenIntelligence');
+  if (card.parentElement !== mount) mount.append(card);
+  $('#tiOpen').hidden = detail; $('#tiDetails').open = detail;
+  tiRender();
+}
+function tiRender() {
+  const d = ti.data;
+  const status = $('#tiStatus');
+  let kind = '', message = '';
+  if (ti.error === 'tiOffline' || ti.error === 'tiNoConnection') kind = 'disconnected';
+  else if (ti.error) kind = 'error';
+  if (ti.error) message = t(ti.error);
+  else if (ti.loading && !d) message = t('tiLoading');
+  else if (d && d.events === 0) message = t('tiEmpty');
+  else if (d && !tiNum(d.totals.totalTokens)) message = t('tiUnknownTotal');
+  else if (d && (d.incomplete || d.unknown || d.localDropped)) message = t('tiPartial');
+  else if (d) message = `${t('tiEvents')}: ${tiValue(d.events)} · ${t('tiComplete')}: ${tiValue(d.complete)}`;
+  if (status.textContent !== message) status.textContent = message;
+  status.dataset.kind = kind;
+  $('#tiMetrics').hidden = !d || d.events === 0;
+  $('#tiDetails').hidden = $('#tiMetrics').hidden || state.view !== 'tokens';
+  if (!d || d.events === 0) {
+    $('#tiChart').setAttribute('hidden', '');
+    $('#tiChart').replaceChildren(); ti.bars = [];
+    $('#tiBreakdown').replaceChildren(); $('#tiSeries').replaceChildren(); $('#tiProvenance').textContent = '';
+    for (const [field] of tiMetric) {
+      const el = $('#ti-' + field);
+      cancelAnimationFrame(el._raf); delete el.dataset.v; el.textContent = '';
+    }
+    return;
+  }
+  for (const [field] of tiMetric) {
+    const n = field === 'rate' ? (tiNum(d.totals.totalTokens) ? d.totals.totalTokens * 1000 / (ti.window[1] - ti.window[0]) : null)
+      : field === 'estimatedCost' ? (d.currency === 'USD' ? d.estimatedCost : null) : d.totals[field];
+    const el = $('#ti-' + field);
+    if (!tiNum(n)) { cancelAnimationFrame(el._raf); delete el.dataset.v; el.textContent = t('tiUnknown'); }
+    else if (field === 'estimatedCost') el.textContent = new Intl.NumberFormat(tiLocale(), { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(n);
+    else tween(el, n, (v) => tiValue(v, field === 'rate' ? 2 : 0));
+  }
+  // Unknown buckets remain gaps, not zeros. The details list supplies the nonvisual equivalent.
+  const svg = $('#tiChart'), points = Array.isArray(d.buckets) ? d.buckets.slice(0, 1000).filter((b) => b && tiNum(b.start) && b.start <= 8.64e15) : [];
+  svg.toggleAttribute('hidden', !points.some((b) => tiNum(b.tokens)));
+  const top = Math.max(1, ...points.map((b) => tiNum(b.tokens) ? b.tokens : 0));
+  const span = 640 / Math.max(1, points.length), start = points[0]?.start, end = points.at(-1)?.start;
+  const step = points.length > 1 ? Math.min(...points.slice(1).map((b, i) => b.start - points[i].start).filter((n) => n > 0)) : Infinity;
+  const width = Number.isFinite(step) ? 640 * step / (end - start + step) : span;
+  while (ti.bars.length > points.length) ti.bars.pop().remove();
+  points.forEach((b, i) => {
+    const rect = ti.bars[i] ?? document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    if (!ti.bars[i]) { ti.bars[i] = rect; svg.append(rect); }
+    const height = tiNum(b.tokens) ? (b.tokens / top) * 80 : 0;
+    const x = Number.isFinite(step) ? 640 * (b.start - start) / (end - start + step) : i * span;
+    rect.setAttribute('x', String(x)); rect.setAttribute('y', String(84 - height));
+    rect.setAttribute('width', String(width * .86)); rect.setAttribute('height', String(height)); rect.setAttribute('rx', '.65');
+  });
+  const li = (label, v) => {
+    const el = document.createElement('li'), a = document.createElement('span'), b = document.createElement('b');
+    a.textContent = label; b.textContent = tiValue(v);
+    el.append(a, b); return el;
+  };
+  $('#tiSeries').replaceChildren(...points.map((b) => li(new Date(b.start).toLocaleString(tiLocale()), b.tokens)));
+  $('#tiProvenance').textContent = `${t('tiProvenance')}: ${Array.isArray(d.provenance) && d.provenance.length ? d.provenance.filter((p) => typeof p === 'string').slice(0, 16).join(', ') : t('tiUnknown')} · ${t('tiIncomplete')}: ${tiValue(d.incomplete)} · ${t('tiUnknown')}: ${tiValue(d.unknown)}`;
+  if (tiNum(d.localDropped) && d.localDropped > 0) $('#tiProvenance').textContent += ` · ${t('tiLocalDropped')}: ${tiValue(d.localDropped)}`;
+  const groups = [];
+  for (const [key, label] of [['agents', 'tiAgent'], ['models', 'tiModel'], ['providers', 'tiProvider'], ['sessions', 'tiSession']]) {
+    const section = document.createElement('section'), heading = document.createElement('h3'), list = document.createElement('ul');
+    heading.textContent = t(label);
+    const rows = Array.isArray(d.breakdown?.[key]) ? d.breakdown[key].filter((r) => typeof r?.key === 'string').slice(0, 20) : [];
+    if (!rows.length) { const item = document.createElement('li'); item.textContent = t('tiNoBreakdown'); list.append(item); }
+    else list.append(...rows.map((r) => li(r.key, r.tokens)));
+    section.append(heading, list); groups.push(section);
+  }
+  $('#tiBreakdown').replaceChildren(...groups);
+}
+function tiReset() {
+  clearTimeout(ti.pending); ti.pending = null;
+  ti.request?.abort(); ti.request = null; ti.data = null; ti.window = null; ti.error = null;
+  ti.loading = false; ti.last = 0; ti.unavailable = false; ti.invalidFilter = false;
+  tiRender();
+}
+async function tiLoad() {
+  if (document.hidden || !tiVisible() || ti.request || ti.unavailable || ti.invalidFilter) return;
+  const until = ti.hours === 'custom' ? ti.until : Date.now();
+  const since = ti.hours === 'custom' ? ti.since : until - Number(ti.hours) * TI_HOUR;
+  if (!tiNum(since) || !tiNum(until) || until <= since) { ti.error = 'tiInvalidRange'; tiRender(); return; }
+  ti.last = Date.now(); ti.loading = true; ti.error = null;
+  if (!ti.data) tiRender();
+  const ac = new AbortController();
+  const timeout = setTimeout(() => ac.abort(), 8000);
+  ti.request = ac;
+  try {
+    const q = new URLSearchParams({ since: String(since), until: String(until), ...ti.filters });
+    const data = await api('/token-usage/summary?' + q, { signal: ac.signal });
+    if (ti.request !== ac) return;
+    if (!data || !tiNum(data.events) || !data.totals || data.coverage !== 'bounded-observed-only') throw new Error('Invalid token summary');
+    ti.data = data; ti.window = [since, until];
+  } catch (e) {
+    if (ti.request !== ac) return;
+    if ([401, 403, 404].includes(e.status)) {
+      ti.data = null; ti.window = null; ti.unavailable = true;
+      ti.error = e.status === 404 ? 'tiDisabled' : 'tiRestricted';
+    } else ti.error = e.name === 'TypeError' || ac.signal.aborted
+      ? (ti.data ? 'tiOffline' : 'tiNoConnection') : 'tiError';
+  } finally {
+    clearTimeout(timeout);
+    if (ti.request === ac) { ti.request = null; ti.loading = false; tiRender(); }
+  }
+}
+function tiSchedule() {
+  if (document.hidden || !tiVisible() || ti.pending || ti.unavailable || ti.invalidFilter) return;
+  ti.pending = setTimeout(() => { ti.pending = null; tiLoad(); }, Math.max(500, TI_REFRESH_MS - (Date.now() - ti.last)));
+}
+function tiApply() {
+  const params = new FormData($('#tiFilters'));
+  tiReset();
+  const next = {};
+  ti.invalidFilter = false;
+  for (const field of ['agent', 'provider', 'model', 'session', 'tenant']) {
+    const value = String(params.get(field) ?? '').trim();
+    if (value && !/^[A-Za-z0-9][A-Za-z0-9_.:/@#+()-]{0,127}$/.test(value)) {
+      ti.invalidFilter = true; ti.error = 'tiInvalidFilter'; tiRender();
+      $('#tiFilters').elements.namedItem(field)?.focus();
+      return;
+    }
+    if (value) next[field] = value;
+  }
+  ti.filters = next;
+  if (ti.hours === 'custom') {
+    const start = new Date(String(params.get('start') ?? '')).getTime(), end = new Date(String(params.get('end') ?? '')).getTime();
+    if (!tiNum(start) || !tiNum(end) || start < Date.now() - 720 * TI_HOUR || end > Date.now() || start >= end) {
+      ti.since = ti.until = null; ti.error = 'tiInvalidRange'; tiRender(); return;
+    }
+    ti.since = start; ti.until = end;
+  }
+  tiLoad();
+}
+$('#tiRange').addEventListener('click', (e) => {
+  const button = e.target.closest?.('[data-ti-hours]');
+  if (!button) return;
+  ti.hours = button.dataset.tiHours;
+  $$('#tiRange [data-ti-hours]').forEach((b) => b.setAttribute('aria-pressed', b === button ? 'true' : 'false'));
+  $$('[data-ti-custom]').forEach((label) => {
+    label.hidden = ti.hours !== 'custom'; label.querySelector('input').disabled = label.hidden;
+  });
+  if (ti.hours === 'custom') {
+    const local = (ts) => new Date(ts - new Date(ts).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const now = Date.now();
+    const [start, end] = ['start','end'].map((name) => $('#tiFilters').elements.namedItem(name));
+    if (!start.value) start.value = local(now - 24 * TI_HOUR);
+    if (!end.value) end.value = local(now);
+  }
+  tiApply();
+});
+$('#tiFilters').addEventListener('submit', (e) => { e.preventDefault(); tiApply(); });
+$('#tiOpen').addEventListener('click', () => { tiFocusTarget = '#tiDetailTitle'; go('tokens'); });
+$('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('overview'); });
+window.addEventListener('storage', (event) => {
+  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); }
+});
 
 // ─── Overview rendering ──────────────────────────────────────────────────────
 function kpiCard(id, label, sub) {
@@ -2146,7 +2433,7 @@ function renderSecurity() {
 $('#langBtn').addEventListener('click', () => transition(() => {
   lang = lang === 'zh' ? 'en' : 'zh';
   store.set(LS.lang, lang);
-  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive();
+  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender();
   if (state.servers.length) renderServers();
   delete $('#pgMain').dataset.built; delete $('#obPg').dataset.built;
   if (state.view === 'playground') renderPlayground($('#pgMain'), 'main');
@@ -2166,7 +2453,7 @@ async function reloadAll() {
   } catch { renderStream(); }
   if (state.auth !== 'needed') state.auth = 'ok';
   updateLive();
-  startLive();
+  startLive(); tiSchedule();
   if (state.view === 'playground') { delete $('#pgMain').dataset.built; renderPlayground($('#pgMain'), 'main'); }
   if (state.view === 'history') loadHistory();
 }
@@ -2186,7 +2473,8 @@ loadOps();
 setInterval(() => { if (!document.hidden) loadTenants(); }, 30000);
 setInterval(() => { if (!document.hidden) loadOps(); }, 15000);
 setInterval(() => { if (!document.hidden) { loadServers(); if (state.live === 'live') loadStats().catch(() => {}); } }, 10000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.live !== 'live') startLive(); });
+setInterval(tiSchedule, 15000); // Bounded polling covers disconnected SSE and standalone collectors.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (state.live !== 'live') startLive(); tiSchedule(); } });
 })();
 </script>
 </body>

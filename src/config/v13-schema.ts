@@ -1,3 +1,4 @@
+import { TokenIntelligenceSchema } from '../observability/token-usage.js';
 /**
  * 16.0.0-alpha.2: the config schema v13 JSON Schema (draft-07), written to schema/v13/config.schema.json by
  * scripts/gen-schema-v13.ts. Derived from the v12 schema ({@link buildV12ConfigSchema}) with the 16.0 rules that
@@ -32,6 +33,8 @@ export function buildV13ConfigSchema(): Record<string, unknown> {
   s.description =
     'Config schema v13 = schema v12 with the 16.0 rules: module plugins take only `runtime`, an inline module plugin needs `allowInline: true`, `/mcp` no longer accepts revision 2024-11-05. 16.x also reads v12 files (in-memory, reported as `schema.v12`); 14.x / 15.x refuse v13. See docs/migrating-to-v16.md.';
   s.properties.version = { const: 13 };
+  const { $schema: _tokenDialect, ...tokenIntelligence } = z.toJSONSchema(TokenIntelligenceSchema, { target: 'draft-7', io: 'input' });
+  s.properties.tokenIntelligence = tokenIntelligence;
 
   const plugins = s.properties.plugins as Obj | undefined;
   if (plugins) {
