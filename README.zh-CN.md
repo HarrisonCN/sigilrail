@@ -192,3 +192,5 @@ R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架
 <br>
 
 <p align="center"><sub><a href="LICENSE">MIT 许可证</a> · HarrisonCN · <i>连接、授权、验证</i></sub></p>
+
+Phase XXVII 为 Connect 和 GraphQL 的严格分组执行路径增加可选的双服务预算预留。[配置、预算上限与恢复](docs/v18/admission-original-reservation.md)

@@ -1,6 +1,6 @@
 /** Offline qualification of an Admission V1 backup artifact; never activates or repairs a witness. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -8,6 +8,7 @@ import {
   executionAdmissionFloor, ExecutionAdmissionFloorError, inspectExecutionAdmission,
   MAX_ADMISSIONS as MAX_ADMISSION_V1_RECEIPTS, MAX_DB_BYTES as MAX_ARCHIVE_BYTES, type ExecutionAdmissionStore,
 } from './execution-admission.js';
+import { databasePath } from './durable-trust.js';
 import { digestHex } from './witness-v2.js';
 
 const optionsSchema = z.object({
@@ -40,7 +41,7 @@ function noSidecar(path: string) {
 }
 
 /** Copy one stable bounded artifact by descriptor. SQLite will only open the private copy, never the source. */
-export function readDetachedArchive(file: string): Buffer {
+function withDetachedArchive<T>(file: string, read: (fd: number, size: number) => T): T {
   if (typeof process.getuid !== 'function' || process.platform === 'win32' || !file.trim() || file.trim() === ':memory:') {
     throw new Error('Unsupported or invalid archive file');
   }
@@ -54,20 +55,48 @@ export function readDetachedArchive(file: string): Buffer {
     const before = fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.nlink !== 1n || before.uid !== BigInt(uid) || (before.mode & 0o077n) ||
         before.size < 1n || before.size > BigInt(MAX_ARCHIVE_BYTES)) throw new Error('Archive is not a protected bounded regular file');
-    const buffer = Buffer.alloc(Number(before.size) + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const n = readSync(fd, buffer, offset, buffer.length - offset, offset);
-      if (!n) break;
-      offset += n;
-    }
+    const result = read(fd, Number(before.size));
     const after = fstatSync(fd, { bigint: true }), entry = lstatSync(path, { bigint: true });
-    if (offset !== Number(before.size) || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs ||
+    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs ||
         entry.dev !== after.dev || entry.ino !== after.ino || entry.ctimeNs !== after.ctimeNs || !noSidecar(path)) {
       throw new Error('Archive changed during inspection');
     }
-    return buffer.subarray(0, offset);
+    return result;
   } finally { closeSync(fd); }
+}
+
+export function readDetachedArchive(file: string): Buffer {
+  return withDetachedArchive(file, (fd, size) => {
+    const bytes = Buffer.alloc(size);
+    for (let at = 0; at < size;) {
+      const n = readSync(fd, bytes, at, size - at, at);
+      if (!n) throw new Error('Incomplete archive');
+      at += n;
+    }
+    return bytes;
+  });
+}
+
+/** Stage an inert private copy. Any interrupted candidate needs fresh verification before it can be pinned. */
+export function copyDetachedArchive(source: string, candidate: string) {
+  withDetachedArchive(source, (fd, size) => {
+    const target = databasePath(candidate, true);
+    const out = openSync(target, constants.O_WRONLY | constants.O_NOFOLLOW);
+    try {
+      const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
+      for (let at = 0; at < size;) {
+        const n = readSync(fd, chunk, 0, Math.min(chunk.length, size - at), at);
+        if (!n) throw new Error('Incomplete archive');
+        for (let written = 0; written < n;) {
+          const count = writeSync(out, chunk, written, n - written, at + written);
+          if (!count) throw new Error('Incomplete candidate');
+          written += count;
+        }
+        at += n;
+      }
+      fsyncSync(out);
+    } finally { closeSync(out); }
+  });
 }
 
 /**

@@ -306,3 +306,20 @@ The strict local comparison includes offered load, successful operations, refusa
 ## Gateway original group pacing
 
 Two 80-offer paced trials completed 50 and 53 operations, with 30 and 27 explicit busy refusals. The alternating fixed-window controls completed four operations each. The 8 offers/s target and closed-width-four qualification remain open. [Raw traces and protocol](paced-original-groups.md)
+
+## Phase XXVII reserved original groups
+
+The paired shared-host strict workload used Node 24, one Gateway, one tenant and alternating real Connect and GraphQL upstream calls. Each run offered 32 operations. Baseline `0c995aee` and candidate `7d0c8bc2` used the same batch limit, credential verification and independent write budgets. A is the baseline. B enables both independent reservations and bounded Gateway waiting. [Raw runs](data/phase27-originals/)
+
+| Profile and order | A completed / offered | B completed / offered | A / B busy refusals | A / B unexpected | A / B driver drops |
+|---|---:|---:|---:|---:|---:|
+| Open 2/s, AB | 32/32 | 32/32 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Open 8/s, AB | 25/32 | 31/32 | 7 / 0 | 0 / 0 | 0 / 1 |
+| Open 8/s, BA | 26/32 | 32/32 | 6 / 0 | 0 / 0 | 0 / 0 |
+| Closed width 4, AB | 1/32 | 5/32 | 10 / 7 | 21 / 20 | 0 / 0 |
+
+All eight reports observed the exact Anchor floor. Their counted upstream effects matched successes. At 8/s the candidate completed seven successful operations per second inside both four-second offer windows. The remaining successes finished during drain. All 20 closed-loop candidate 403 responses correlated with the existing proof budget. Both closed-loop benchmark assertions failed and the reports retain those failures. These small samples cannot qualify sustained throughput, multi-tenant fairness or P99.9.
+
+Reproduce each side from its recorded revision with Node 24 and the lockfile. Set `SIGILRAIL_ANCHORED_BENCH_RESERVE=1` for the candidate. Use `node bench/h2-strict-concurrent.mjs --mode open --rate 8 --concurrency 4 --samples 16 --admission group --trace --out ./run.json`. For closed-loop use `--mode closed` and omit the rate. Each invocation requires a new output file.
+
+The follow-up at `a9dc093` counts all four original slots together. While one singleton owns the floor, three requests can wait. A full two-original batch still admits at most two waiters. The first closed-width-four run and a separate repeat both completed 32/32 with 16 Connect and 16 GraphQL effects, zero refusals, zero drops and an exact independently confirmed floor. Open 2/s completed 32/32. Open 8/s completed 30/32, with two offers dropped by the driver and no server refusals. The raw files are `singleton-closed` and `final-*` in the same data directory. These runs used the original challenge budget and existing final authorization. They exercise one tenant and one Gateway.

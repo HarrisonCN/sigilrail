@@ -139,3 +139,5 @@ v10.0 之后的计划（历史）。10.x 是长期支持（LTS）版本线：10.
 - v13.x：按需修复；视需要把更多核心依赖（如 jose、yaml）改为按需加载，进一步缩短冷启动
 - v10.9.1（10.x LTS 回移）：把 11.1–12.0 的 P0/P1 安全修复（中央授权器、严格作用域收窄、共享吊销存储、多模态 blob 所有权、stdio 环境变量白名单）适配到配置 schema v10 后发布；GHCR `10` 标签指向 10.9.1，npm 使用独立 dist-tag（不改 `latest`）
 - 说明：ES 模块一经执行无法从内存卸载；“禁用”即卸下路由（404）、停止调用钩子并调用 `disable()` 释放资源
+
+Phase XXVII experiments with bounded original budget reservations. Cross-host writer fencing, generation-aware dispatch and a signed successor format for 10,000 receipts remain open. [Reservation protocol](v18/admission-original-reservation.md)
