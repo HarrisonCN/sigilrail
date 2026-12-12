@@ -11,6 +11,7 @@
  *              historical docs); unknown top-level keys are reported. 16.0.0-alpha.2: every current config is also checked in its
  *              schema v13 form (`version: 13` as written; v12 / unversioned after the `config migrate --to v13` codemod) against
  *              schema/v13/config.schema.json, so the docs can switch to v13 mechanically when 16.0 becomes `latest`.
+ *   config     The static v13 configuration coverage inventory must match its source schema.
  *   syntax     JSON fences must parse; TypeScript / JavaScript fences must compile (esbuild); YAML fences must parse.
  *   cli        `mcp-gateway <command> --flag` in shell fences: the command and every flag must exist in src/cli.ts.
  *   link       relative links / images must point at existing files, `#anchors` at existing headings
@@ -37,6 +38,7 @@ import Ajv from 'ajv';
 import { planV13 } from '../src/config/v13-prep.js';
 import { buildV13ConfigSchema } from '../src/config/v13-schema.js';
 import { stableRegistryVersion } from '../src/utils/version.js';
+import { outputPath as coverageOutput, schemaPath as coverageSchema, reportMatches as coverageMatches } from './configuration-coverage.mjs';
 
 export interface Finding {
   file: string;
@@ -134,6 +136,19 @@ async function check(root: string, opts: { external?: boolean }) {
   const okVersion = (x: string) => ['latest', MAJ, `${MAJ}.${MIN}`, V, ...settings.distTags, ...pre].includes(x) || ltsAliases.has(x);
   const cli = cliSpec(root);
   const findings: Finding[] = [];
+  // Docs CI checks checked-in coverage whenever the target is a repository with this inventory.
+  // Synthetic documentation fixtures intentionally don't have the generator.
+  if (existsSync(join(root, 'scripts/configuration-coverage.mjs'))) {
+    try {
+      if (!coverageMatches(readFileSync(join(root,coverageSchema),'utf8'),readFileSync(join(root,coverageOutput),'utf8'))) {
+        throw Error('Inventory is stale');
+      }
+    } catch {
+      // Do not echo raw schema content from parser or filesystem errors.
+      findings.push({file: coverageOutput,line: 1,rule: 'config',
+        message:'Configuration coverage is missing, invalid or stale; run node scripts/configuration-coverage.mjs'});
+    }
+  }
   const stats: Record<string, number> = { files: 0, fences: 0, configs: 0, v13Checked: 0, skipped: 0, links: 0, cli: 0, images: 0 };
   // 16.0.0-alpha.2: the v13 form of every current config is validated against the generated JSON Schema
   let v13Validate: ReturnType<Ajv['compile']> | undefined;
