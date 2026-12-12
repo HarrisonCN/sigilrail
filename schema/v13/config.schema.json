@@ -2217,6 +2217,10 @@
           "type": "boolean",
           "const": true
         },
+        "openaiCompatibleInference": {
+          "type": "boolean",
+          "const": true
+        },
         "openai": {
           "type": "object",
           "properties": {

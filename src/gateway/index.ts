@@ -708,6 +708,8 @@ export class Gateway {
     }
     if (this.config.modelHub) {
       const sdkCatalog = this.config.modelHub.openaiCompatibleCatalog ? express.Router({caseSensitive:true, strict:true}) : undefined;
+      const sdkInference = this.config.modelHub.openaiCompatibleInference
+        ? await import('./omnigate-inference.js') : undefined;
       this.app.use('/api/v1/ai', createModelHubRouter({
         config: () => this.config,
         active: () => !this.stopping,
@@ -715,7 +717,7 @@ export class Gateway {
         authenticate: this.router.authenticate,
         takeRateLimit: req => this.router!.takeRateLimit(req),
         admit: this.admitFor('rest'),
-      }, sdkCatalog));
+      }, sdkCatalog, sdkInference));
       if (sdkCatalog) this.app.use('/v1', sdkCatalog);
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));

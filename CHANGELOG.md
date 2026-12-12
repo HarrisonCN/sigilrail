@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added default-off [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) for exact configured aliases over local Chat Completions and Responses. Both reuse existing Model Hub authorization and dispatch; streaming and universal key issuance are not included.
+
 - Added an opt-in [encrypted local Model Hub credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) with explicit initialization, durable revision checks, and authenticated slot records. Existing environment and temporary credential modes are unchanged.
 - Added an opt-in, read-only [OMNIGATE SDK model catalog](docs/guides/omnigate-phase-i.md) at `/v1/models` for direct-loopback Model Hub callers. It lists configured aliases without contacting providers or granting inference access.
 
