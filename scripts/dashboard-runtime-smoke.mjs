@@ -139,10 +139,24 @@ try {
     assert.deepEqual(errors,[]);
     if (mode==='bom') {
       // Benign inline marker must be rejected by the unchanged hash-only script policy.
-      await page.addScriptTag({content:'window.__unauthorizedDashboardFixture = true'}).catch(()=>{});
-      await page.waitForFunction(()=>document.documentElement.dataset.sigCore==='AUTH_UI_READY');
+      const violation=await page.evaluate(()=>new Promise(resolve=>{
+        const finish=value=>{
+          clearTimeout(timeout);
+          document.removeEventListener('securitypolicyviolation',onViolation);
+          resolve(value);
+        };
+        const onViolation=event=>{
+          if(event.disposition==='enforce' && event.blockedURI==='inline'
+              && ['script-src','script-src-elem'].includes(event.effectiveDirective)) finish(true);
+        };
+        const timeout=setTimeout(()=>finish(false),3000);
+        document.addEventListener('securitypolicyviolation',onViolation);
+        const script=document.createElement('script');
+        script.textContent='window.__unauthorizedDashboardFixture = true';
+        document.head.append(script);
+      }));
       assert.equal(await page.evaluate(()=>window.__unauthorizedDashboardFixture),undefined);
-      assert(errors.includes('CSP_SCRIPT_REJECTED'));
+      assert.equal(violation,true,'Expected an enforced inline script CSP violation');
       const portal=await page.goto(base+'/portal');
       assert.equal(portal.status(),200);
       assert.match(portal.headers()['content-security-policy'],/script-src 'sha256-/);
