@@ -1,6 +1,5 @@
 import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import type { ManagedMetricsStore } from '../config/managed-metrics.js';
-import type { StaleFeatureControl as StaleControlError } from './feature-control.js';
 import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 /**
@@ -25,7 +24,7 @@ import { isToolAllowed } from '../utils/tool-filter.js';
 import { MetricsCollector, registerMetricSource } from '../monitor/index.js';
 import { createApiRouter, serverStateSamples, type ApiRouter, type ToolCallResponse } from './api.js';
 import { createOpenAIRouter } from '../bridges/openai.js';
-import { createAdminRouter } from './admin.js';
+import { StaleAdminConfigRevision, createAdminRouter } from './admin.js';
 import { createGitopsRouter } from './gitops.js';
 import { gitopsEnforced, GITOPS_ENFORCED_MESSAGE } from '../config/gitops.js';
 import { createEdgeControlRouter } from './edge-control.js';
@@ -526,7 +525,7 @@ export class Gateway {
     if (runtimeTrust) runtimeTrust.start();
     const tokens = this.config.tokenIntelligence;
     if (tokens?.enabled) {
-      this.tokenUsage = new TokenUsageLedger(tokens, tokens.sqlitePath ? resolve(this.config.configDir ?? process.cwd(), tokens.sqlitePath) : undefined, Date.now, () => this.cfgNow().costs);
+      this.tokenUsage = new TokenUsageLedger(tokens, tokens.sqlitePath ? resolve(this.config.configDir ?? process.cwd(), tokens.sqlitePath) : undefined, Date.now, () => this.cfgNow().costs, !!this.config.modelHub);
     }
     this.invoker = new ToolInvoker({
       runtimeTrust,
@@ -732,6 +731,7 @@ export class Gateway {
         config: () => this.config,
         active: () => !this.stopping,
         managedCredentials: this.modelProviderCredentials,
+        tokenUsage: this.tokenUsage,
         ...(this.universalModelKeys && keyModule ? {keys:{
           store:this.universalModelKeys, module:keyModule,
           resolveClient:id=>this.router!.resolveClient(id), lockout:()=>this.router!.lockout(),
@@ -777,6 +777,8 @@ export class Gateway {
       createAdminRouter({
         config: () => this.config,
         apply: (next) => this.reload(next),
+        conditionalApply:{ generation:()=>this.gens.current.id,
+          commit:(next,generation)=>this.reload(next,{generation,error:new StaleAdminConfigRevision()}) },
         reloadFromDisk: this.options.reloadFromDisk,
         authenticate: this.router.authenticate,
         isOperator: (req) => this.router!.isOperator(req),
@@ -1393,7 +1395,7 @@ export class Gateway {
    * port, host, monitor.retentionHours, health and controlPlane
    * still require a restart.
    */
-  async reload(next: GatewayConfig, ifCurrent?: {generation:number;error:StaleControlError}): Promise<void> {
+  async reload(next: GatewayConfig, ifCurrent?: {generation:number;error:Error}): Promise<void> {
     return runInScope(this.instanceScope, async () => {
       try {
         await this.reloadInScope(next,ifCurrent);
@@ -1406,7 +1408,7 @@ export class Gateway {
     });
   }
 
-  private async reloadInScope(next: GatewayConfig, ifCurrent?: {generation:number;error:StaleControlError}): Promise<void> {
+  private async reloadInScope(next: GatewayConfig, ifCurrent?: {generation:number;error:Error}): Promise<void> {
     // 13.9.0: deprecated fields introduced by a reload are warned about too (once per field per process)
     for (const d of next.deprecations ?? []) deprecate(d);
     { const n = schemaNotice(next); if (n) deprecate({ id: 'schema.v11', message: n, removedIn: '15.0.0' } as never); }

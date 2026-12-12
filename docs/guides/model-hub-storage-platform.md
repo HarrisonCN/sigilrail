@@ -33,7 +33,7 @@ A valid configuration is not evidence that the filesystem is supported.
    store identity; provision without plaintext CLI arguments or backups beside
    their encrypted data. User-scoped
    [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
-   is a candidate, not an implemented backend. Validate account/profile loading,
+   has a native qualification primitive, not an implemented backend. Validate account/profile loading,
    backup and recovery separately; machine-wide decryption scope is not a
    substitute for per-service custody. Preserve AES-256-GCM and authenticated
    versions; whole-valid-snapshot rollback is not independently detectable
@@ -48,3 +48,31 @@ A valid configuration is not evidence that the filesystem is supported.
 The Windows Dashboard CI checks that both incompatible stores refuse
 initialization and startup with feature-specific diagnostics and no file
 creation. That is a negative test, not successful Windows persistence.
+
+
+## Native Windows DPAPI custody experiment
+
+`experiments/windows-model-storage/dpapi-key-custody.cpp` uses the real Win32
+DPAPI and system CNG random generator. It creates a new 256-bit key, wraps it
+under the current Windows user account without interactive prompts, and binds
+the wrapper to a canonical store UUID and either the Provider vault or Universal
+Key purpose. The qualification driver checks across separate native processes
+that the same account receives the same key, new keys are distinct, and the
+wrong scope, an invalid blob and output redirected to a file are rejected.
+Plaintext is not accepted over arguments or environment variables. This
+experiment only accepts bounded data over private binary pipes controlled by
+its test caller. It is not shipped or called by the Gateway and is not an
+operator command. The Windows Dashboard workflow builds and runs this separate
+qualification; its existing fail-closed storage tests still apply.
+
+The DPAPI blob is not a trusted file identity, record integrity check, or
+rollback detector. An independently authenticated store must still verify the
+recovered key against its expected identity and integrity data, and protect the
+wrapper from replacement. A successfully opened blob does not establish how
+it was originally created (in particular, do not accept user-supplied blobs).
+Public scope binding is not an additional secret. DPAPI does not isolate a service from
+other code running as the same user, privileged recovery principals or
+administrators. Service account profile, second-account denial, signature and
+packaging checks, ACL/reparse/SQLite sidecar safeguards, crash recovery and
+browser initialization are separate requirements. Do not copy DPAPI blobs
+between hosts or substitute another account on failure.

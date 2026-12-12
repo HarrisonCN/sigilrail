@@ -51,3 +51,21 @@ Output:
 
 For config directories with environment overlays, signed and approved releases and drift detection, see
 [GitOps](gitops.md) (14.7).
+
+## Editing the running configuration without overwriting newer changes
+
+On Gateway instances, an operator's `GET /api/v1/admin/config` returns the
+redacted, running configuration and an `ETag` identifying its process lifetime
+and runtime generation. The Dashboard submits that exact tag in `If-Match` on
+the preview and update. If another change or a process restart invalidates the
+tag, the Gateway rejects the write with HTTP 412; the Dashboard retains the
+draft and lets the operator explicitly discard it and load the current settings.
+A syntax error in the precondition (including a wildcard) returns HTTP 400.
+
+API callers can provide the same header when using `PUT /api/v1/admin/config`
+or `POST /api/v1/admin/reload`. Existing clients that omit it retain their
+unconditional behavior. Writer configuration, operator authorization,
+and enforced GitOps precedence are unchanged. This check is local to a single
+Gateway runtime; it does not coordinate replicas or make edits persistent.
+The editor doesn't write deployment files. File watchers, restarts and
+deployment tooling retain their existing configuration ownership.

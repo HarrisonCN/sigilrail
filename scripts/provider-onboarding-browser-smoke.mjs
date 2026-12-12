@@ -1,0 +1,147 @@
+/** Real Gateway, protected SQLite stores and browser; only a loopback Gemini protocol fixture is contacted. */
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Gateway } from '../dist/gateway/index.js';
+import { EncryptedModelHubCredentials } from '../dist/secrets/model-hub-vault.js';
+import { UniversalModelKeys } from '../dist/secrets/universal-model-keys.js';
+
+const [entry, executablePath] = process.argv.slice(2);
+const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
+const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
+const key = () => randomBytes(32).toString('base64url');
+const manager = key(), issuer = key(), caller = key(), provider = key();
+const calls = [];
+const fixture = createServer((req, res) => {
+  const operation = req.method === 'GET' && req.url === '/models?pageSize=100' ? 'list'
+    : req.method === 'POST' && req.url === '/models/gemini-fixture:generateContent' ? 'infer' : null;
+  if (!operation || req.headers['x-goog-api-key'] !== provider) return res.writeHead(400).end();
+  calls.push(operation);
+  res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(operation === 'list'
+    ? {models:['gemini-fixture','extra-allowed','discovered-only'].map(id=>({name:'models/'+id}))}
+    : {candidates:[{finishReason:'STOP',content:{parts:[{text:'fixture response'}]}}],
+       usageMetadata:{promptTokenCount:2,candidatesTokenCount:4,totalTokenCount:6}}));
+});
+const nativeFetch = fetch;
+const dir = await mkdtemp(join(tmpdir(),'provider-onboarding-'));
+const credentialManagement = {mode:'encrypted-local',managerClientIds:['key:manager'],
+  file:join(dir,'vault.db'),storeId:randomUUID(),masterKeyEnv:'SIGILRAIL_MODEL_VAULT_ONBOARDING',keyId:'fixture',keyVersion:1};
+const universalKeys = {file:join(dir,'keys.db'),storeId:randomUUID(),
+  integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_ONBOARDING',issuerClientIds:['key:issuer']};
+process.env[credentialManagement.masterKeyEnv] = key();
+process.env[universalKeys.integrityKeyEnv] = key();
+const modelHub = {credentialManagement,universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+  gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller']}};
+const config = {
+  host:'127.0.0.1', port:0, servers:[], logLevel:'error', dashboard:{enabled:true},
+  security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
+  auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'issuer',key:issuer},{name:'caller',key:caller}]},
+  modelHub,
+};
+let browser, gateway;
+try {
+  (await EncryptedModelHubCredentials.open(modelHub,true)).clear();
+  UniversalModelKeys.open(universalKeys,true).clear();
+  await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+  globalThis.fetch = (input, options) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin,'https://generativelanguage.googleapis.com','unexpected network target');
+    assert.match(url.pathname,/^\/v1beta\/models(?:\/gemini-fixture:generateContent)?$/);
+    return nativeFetch('http://127.0.0.1:'+fixture.address().port+url.pathname.slice(7)+url.search,options);
+  };
+  gateway = new Gateway(config);
+  await gateway.start();
+  let origin = 'http://127.0.0.1:'+gateway.address().port;
+  browser = await engine.launch({headless:true, ...(executablePath ? {executablePath} : {}),
+    ...(browserName==='chromium' ? {args:['--no-sandbox']} : {})});
+  const page = await browser.newPage({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+  const errors = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
+  const signIn = async token => {
+    await page.locator('#keyInput').fill(token);
+    await Promise.all([page.waitForEvent('load'),page.locator('#keyInput').press('Enter')]);
+  };
+  await page.goto(origin+'/dashboard#models');
+  await page.locator('#keyBtn').click();
+  await signIn(manager);
+  await page.locator('#mcSecret').fill(provider);
+  await page.locator('#mcSave').click();
+  await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#mcSecret').inputValue(),'');
+  assert.deepEqual(calls,[]);
+  await page.locator('#mdRefresh').click();
+  await page.getByText('Provider catalog access verified. Inference has not been verified.',{exact:true}).waitFor();
+  assert.deepEqual(calls,['list']);
+  await page.getByText('Gateway adapter: text only. Inference and price not verified.',{exact:true}).first().waitFor();
+  await page.getByText('Capabilities and pricing are unknown.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#mdGeminiPricing a').getAttribute('href'),'https://ai.google.dev/gemini-api/docs/pricing');
+  assert.equal(await page.locator('#mdRows li').filter({hasText:'discovered-only'}).locator('input').count(),0);
+  assert.equal(await page.locator('#mdGrant').isDisabled(),true);
+  await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
+  await page.locator('#mdGrant').click();
+  assert.equal(await page.locator('#ukCreate').isDisabled(),true);
+  await page.locator('#ukHandoffSignIn').click();
+  await signIn(caller);
+  await page.getByText('Key management is not enabled for this caller.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#ukCreate').isDisabled(),true);
+  assert.equal(await page.locator('#ukModels option').count(),0);
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('mcp-gateway.si-key-handoff.v1')),null);
+  await page.locator('#keyBtn').click();
+  await signIn(manager);
+  await page.locator('#ukBack').click();
+  await page.locator('#mdSearchBtn').click();
+  await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
+  await page.locator('#mdGrant').click();
+  await page.locator('#ukHandoffSignIn').click();
+  await signIn(issuer);
+  await page.locator('#ukModels option').last().waitFor({state:'attached'});
+  assert.deepEqual(await page.locator('#ukModels').evaluate(e=>Array.from(e.selectedOptions,o=>o.value)),['gemini/gemini-fixture']);
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('mcp-gateway.si-key-handoff.v1')),null);
+  await page.locator('#ukUseLocalBase').click();
+  assert.equal(await page.locator('#ukBase').inputValue(),origin+'/v1');
+  await page.locator('#ukRpm').fill('3');
+  await page.locator('#ukCreate').click();
+  await page.locator('#ukOnce').waitFor();
+  const token = await page.locator('#ukSecret').inputValue();
+  assert.match(token,/^sk-si-[A-Za-z0-9_-]{43}$/);
+  await page.locator('#ukTest').click();
+  await page.waitForFunction(()=>document.querySelector('#ukStatus').textContent.includes('authenticated successfully'));
+  const sessionHeaders = {authorization:'Bearer '+token,'content-type':'application/json'};
+  const models = async () => {
+    const response = await nativeFetch(origin+'/v1/models',{headers:sessionHeaders});
+    assert.equal(response.status,200);
+    return (await response.json()).data.map(model=>model.id);
+  };
+  assert.deepEqual(await models(),['gemini/gemini-fixture']);
+  assert.deepEqual(calls,['list']);
+  const invoke = async model => nativeFetch(origin+'/v1/responses',{method:'POST',headers:sessionHeaders,body:JSON.stringify({model,input:'fixture request'})});
+  assert.equal((await invoke('gemini/extra-allowed')).status,404);
+  assert.deepEqual(calls,['list']);
+  assert.equal((await invoke('gemini/gemini-fixture')).status,200);
+  assert.deepEqual(calls,['list','infer']);
+  await page.locator('#ukRefresh').click();
+  await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
+  await page.locator('#ukDone').click();
+  assert.equal(await page.locator('#ukSecret').inputValue(),'');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  assert.deepEqual(errors,[]);
+  await gateway.stop();
+  gateway = new Gateway(config);
+  await gateway.start();
+  origin = 'http://127.0.0.1:'+gateway.address().port;
+  assert.deepEqual(await models(),['gemini/gemini-fixture']);
+  assert.equal((await invoke('gemini/gemini-fixture')).status,200);
+  assert.deepEqual(calls,['list','infer','infer']);
+  console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; denied unselected alias and recovered both stores on Gateway reopen.`);
+} finally {
+  globalThis.fetch = nativeFetch;
+  await browser?.close();
+  await gateway?.stop();
+  if (fixture.listening) await new Promise(resolve=>{ fixture.closeAllConnections(); fixture.close(resolve); });
+  await rm(dir,{recursive:true,force:true});
+}
