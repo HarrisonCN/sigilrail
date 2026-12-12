@@ -921,6 +921,10 @@ const I18N = {
     "fcError": "Could not confirm the change. Refresh the runtime state before trying again.",
     "fcApplied": "Change applied and confirmed by the gateway.",
     "fcStale": "Configuration changed elsewhere. Review the refreshed state before trying again.",
+    "fcPreviewPersisted": "Prometheus export: {from} → {to}. The protected scrape route changes immediately and survives restart.",
+    "fc-managed-store": "Saved in managed settings",
+    "fc-metrics-deployment-owned": "The deployment owns this setting.",
+    "fc-managed-store-unavailable": "Managed settings unavailable. Contact the operator.",
     "fcPreviewText": "Prometheus export: {from} → {to}. The authenticated scrape route changes immediately. This does not save to disk.",
     "fcOn": "On",
     "fcOff": "Off",
@@ -1078,6 +1082,10 @@ const I18N = {
     "fcError": "无法确认操作结果。请先刷新实际状态。",
     "fcApplied": "网关已应用并确认变更。",
     "fcStale": "配置已被其他操作更新，请重新检查最新状态后再操作。",
+    "fcPreviewPersisted": "Prometheus 指标导出：{from} → {to}。受保护的抓取入口会立即变化，重启后保留。",
+    "fc-managed-store": "已保存到托管配置",
+    "fc-metrics-deployment-owned": "此设置由部署配置控制。",
+    "fc-managed-store-unavailable": "托管配置不可用，请联系运维人员。",
     "fcPreviewText": "Prometheus 指标导出：{from} → {to}。受认证保护的抓取入口会立即变化，不会写入磁盘。",
     "fcOn": "开启",
     "fcOff": "关闭",
@@ -1441,7 +1449,7 @@ function fcRender() {
   $('#fcPreview').hidden=!fc.review;
   $('#fcConfirm').disabled=!!fc.op || !fc.review;
   $('#fcCancel').disabled=!!fc.op;
-  if (fc.review) $('#fcChange').textContent=t('fcPreviewText',{from:t(fc.review.from?'fcOn':'fcOff'),to:t(fc.review.to?'fcOn':'fcOff')});
+  if (fc.review) $('#fcChange').textContent=t(fc.review.persistent?'fcPreviewPersisted':'fcPreviewText',{from:t(fc.review.from?'fcOn':'fcOff'),to:t(fc.review.to?'fcOn':'fcOff')});
   const list=$('#fcList'), term=$('#fcFilter').value.trim().toLowerCase();
   const focus=list.contains(document.activeElement)?document.activeElement.dataset.feature:null;
   list.replaceChildren();
@@ -1455,6 +1463,10 @@ function fcRender() {
     const name=document.createElement('b'); name.textContent=label;
     const status=document.createElement('span'); status.className='badge'; status.textContent=t('fc-'+row.state);
     head.append(name,status); cell.append(head);
+    if (row.source==='managed-store' && typeof row.persisted==='boolean') {
+      const storage=document.createElement('small');storage.className='muted';
+      storage.textContent=t('fc-managed-store');cell.append(storage);
+    }
     if (row.reason || row.restartRequired) {
       const note=document.createElement('small'); note.className='muted';
       note.textContent=row.reason?t('fc-'+row.reason):t('fcRestart'); cell.append(note);
@@ -1492,7 +1504,7 @@ async function fcFetch(path,body) {
       headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}});
     if (fc.op!==op) return;
     if (path==='/preview') {
-      if (data?.revision!==body.revision || data?.feature!==body.feature || data?.to!==body.enabled || data?.persistent!==false) throw Error();
+      if (data?.revision!==body.revision || data?.feature!==body.feature || data?.to!==body.enabled || typeof data?.persistent!=='boolean' || data?.scope!==(data.persistent?'managed-store':'this-process')) throw Error();
       fc.review=data;
     } else {
       fcAccept(data);fc.review=null;

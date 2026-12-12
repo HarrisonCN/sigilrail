@@ -79,6 +79,20 @@ program.command('init-universal-model-keys')
     }
   });
 
+program.command('init-managed-metrics')
+  .description('Initialize a new private database for the delegated Prometheus switch')
+  .requiredOption('--store <absolute-path>', 'Absolute path in a private, local POSIX directory')
+  .action(async ({store}: {store:string})=>{
+    try {
+      const {ManagedMetricsStore}=await import('./config/managed-metrics.js');
+      ManagedMetricsStore.open(store,true).close();
+      console.log('Initialized managed metrics store (disabled)');
+    } catch {
+      console.error('Could not initialize a new managed metrics store. Check the operator key and private directory. Existing files are not overwritten.');
+      process.exitCode=1;
+    }
+  });
+
 // ─── start ────────────────────────────────────────────────────────────────────
 
 program
@@ -87,6 +101,7 @@ program
   .option('-c, --config <path>', 'Path to config file')
   .option('-p, --port <number>', 'Override port from config')
   .option('--log-level <level>', 'Log level (debug|info|warn|error)')
+  .option('--managed-metrics-store <absolute-path>', 'Delegate protected /metrics to an initialized private database when monitor is absent')
   .option('--no-watch', 'Disable config hot reload')
   .option('--insecure', 'Allow starting without auth on a non-loopback address (trusted networks only)')
   .action(async (options) => {
@@ -111,7 +126,7 @@ program
       if (options.insecure) config.security = { ...config.security, insecure: true };
 
       const fromDisk = resolveConfigPath(options.config) ? () => loadConfig(options.config) : undefined;
-      const gw = new Gateway(config, { reloadFromDisk: fromDisk });
+      const gw = new Gateway(config, { reloadFromDisk: fromDisk, managedMetricsFile: options.managedMetricsStore });
       gateway = gw;
 
       // Graceful shutdown (idempotent; a second signal forces exit)

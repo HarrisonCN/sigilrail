@@ -7,12 +7,16 @@ import { roleOf } from './control-plane.js';
 import { ModelHubSchema } from '../providers/model-hub-config.js';
 import { blocksModelHub } from './model-hub.js';
 import { emitOpsEvent } from './ops-events.js';
+import type { ManagedMetricsStore } from '../config/managed-metrics.js';
 import type { GatewayConfig } from '../utils/types.js';
 
 interface ControlDeps {
   config(): GatewayConfig;
   generation(): number;
   apply(next:GatewayConfig, expectedGeneration:number): Promise<void>;
+  managed?: ManagedMetricsStore;
+  commitManaged?(write:()=>void): Promise<void>;
+  busy?(): boolean;
   authenticate: RequestHandler;
   isOperator(req:Request): boolean;
 }
@@ -22,7 +26,8 @@ type State = 'enabled' | 'disabled' | 'unconfigured' | 'dependency-required' | '
 type Category = 'ai' | 'resources' | 'infrastructure' | 'security';
 type Row = {
   id:string; category:Category; configRef?:string; state:State; desired:boolean|null; effective:boolean|null;
-  defaultState:boolean|null; dependencies:readonly string[]; source:'deployment'|'running-config'|'unavailable';
+  defaultState:boolean|null; dependencies:readonly string[]; source:'deployment'|'running-config'|'managed-store'|'unavailable';
+  persisted?: boolean|null;
   risk:'standard'|'security'; maturity:'supported'|'experimental'|'unavailable';
   action:'switch'|'deployment'|'none'; restartRequired:boolean; reason?:string;
 };
@@ -30,7 +35,7 @@ const catalog = 'model-catalog';
 const hub = 'model-hub';
 const inference = 'sdk-inference';
 const metrics = 'prometheus-export';
-const input = z.object({feature:z.literal(metrics),enabled:z.boolean(),revision:z.string().regex(/^[a-f0-9-]{36}:\d{1,15}$/)}).strict();
+const input = z.object({feature:z.literal(metrics),enabled:z.boolean(),revision:z.string().regex(/^[a-f0-9-]{36}:\d{1,15}(?::(?:\d{1,15}|x))?$/)}).strict();
 
 function metricsBlock(config:GatewayConfig): string|undefined {
   if (gitopsEnforced(config)) return 'gitops-managed';
@@ -42,7 +47,20 @@ function metricsBlock(config:GatewayConfig): string|undefined {
   return undefined;
 }
 
-function all(config:GatewayConfig): Row[] {
+// Explicit local CLI delegation is subordinate to all deployment configuration.
+export function managedMetricsEligible(config:GatewayConfig): boolean {
+  return config.monitor===undefined && config.host==='127.0.0.1' && !config.security?.trustProxy &&
+    !config.federation && (!config.state?.store || config.state.store==='memory') && !metricsBlock(config);
+}
+
+function managedBlock(config:GatewayConfig, store:ManagedMetricsStore):string|undefined {
+  if (config.monitor!==undefined) return 'metrics-deployment-owned';
+  if (!managedMetricsEligible(config)) return metricsBlock(config) ?? 'deployment-managed';
+  if (!store.head) return 'managed-store-unavailable';
+  return undefined;
+}
+
+function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
   const hasHub = !!config.modelHub;
   const block = hasHub && (blocksModelHub(config) || !ModelHubSchema.safeParse(config.modelHub).success) ? 'model-hub-boundary' : undefined;
   const ai = (id:string,ref:string,configured:boolean|null,parents:readonly string[],reason?:string):Row=>({
@@ -59,7 +77,10 @@ function all(config:GatewayConfig): Row[] {
     id,category:'ai',state:'unavailable',desired:null,effective:false,defaultState:null,dependencies:deps,
     source:'unavailable',risk:'standard',maturity:'unavailable',action:'none',restartRequired:false,
   });
-  const m = config.monitor?.prometheus===true, reason=metricsBlock(config);
+  const managed = store && managedMetricsEligible(config);
+  const m = managed ? store.head?.enabled===true : config.monitor?.prometheus===true;
+  const reason=store ? managedBlock(config,store) : metricsBlock(config);
+  const metricsState=managed && !store.head ? 'unavailable' : m ? 'enabled' : 'disabled';
   return [
     ai(hub,'modelHub',hasHub?true:null,[],block),
     ai(catalog,'modelHub.openaiCompatibleCatalog',hasHub?!!config.modelHub?.openaiCompatibleCatalog:null,[hub],block),
@@ -68,8 +89,10 @@ function all(config:GatewayConfig): Row[] {
     ai('universal-keys','modelHub.universalKeys',hasHub?!!config.modelHub?.universalKeys:null,
       [inference],block ?? (hasHub&&!config.modelHub?.openaiCompatibleInference?'sdk-inference-required':undefined)),
     unavailable('native-streaming',[inference]),
-    {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:m?'enabled':'disabled',
-      desired:m,effective:m,defaultState:false,dependencies:['authentication'],source:'running-config',
+    {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:metricsState,
+      desired:metricsState==='unavailable'?null:m,effective:m,defaultState:false,dependencies:['authentication'],
+      source:managed?'managed-store':store?'deployment':'running-config',
+      ...(store?{persisted:store.head?.enabled??null}:{}),
       risk:'standard',maturity:'supported',action:reason?'none':'switch',restartRequired:false,...(reason?{reason}:{})},
     locked('authentication','auth.strategy','operator-deployment-only'),
     locked('authorization','auth.apiKeys','runtime-enforced'),
@@ -78,7 +101,7 @@ function all(config:GatewayConfig): Row[] {
   ];
 }
 
-function originGuard(req:Request): boolean {
+export function originGuard(req:Request): boolean {
   const port=req.socket.localPort, expected='127.0.0.1:'+port, host=req.get('Host');
   const origin=req.get('Origin'), site=req.get('Sec-Fetch-Site');
   return !!port && req.socket.remoteAddress==='127.0.0.1' &&
@@ -89,8 +112,10 @@ function originGuard(req:Request): boolean {
 export function createFeatureControl(deps:ControlDeps) {
   const router = Router();
   const bootId = randomUUID();
-  const revision = ()=>bootId+':'+deps.generation();
-  const snapshot = ()=>({revision:revision(),features:all(deps.config())});
+  const revision = ()=>bootId+':'+deps.generation()+(deps.managed?':'+(deps.managed.head?.revision??'x'):'');
+  const snapshot = ()=>({revision:revision(),runtimeGeneration:deps.generation(),features:all(deps.config(),deps.managed),
+    ...(deps.managed?{managed:{health:!deps.managed.head?'unavailable':managedBlock(deps.config(),deps.managed)?'deployment-owned':'ready',
+      revision:deps.managed.head?.revision??null,modifiedAt:deps.managed.head?.modifiedAt??null}}:{})});
   const operator:RequestHandler = (req,res,next)=>{
     res.set('Cache-Control','no-store');
     const config=deps.config();
@@ -99,14 +124,19 @@ export function createFeatureControl(deps:ControlDeps) {
     }
     if (!config.auth || config.auth.strategy==='none' || !(req as AuthedRequest).clientId || !deps.isOperator(req))
       return void res.status(403).json({error:'operator-required'});
+    if (deps.managed && deps.busy?.()) return void res.status(409).json({error:'feature-control-busy'});
     next();
   };
   const guard = [deps.authenticate,operator];
   router.get('/',...guard,(_req,res)=>{res.json(snapshot());});
   router.get('/feature/:id',...guard,(req,res)=>{
-    const feature=all(deps.config()).find(feature=>feature.id===req.params.id);
+    const feature=all(deps.config(),deps.managed).find(feature=>feature.id===req.params.id);
     if (!feature) return void res.status(404).json({error:'feature-unknown'});
     res.json({revision:revision(),feature});
+  });
+  router.get('/history',...guard,(_req,res)=>{
+    if (!deps.managed?.history) return void res.status(404).json({error:'managed-history-unavailable'});
+    res.json({history:deps.managed.history});
   });
   const mutate=(apply:boolean):RequestHandler=>async (req,res)=>{
     if (!req.is('application/json') || Object.keys(req.query).length) return void res.status(400).json({error:'invalid-feature-change'});
@@ -114,18 +144,31 @@ export function createFeatureControl(deps:ControlDeps) {
     if (!parsed.success) return void res.status(400).json({error:'invalid-feature-change'});
     const generation=deps.generation(), config=deps.config(), requested=parsed.data;
     if (requested.revision!==revision()) return void res.status(409).json({error:'stale-feature-revision'});
-    const blocked=metricsBlock(config);
+    const store=deps.managed;
+    const blocked=store?managedBlock(config,store):metricsBlock(config);
     if (blocked) return void res.status(409).json({error:blocked});
-    const from = config.monitor?.prometheus===true;
+    const head=store?.head;
+    const from = head?.enabled ?? config.monitor?.prometheus===true;
     if (!apply) return void res.json({revision:revision(),feature:metrics,from,to:requested.enabled,
-      scope:'this-process',persistent:false,restartRequired:false});
+      scope:store?'managed-store':'this-process',persistent:!!store,restartRequired:false});
     if (res.destroyed) return;
-    if (from===requested.enabled) return void res.json(snapshot());
     try {
       // Only a schema-valid boolean is constructed. No caller/write path for arbitrary fields.
-      await deps.apply({...config,monitor:{...config.monitor,prometheus:requested.enabled}},generation);
-      emitOpsEvent({kind:'config-apply',severity:'info',source:'feature-control',subject:(req as AuthedRequest).clientId,
-        detail:'Protected Prometheus export '+(requested.enabled?'enabled':'disabled')+' by revision-checked runtime update'});
+      const actor=(req as AuthedRequest).clientId!;
+      if (store && head && deps.commitManaged) {
+        await deps.commitManaged(()=>{
+          if (res.destroyed || requested.revision!==revision() || !managedMetricsEligible(deps.config()) || !deps.isOperator(req))
+            throw new StaleFeatureControl();
+          if (!store.set(head.revision,requested.enabled,actor)) throw new StaleFeatureControl();
+        });
+      } else {
+        if (store) throw new Error('Managed feature control unavailable');
+        if (from===requested.enabled) return void res.json(snapshot());
+        await deps.apply({...config,monitor:{...config.monitor,prometheus:requested.enabled}},generation);
+      }
+      emitOpsEvent({kind:'config-apply',severity:'info',source:'feature-control',subject:actor,
+        detail:'Protected Prometheus export '+(requested.enabled?'enabled':'disabled')+
+          (store?' by durable managed update':' by revision-checked runtime update')});
       res.json(snapshot());
     } catch (error) {
       res.status(error instanceof StaleFeatureControl ? 409 : 503)
