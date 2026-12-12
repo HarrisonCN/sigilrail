@@ -18,6 +18,7 @@
  * @module gateway/admin
  */
 
+import { randomUUID } from 'node:crypto';
 import { V12_SECTION_RENAMES } from '../config/v12-deprecations.js';
 import { FEATURE_CONFIG_KEYS } from './features.js';
 import express, { type Request, type RequestHandler, type Response } from 'express';
@@ -31,6 +32,7 @@ import { gitopsEnforced, GITOPS_ENFORCED_MESSAGE } from '../config/gitops.js';
 export interface AdminDeps {
   config: () => GatewayConfig;
   apply: (next: GatewayConfig) => Promise<void>;
+  conditionalApply?: { generation: () => number; commit: (next: GatewayConfig, generation: number) => Promise<void> };
   reloadFromDisk?: () => Promise<GatewayConfig>;
   authenticate: RequestHandler;
   isOperator: (req: Request) => boolean;
@@ -136,8 +138,37 @@ export async function prepareConfig(raw: Record<string, unknown>, current: Gatew
   return { ...next, port: current.port, host: current.host };
 }
 
+export class StaleAdminConfigRevision extends Error {}
+
 export function createAdminRouter(deps: AdminDeps): express.Router {
   const router = express.Router();
+  const bootId = randomUUID();
+  const tag = (generation:number) => '"sigilrail-config-' + bootId + ':' + generation + '"';
+  const revision = () => deps.conditionalApply?.generation();
+  const currentTag = () => {
+    const gen = revision();
+    return gen===undefined ? undefined : tag(gen);
+  };
+  function precondition(req:Request,res:Response) {
+    const requested = req.headers['if-match'];
+    if (requested === undefined) return {};
+    if (req.headersDistinct['if-match']?.length !== 1 || typeof requested !== 'string' ||
+      !/^"sigilrail-config-[0-9a-f-]{36}:[0-9]{1,16}"$/.test(requested)) {
+      res.status(400).json({error:'invalid-config-revision'});
+      return undefined;
+    }
+    const gen = revision();
+    if (gen===undefined || requested!==tag(gen)) {
+      res.status(412).json({error:'stale-config-revision'});
+      return undefined;
+    }
+    return { generation: gen };
+  }
+  const stale = (expected:number|undefined) => expected!==undefined && expected!==revision();
+  async function commit(next:GatewayConfig, expected:number|undefined) {
+    if (expected===undefined) await deps.apply(next);
+    else await deps.conditionalApply!.commit(next,expected);
+  }
   const operator: RequestHandler = (req, res, next) =>
     deps.isOperator(req) ? next() : void res.status(403).json({ error: 'Forbidden', message: 'The admin API is for operators (unscoped keys)' });
   const guard = [deps.authenticate, operator];
@@ -175,6 +206,8 @@ export function createAdminRouter(deps: AdminDeps): express.Router {
   };
 
   router.get('/admin/config', ...guard, (_req, res) => {
+    const etag=currentTag();
+    if (etag) res.set('ETag',etag);
     res.set('Cache-Control', 'no-store').json({ version: VERSION, config: redactConfig(portableConfig(deps.config())) });
   });
 
@@ -205,20 +238,26 @@ export function createAdminRouter(deps: AdminDeps): express.Router {
 
   router.put('/admin/config', ...guard, writable, async (req, res, next) => {
     try {
+      const condition = precondition(req,res);
+      if (!condition) return;
       const nextCfg = await parse(req, res);
       if (!nextCfg) return;
+      if (stale(condition.generation)) throw new StaleAdminConfigRevision();
       const changes = diffAgainst(deps.config(), nextCfg);
       const dryRun = req.query.dryRun === 'true' || req.query.dryRun === '1';
       // 14.7.0: with gitops enforcement only signed, approved releases change the config (POST /admin/gitops/apply)
       if (!dryRun && gitopsEnforced(deps.config())) return void res.status(409).json({ error: 'Conflict', message: GITOPS_ENFORCED_MESSAGE, changes });
-      if (!dryRun && changes.length > 0) await deps.apply(nextCfg);
+      if (!dryRun && changes.length > 0) await commit(nextCfg,condition.generation);
       res.json({ applied: !dryRun && changes.length > 0, dryRun, changes, deprecations: nextCfg.deprecations ?? [] });
     } catch (err) {
+      if (err instanceof StaleAdminConfigRevision) return void res.status(412).json({error:'stale-config-revision'});
       next(err);
     }
   });
 
-  router.post('/admin/reload', ...guard, writable, async (_req, res, next) => {
+  router.post('/admin/reload', ...guard, writable, async (req, res, next) => {
+    const condition = precondition(req,res);
+    if (!condition) return;
     if (gitopsEnforced(deps.config())) return void res.status(409).json({ error: 'Conflict', message: GITOPS_ENFORCED_MESSAGE });
     if (!deps.reloadFromDisk) return void res.status(501).json({ error: 'Not Implemented', message: 'This gateway was not started from a config file' });
     try {
@@ -228,11 +267,13 @@ export function createAdminRouter(deps: AdminDeps): express.Router {
       } catch (err) {
         return void res.status(400).json({ error: 'Bad Request', message: err instanceof Error ? err.message : String(err) });
       }
+      if (stale(condition.generation)) throw new StaleAdminConfigRevision();
       nextCfg = { ...nextCfg, port: deps.config().port, host: deps.config().host };
       const changes = diffAgainst(deps.config(), nextCfg);
-      if (changes.length > 0) await deps.apply(nextCfg);
+      if (changes.length > 0) await commit(nextCfg,condition.generation);
       res.json({ applied: changes.length > 0, changes });
     } catch (err) {
+      if (err instanceof StaleAdminConfigRevision) return void res.status(412).json({error:'stale-config-revision'});
       next(err);
     }
   });
