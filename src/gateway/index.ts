@@ -526,7 +526,7 @@ export class Gateway {
     if (runtimeTrust) runtimeTrust.start();
     const tokens = this.config.tokenIntelligence;
     if (tokens?.enabled) {
-      this.tokenUsage = new TokenUsageLedger(tokens, tokens.sqlitePath ? resolve(this.config.configDir ?? process.cwd(), tokens.sqlitePath) : undefined, Date.now, () => this.cfgNow().costs);
+      this.tokenUsage = new TokenUsageLedger(tokens, tokens.sqlitePath ? resolve(this.config.configDir ?? process.cwd(), tokens.sqlitePath) : undefined, Date.now, () => this.cfgNow().costs, !!this.config.modelHub);
     }
     this.invoker = new ToolInvoker({
       runtimeTrust,
@@ -732,6 +732,7 @@ export class Gateway {
         config: () => this.config,
         active: () => !this.stopping,
         managedCredentials: this.modelProviderCredentials,
+        tokenUsage: this.tokenUsage,
         ...(this.universalModelKeys && keyModule ? {keys:{
           store:this.universalModelKeys, module:keyModule,
           resolveClient:id=>this.router!.resolveClient(id), lockout:()=>this.router!.lockout(),
