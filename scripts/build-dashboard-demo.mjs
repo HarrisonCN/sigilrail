@@ -24,7 +24,7 @@ if (!/^[a-f0-9]{40}$/.test(commit) || (process.env.GITHUB_SHA && process.env.GIT
 const asset = 'demo.' + commit + '.js';
 function assemblePage(from, to, prefix) {
   const page = input(from);
-  const marker = /^<script>$/m;
+  const marker = /^<script(?: data-sigilrail-core)?>$/m;
   if (!marker.test(page)) throw new Error('Missing page script in ' + from);
   const demo = '<script src="' + prefix + asset + '" data-demo-version="' + version +
     '" data-demo-commit="' + commit + '"></script>';

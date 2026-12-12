@@ -60,6 +60,8 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 可选的[功能控制中心](docs/guides/feature-control.md)支持预览受保护的本机指标开关；运维人员明确托管后，开关状态可在重启后恢复。
 
+[Dashboard 登录与 Windows 排查](docs/guides/dashboard-runtime.md)说明 Gateway 密钥、锁定和脱敏 CSP 诊断。
+
 可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供单轮、非流式 Chat Completions 和 Responses。 可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥并导出接入配置。
 
 

@@ -1,0 +1,3 @@
+# The Dashboard HTML contains inline scripts. Keep official checkout bytes stable.
+dashboard/*.html text eol=lf
+dashboard/demo/*.js text eol=lf
