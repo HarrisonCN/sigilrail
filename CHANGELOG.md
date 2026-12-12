@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a default-off, loopback-only [temporary Model Hub credential manager](docs/guides/model-hub-text-preview.md#optional-temporary-credential-manager) with separate roles, revision-checked rotation, and no secret persistence.
+
 - Extended the default-off [Model Hub text preview](docs/guides/model-hub-text-preview.md) with native Anthropic Messages and Gemini GenerateContent adapters, provider-specific allowlists, and provider-labeled Dashboard selection. Local protocol contracts only; no live provider, pricing, or production qualification claim.
 
 - Added opt-in [Agent Token Intelligence](docs/guides/token-intelligence.md): authenticated usage-only ingestion, tenant-scoped summaries, bounded SQLite retention, and a live dashboard. Coverage is limited to observed sources.

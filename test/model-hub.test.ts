@@ -26,6 +26,15 @@ const multiple = {
   anthropic: { ...hub.openai, apiKeyEnv: claudeEnv, clientIds: ['key:other'] },
   gemini: { ...hub.openai, apiKeyEnv: geminiEnv },
 };
+const managerKey = 'credential-fixture-manager-key';
+const managerAuth: GatewayConfig['auth'] = {
+  ...auth,
+  apiKeys: [...(auth?.apiKeys ?? []), { name: 'manager', key: managerKey }],
+};
+const managed: GatewayConfig['modelHub'] = {
+  openai: { credentialSource: 'managed-memory', models: hub.openai.models, clientIds: ['key:model'] },
+  credentialManagement: { mode: 'memory', managerClientIds: ['key:manager'] },
+};
 const input = { provider: 'openai', model: 'configured-test-model', input: 'isolated text fixture' };
 const originalFetch = fetch;
 
@@ -169,6 +178,90 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     await gateway.stop();
     const url = await start(googleOnly);
     expect((await call(url)).status).toBe(403);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('requires explicit memory mode, exactly one source, and nonoverlapping identities', () => {
+    const common = { version: 13, servers: [], port: 3000, host: cfg.host, auth: { strategy: 'api-key', apiKeys: [{name: 'model', key: 'allowed-gateway-key'}, {name: 'manager', key: managerKey}] } };
+    expect(validateConfig({ ...common, modelHub: managed }).modelHub).toEqual(managed);
+    for (const modelHub of [
+      { openai: managed.openai },
+      { ...managed, openai: { ...managed.openai, apiKeyEnv: env } },
+      { ...managed, openai: { ...managed.openai, clientIds: ['key:manager'] } },
+      { ...managed, openai: hub.openai },
+    ]) expect(() => validateConfig({ ...common, modelHub })).toThrow();
+  });
+
+  it('provisions, rotates and removes a memory credential through separate manager authorization', async () => {
+    const url = await start({ ...cfg, auth: managerAuth, modelHub: managed });
+    const path = url + '/credentials';
+    const list = (key = managerKey) => originalFetch(path, { headers: headers(key) });
+    const edit = (value: unknown, key = managerKey, method = 'PUT') =>
+      originalFetch(path + '/openai', { method, headers: headers(key), body: JSON.stringify(value) });
+    const e1 = 'fixture-managed-credential-one';
+    const e2 = 'fixture-managed-credential-two';
+    expect((await list('allowed-gateway-key')).status).toBe(403);
+    expect((await call(url, input, managerKey)).status).toBe(403);
+    expect(await (await call(url)).json()).toMatchObject({ error: 'provider-credential-unavailable' });
+    expect(seen).toHaveLength(0);
+    const listed = await list();
+    expect(listed.headers.get('cache-control')).toBe('no-store');
+    const before = (await listed.json()).credentials[0];
+    expect(before).toEqual({ provider: 'openai', configured: false, revision: expect.any(String) });
+    expect((await edit({ expectedRevision: before.revision, secret: e1 }, 'allowed-gateway-key')).status).toBe(403);
+    expect((await edit({ expectedRevision: before.revision, secret: managerKey })).status).toBe(400);
+    const first = await (await edit({ expectedRevision: before.revision, secret: e1 })).json();
+    expect(first).toEqual({ provider: 'openai', configured: true, revision: expect.any(String) });
+    expect(first.revision).not.toBe(before.revision);
+    expect((await edit({ expectedRevision: before.revision, secret: e2 })).status).toBe(409);
+    expect((await call(url)).status).toBe(200);
+    expect(seen[0]?.auth).toBe('Bearer ' + e1);
+
+    // Competing updates based on one revision may not both succeed.
+    const writes = await Promise.all([edit({ expectedRevision: first.revision, secret: e2 }),
+      edit({ expectedRevision: first.revision, secret: e2 })]);
+    expect(writes.map(r => r.status).sort()).toEqual([200, 409]);
+    const second = await writes.find(r => r.ok)!.json();
+    expect((await call(url)).status).toBe(200);
+    expect(seen[1]?.auth).toBe('Bearer ' + e2);
+    expect(await (await edit({ expectedRevision: second.revision }, managerKey, 'DELETE')).json())
+      .toEqual({ provider: 'openai', configured: false, revision: expect.any(String) });
+    expect(await (await call(url)).json()).toMatchObject({ error: 'provider-credential-unavailable' });
+    expect(seen).toHaveLength(2);
+  });
+
+  it('does not expose or retain temporary keys across new Gateway instances', async () => {
+    const config = { ...cfg, auth: managerAuth, modelHub: managed };
+    const url = await start(config);
+    const manage = { headers: headers(managerKey) };
+    const path = url + '/credentials';
+    const first = (await (await originalFetch(path, manage)).json()).credentials[0];
+    const inserted = await originalFetch(path + '/openai', { ...manage, method: 'PUT',
+      body: JSON.stringify({ expectedRevision: first.revision, secret: providerKey }) });
+    const installed = await inserted.json();
+    expect(installed.configured).toBe(true);
+    await gateway!.stop();
+    gateway = new Gateway(config);
+    await gateway.start();
+    const restarted = 'http://127.0.0.1:' + gateway.address()!.port + '/api/v1/ai';
+    const newStatus = (await (await originalFetch(restarted + '/credentials', manage)).json()).credentials[0];
+    expect(newStatus.configured).toBe(false);
+    expect(newStatus.revision).not.toBe(installed.revision);
+    expect((await originalFetch(restarted + '/credentials/openai', { ...manage, method: 'PUT',
+      body: JSON.stringify({ expectedRevision: installed.revision, secret: providerKey }) })).status).toBe(409);
+    expect((await call(restarted)).status).toBe(503);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('does not manage environment slots or accept cross-origin requests', async () => {
+    const url = await start({ ...cfg, auth: managerAuth, modelHub: { ...managed, anthropic: multiple.anthropic },
+      cors: { origins: ['https://fixture.example'] } });
+    const path = url + '/credentials';
+    expect((await originalFetch(path, { headers: { ...headers(managerKey), origin: 'https://fixture.example' } })).status).toBe(403);
+    const listed = (await (await originalFetch(path, { headers: headers(managerKey) })).json()).credentials;
+    expect(listed.map((entry: { provider: string }) => entry.provider)).toEqual(['openai']);
+    expect((await originalFetch(path + '/anthropic', { method: 'PUT', headers: headers(managerKey),
+      body: JSON.stringify({ expectedRevision: listed[0].revision, secret: providerKey }) })).status).toBe(404);
     expect(seen).toHaveLength(0);
   });
 

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { Router, json, type Request, type RequestHandler, type Response } from 'express';
-import { normalizeApiKeys, type AuthedRequest } from '../auth/middleware.js';
+import { hashApiKey, normalizeApiKeys, type AuthedRequest } from '../auth/middleware.js';
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
+import { providerSecretPattern, type MemoryProviderCredentials } from '../providers/memory-credentials.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -13,6 +15,7 @@ import { emitOpsEvent } from './ops-events.js';
 interface ModelHubContext {
   config(): GatewayConfig;
   active(): boolean;
+  memoryCredentials?: MemoryProviderCredentials;
   authenticate: RequestHandler;
   takeRateLimit(req: Request): RateLimitDecision | undefined | Promise<RateLimitDecision | undefined>;
   admit: RequestHandler;
@@ -48,6 +51,12 @@ function blocksModelHub(c: GatewayConfig): boolean {
 
 export function createModelHubRouter(ctx: ModelHubContext): Router {
   const router = Router();
+  let managementLimit = 4096;
+  let managementJson = json({ limit: managementLimit, inflate: false });
+  const expectedRevision = z.uuid();
+  const managementWrite = z.object({ expectedRevision, secret: z.string().regex(providerSecretPattern) }).strict();
+  const managementDelete = z.object({ expectedRevision }).strict();
+  const parseProvider = z.enum(modelProviderIds);
   const env = new EnvProvider('model-hub');
   let parserLimit = 16 * 1024;
   let parser = json({ limit: parserLimit, inflate: false });
@@ -114,6 +123,66 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
       res.status(status).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     });
   };
+  const managerAccess: RequestHandler = (req, res, next) => {
+    const management = settings()?.credentialManagement;
+    if (!management || !ctx.memoryCredentials) return void res.status(404).json({ error: 'credential-management-unavailable' });
+    if (!canUse(req, management.managerClientIds)) return void res.status(403).json({ error: 'credential-management-denied' });
+    next();
+  };
+  const readManagement: RequestHandler = (req, res, next) => {
+    if (!req.is('application/json')) return void res.status(415).json({ error: 'json-required' });
+    // Do not forward body-parser errors or permit compressed or multipart credentials.
+    const limit = Math.min(4096, ctx.config().security?.maxBodyBytes ?? 4096);
+    if (limit !== managementLimit) {
+      managementLimit = limit;
+      managementJson = json({ limit, inflate: false });
+    }
+    managementJson(req, res, (error?: { status?: number }) => {
+      if (!error) return next();
+      req.body = undefined;
+      res.status(error.status === 413 || error.status === 415 ? error.status : 400).json({ error: 'invalid-credential-body' });
+    });
+  };
+  router.get('/credentials', enabled, ctx.authenticate, managerAccess, rate, ctx.authenticate, managerAccess, (_req, res) => {
+    const config = settings();
+    const store = ctx.memoryCredentials;
+    if (!store) return void res.status(404).json({ error: 'credential-management-unavailable' });
+    res.json({ credentials: modelProviderIds
+      .filter(id => config?.[id]?.credentialSource === 'managed-memory')
+      .map(id => store.status(id)) });
+  });
+  const updateCredential: RequestHandler = (req, res) => {
+    const updating = req.method === 'PUT';
+    const raw = req.body;
+    req.body = undefined;
+    if (res.destroyed) return;
+    if (Object.keys(req.query).length) return void res.status(400).json({ error: 'invalid-credential-request' });
+    const parsedProvider = parseProvider.safeParse(req.params.provider);
+    const provider = parsedProvider.success ? parsedProvider.data : undefined;
+    const config = settings();
+    const store = ctx.memoryCredentials;
+    if (!store || !provider || config?.[provider]?.credentialSource !== 'managed-memory') {
+      return void res.status(404).json({ error: 'credential-slot-unavailable' });
+    }
+    const change = updating ? managementWrite.safeParse(raw) : managementDelete.safeParse(raw);
+    if (!change.success) return void res.status(400).json({ error: 'invalid-credential-body' });
+    const secret = 'secret' in change.data ? change.data.secret : undefined;
+    if (typeof secret === 'string') {
+      const digest = hashApiKey(secret);
+      if (normalizeApiKeys(ctx.config().auth?.apiKeys).some(entry => entry.key === secret || entry.key.toLowerCase() === digest)) {
+        return void res.status(400).json({ error: 'gateway-key-is-not-provider-credential' });
+      }
+    }
+    const status = store.replace(provider, change.data.expectedRevision, typeof secret === 'string' ? secret : undefined);
+    if (!status) return void res.status(409).json({ error: 'credential-version-conflict' });
+    emitOpsEvent({ kind: 'audit', severity: 'info', source: 'model-hub',
+      subject: provider, detail: updating ? 'Temporary provider credential replaced' : 'Temporary provider credential removed' });
+    res.json(status);
+  };
+  router.put('/credentials/:provider', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
+    ctx.authenticate, managerAccess, updateCredential);
+  router.delete('/credentials/:provider', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
+    ctx.authenticate, managerAccess, updateCredential);
   const resolveKey: RequestHandler = async (req, res, next) => {
     const config = settings();
     if (!config) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
@@ -125,12 +194,15 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(model)) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
+    if (connection.credentialSource === 'managed-memory') return next();
+    const reference = connection.apiKeyEnv;
+    if (!reference) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
     let secret: string;
     try {
-      secret = await env.read(connection.apiKeyEnv);
-      if (!/^[!-~]{16,512}$/.test(secret)) throw new Error('Invalid provider secret');
+      secret = await env.read(reference);
+      if (!providerSecretPattern.test(secret)) throw new Error('Invalid provider secret');
     } catch { return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' }); }
-    credentials.set(res, { secret, reference: connection.apiKeyEnv, provider });
+    credentials.set(res, { secret, reference, provider });
     next();
   };
   router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
@@ -152,12 +224,15 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     const { provider, model } = parsed.data;
     const current = settings()?.[provider];
-    if (!current || !key || key.provider !== provider || key.reference !== current.apiKeyEnv) {
-      return void res.status(503).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
-    }
-    if (!canUse(req, current.clientIds) || !current.models.includes(model)) {
+    if (!current || !canUse(req, current.clientIds) || !current.models.includes(model)) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
+    // Managed keys are resolved after final authentication, synchronously with dispatch.
+    // Removal cannot cancel a request already submitted to the provider.
+    const secret = current.credentialSource === 'managed-memory'
+      ? ctx.memoryCredentials?.read(provider)?.secret
+      : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
+    if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
     const now = performance.now();
     while (dispatchedAt[0] !== undefined && dispatchedAt[0] <= now - 60_000) dispatchedAt.shift();
@@ -169,7 +244,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
     const onClose = () => disconnect.abort();
     res.once('close', onClose);
-    const outcome = await textAdapters[provider].run(parsed.data, key.secret, {
+    const outcome = await textAdapters[provider].run(parsed.data, secret, {
       maxOutputTokens: current.maxOutputTokens ?? 1024,
       signal: AbortSignal.any([disconnect.signal, timeout]),
     }).finally(() => {
@@ -184,8 +259,8 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
       .json({ error: 'provider-outcome-unknown', provider, attemptId, status: 'unknown' });
     if (outcome.status === 'failed') return void res.status(502)
       .json({ error: outcome.reason, provider, attemptId, status: 'failed', usage: outcome.usage ?? null });
-    res.json({ ...outcome, text: outcome.text.replaceAll(key.secret, '[REDACTED]'),
-      actualModel: outcome.actualModel?.includes(key.secret) ? null : outcome.actualModel,
+    res.json({ ...outcome, text: outcome.text.replaceAll(secret, '[REDACTED]'),
+      actualModel: outcome.actualModel?.includes(secret) ? null : outcome.actualModel,
       provider, attemptId });
   });
   return router;

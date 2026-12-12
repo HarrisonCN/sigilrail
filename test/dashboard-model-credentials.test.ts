@@ -1,0 +1,103 @@
+import { readFileSync } from 'node:fs';
+import { Script, createContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+
+const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
+const code = html.slice(html.indexOf('const mcNames'), html.indexOf('// ─── End temporary provider credentials'));
+const slot = {provider: 'gemini', configured: false, revision: 'g0'};
+const secret = 'fixture-only-provider-key';
+class Control {
+  disabled = false;
+  hidden = false;
+  value = '';
+  textContent = '';
+  dataset: Record<string, string> = {};
+  children: unknown[] = [];
+  listeners: Record<string, () => void> = {};
+  replaceChildren(...options: unknown[]) { this.children = options; this.value = ''; }
+  addEventListener(event: string, listener: () => void) { this.listeners[event] = listener; }
+}
+
+function harness(api: ReturnType<typeof vi.fn>, {demo = false, key = 'fixture-gateway-key'} = {}) {
+  const elements = new Map<string, Control>();
+  const el = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Control());
+    return elements.get(id)!;
+  };
+  const ctx = createContext({
+    $: el, api, t: (name: string) => name, getKey: () => key,
+    window: {__MCP_GATEWAY_DEMO__:demo, addEventListener: vi.fn()},
+    AbortController, setTimeout, clearTimeout,
+    Option: class { constructor(public textContent: string, public value: string) {} },
+  });
+  new Script(code).runInContext(ctx);
+  return {el, load: ctx.mcLoad as () => Promise<void>, reset: ctx.mcReset as () => void,
+    mutate: ctx.mcMutate as (method: string) => Promise<void>};
+}
+
+describe('temporary Model Hub credential controls', () => {
+  it('uses a same-origin revision-checked lifecycle and clears secret before awaiting', async () => {
+    let release!: (v: unknown) => void;
+    const api = vi.fn().mockResolvedValueOnce({credentials: [slot]})
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({...slot, revision: 'g2'});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mcCard').hidden).toBe(false);
+    expect(h.el('#mcState').textContent).toBe('mcEmpty');
+    h.el('#mcSecret').value = secret;
+    const waiting = h.mutate('PUT');
+    expect(h.el('#mcSecret').value).toBe('');
+    expect(h.el('#mcSecret').disabled).toBe(true);
+    expect(api.mock.calls[0]).toMatchObject(['/ai/credentials', {redirect: 'error'}]);
+    const [url, options] = api.mock.calls[1]!;
+    expect(url).toBe('/ai/credentials/gemini');
+    expect(options).toMatchObject({method: 'PUT', redirect: 'error'});
+    expect(JSON.parse(options.body)).toEqual({secret, expectedRevision: 'g0'});
+    release({...slot, configured: true, revision: 'g1'});
+    await waiting;
+    expect(h.el('#mcState').textContent).toBe('mcConfigured');
+    await h.mutate('DELETE');
+    expect(JSON.parse(api.mock.calls[2]![1].body)).toEqual({expectedRevision: 'g1'});
+    expect(h.el('#mcState').textContent).toBe('mcEmpty');
+  });
+
+  it('requires explicit refresh after a stale or uncertain mutation, without displaying raw errors', async () => {
+    const api = vi.fn().mockResolvedValueOnce({credentials: [slot]})
+      .mockRejectedValueOnce({status: 409, message: secret})
+      .mockResolvedValueOnce({credentials: [{...slot, configured:true, revision:'g1'}]});
+    const h = harness(api);
+    await h.load();
+    h.el('#mcSecret').value = secret;
+    await h.mutate('PUT');
+    expect(h.el('#mcState').textContent).toBe('mcRefreshNeeded');
+    expect(h.el('#mcSecret').disabled).toBe(true);
+    await h.mutate('PUT');
+    expect(api).toHaveBeenCalledTimes(2);
+    await h.load();
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(h.el('#mcState').textContent).toBe('mcConfigured');
+    h.reset();
+    expect(h.el('#mcSecret').value).toBe('');
+    expect(h.el('#mcCard').hidden).toBe(true);
+  });
+
+  it.each([{demo: true}, {key: ''}])('never calls the credential service in %o', async options => {
+    const api = vi.fn(), h = harness(api, options);
+    await h.load();
+    await h.mutate('PUT');
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('does not expose the form without authorized, valid managed slot metadata', async () => {
+    const api = vi.fn().mockRejectedValueOnce({status: 403})
+      .mockResolvedValueOnce({credentials:[slot,slot]});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mcCard').hidden).toBe(true);
+    await h.load();
+    expect(h.el('#mcCard').hidden).toBe(true);
+    await h.mutate('PUT');
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+});
