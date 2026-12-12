@@ -707,6 +707,7 @@ export class Gateway {
       this.app.post('/api/v1/token-usage/events', this.router.authenticate, express.json({ limit: 4096, inflate: false }));
     }
     if (this.config.modelHub) {
+      const sdkCatalog = this.config.modelHub.openaiCompatibleCatalog ? express.Router({caseSensitive:true, strict:true}) : undefined;
       this.app.use('/api/v1/ai', createModelHubRouter({
         config: () => this.config,
         active: () => !this.stopping,
@@ -714,7 +715,8 @@ export class Gateway {
         authenticate: this.router.authenticate,
         takeRateLimit: req => this.router!.takeRateLimit(req),
         admit: this.admitFor('rest'),
-      }));
+      }, sdkCatalog));
+      if (sdkCatalog) this.app.use('/v1', sdkCatalog);
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 

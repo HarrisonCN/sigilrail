@@ -2213,6 +2213,10 @@
     "modelHub": {
       "type": "object",
       "properties": {
+        "openaiCompatibleCatalog": {
+          "type": "boolean",
+          "const": true
+        },
         "openai": {
           "type": "object",
           "properties": {
