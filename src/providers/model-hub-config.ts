@@ -23,6 +23,12 @@ export const ModelHubSchema = z.object({
   openaiCompatibleCatalog: z.literal(true).optional(),
   /** Separate opt-in for bounded, synchronous text POSTs on the SDK surface. */
   openaiCompatibleInference: z.literal(true).optional(),
+  universalKeys: z.object({
+    file: z.string().max(512).regex(/^\/(?!\/)[^\u0000]+$/),
+    storeId: z.uuid(),
+    integrityKeyEnv: z.string().regex(/^SIGILRAIL_UNIVERSAL_KEYS_[A-Z][A-Z0-9_]{0,63}$/),
+    issuerClientIds: z.array(clientId).min(1).max(8).refine(unique),
+  }).strict().optional(),
   openai: providerSettings.optional(),
   anthropic: providerSettings.optional(),
   gemini: providerSettings.extend({ models: z.array(z.string().regex(geminiModelId)).min(1).max(16).refine(unique) }).optional(),
@@ -46,6 +52,9 @@ export const ModelHubSchema = z.object({
 }).strict().superRefine((hub, ctx) => {
   if (hub.openaiCompatibleInference && !hub.openaiCompatibleCatalog) {
     ctx.addIssue({code:'custom', path:['openaiCompatibleInference'], message:'Requires the SDK-compatible catalog'});
+  }
+  if (hub.universalKeys && !hub.openaiCompatibleInference) {
+    ctx.addIssue({code:'custom', path:['universalKeys'], message:'Requires SDK-compatible inference'});
   }
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });

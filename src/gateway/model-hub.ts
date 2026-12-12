@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Router, json, type Request, type RequestHandler, type Response } from 'express';
-import { hashApiKey, normalizeApiKeys, type AuthedRequest } from '../auth/middleware.js';
+import { hashApiKey, isHashedKey, normalizeApiKeys, type AuthedRequest, type AuthMiddleware } from '../auth/middleware.js';
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
@@ -12,12 +12,18 @@ import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
 import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
+import { withLockout, type LockoutTracker } from '../security/lockout.js';
+import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
 import type { SdkInference } from './omnigate-inference.js';
 
 interface ModelHubContext {
   config(): GatewayConfig;
   active(): boolean;
   managedCredentials?: ProviderCredentialStore;
+  keys?: {store:UniversalModelKeys; module:typeof import('../secrets/universal-model-keys.js');
+    resolveClient(id: string): ReturnType<NonNullable<AuthMiddleware['resolveClient']>> | undefined;
+    lockout(): LockoutTracker | undefined;
+  };
   authenticate: RequestHandler;
   takeRateLimit(req: Request): RateLimitDecision | undefined | Promise<RateLimitDecision | undefined>;
   admit: RequestHandler;
@@ -34,11 +40,14 @@ export function assertModelHubSecretIsolation(config: GatewayConfig, servers: re
   }
   const management = config.modelHub?.credentialManagement;
   const masterRef = management?.mode === 'encrypted-local' ? management.masterKeyEnv : undefined;
-  if (masterRef && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
-    throw new Error('Model Hub encrypted credentials require a dedicated gateway without stdio or generic secret providers');
+  const keyRef = config.modelHub?.universalKeys?.integrityKeyEnv;
+  if ((masterRef || keyRef) && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
+    throw new Error(masterRef ? 'Model Hub encrypted credentials require a dedicated gateway without stdio or generic secret providers'
+      : 'Universal model keys require a dedicated gateway without stdio or generic secret providers');
   }
   const names = modelProviderIds.flatMap(id => config.modelHub?.[id]?.apiKeyEnv ?? []);
   if (masterRef) names.push(masterRef);
+  if (keyRef) names.push(keyRef);
   for (const name of names) {
     const match = (value: string) => envAllowed(value, [name]);
     const invokes = (value: string) =>
@@ -116,6 +125,41 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     // Duplicate labels make the credential identity ambiguous.
     return entries.length === 1;
   };
+  const delegated = new WeakMap<Request, AuthenticatedModelKey>();
+  const issuerVerifier = (owner: string) => {
+    const entry = normalizeApiKeys(ctx.config().auth?.apiKeys).find(item=>typeof item.name==='string' && 'key:'+item.name===owner);
+    return entry ? isHashedKey(entry.key) ? entry.key.toLowerCase() : hashApiKey(entry.key) : undefined;
+  };
+  const sdkAuth: RequestHandler = (req,res,next) => {
+    const token = req.get('Authorization')?.match(/^Bearer[ ]+(sk-si-.*)$/i)?.[1];
+    if (!token || !ctx.keys) return ctx.authenticate(req,res,next);
+    return dynamicAuth(req,res,next);
+  };
+  const dynamicAuth = withLockout((req,res,next) => {
+    delegated.delete(req);
+    const authed = req as AuthedRequest;
+    authed.clientId = undefined;
+    authed.scope = undefined;
+    const token = req.get('Authorization')?.match(/^Bearer[ ]+(sk-si-.*)$/i)?.[1];
+    const cfg = settings()?.universalKeys;
+    let key;
+    try { key = cfg && token ? ctx.keys?.store.find(token) : undefined; }
+    catch { return void res.status(503).json({error:'model-key-store-unavailable'}); }
+    const original = key && ctx.keys?.resolveClient(key.owner);
+    const binding = key && issuerVerifier(key.owner);
+    if (!key || !original?.known || !original.scope?.name || isRestricted(original.scope) ||
+      !cfg?.issuerClientIds.includes(key.owner) || !binding || !ctx.keys?.store.matchesIssuer(key,binding)) {
+      return void res.status(401).json({error:'invalid-model-api-key'});
+    }
+    // Preserve the issuing principal's current Gateway identity and rate limit;
+    // a request-local restriction can only narrow it on the four SDK routes.
+    authed.clientId = key.owner;
+    authed.scope = original.scope;
+    delegated.set(req,key);
+    next();
+  },()=>ctx.keys?.lockout());
+  const canUseModel = (req:Request, provider:ModelProviderId, model:string, allowed:readonly string[]) =>
+    canUse(req,allowed) && (!delegated.has(req) || !!delegated.get(req)?.models.includes(provider+'/'+model));
   const access: RequestHandler = (req, res, next) => {
     const current = settings();
     if (!current) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
@@ -226,7 +270,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     const { provider, model } = parsed.data;
     const connection = config[provider];
-    if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(model)) {
+    if (!connection || !canUseModel(req, provider, model, connection.clientIds) || !connection.models.includes(model)) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
     if (connection.credentialSource) return next();
@@ -246,7 +290,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     return modelProviderIds.flatMap(provider => {
       const connection = current[provider];
       return connection && canUse(req, connection.clientIds)
-        ? connection.models.map(id => ({ provider, id, modalities: ['text'], verification: 'operator-configured' }))
+        ? connection.models.filter(id=>canUseModel(req,provider,id,connection.clientIds)).map(id => ({ provider, id, modalities: ['text'], verification: 'operator-configured' }))
         : [];
     });
   };
@@ -274,7 +318,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       }
       next();
     };
-    const catalogChain = [enabled, checkCatalog, ctx.authenticate, access, rate, ctx.authenticate, checkCatalog];
+    const catalogChain = [enabled, checkCatalog, sdkAuth, access, rate, sdkAuth, checkCatalog];
     sdkCatalog.get('/models', ...catalogChain, (req, res) => {
       const rows = catalog(req);
       if (!rows.length) return void deny(res, 403, 'model_access_denied', 'No model catalog access');
@@ -374,6 +418,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       renderDiscovery(res, snapshot);
     });
 
+  type KeyUsage = {active:number;times:number[];expiresAt:number;attempts:number;lastUsedAt:number|null;
+    observedTokens:number|null;reportedUsageAttempts:number;unknownUsageAttempts:number};
+  const keyUsage = new Map<string,KeyUsage>();
   const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
@@ -384,7 +431,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const config = settings();
     if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
     const current = config?.[provider];
-    if (!current || !canUse(req, current.clientIds) || !current.models.includes(model)) {
+    if (!current || !canUseModel(req, provider, model, current.clientIds) || !current.models.includes(model)) {
       if (sdk) return sdkHandlers!.sdkError(res, 404, 'model_not_found', 'Model alias not found');
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
@@ -399,7 +446,25 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (sdk && !current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
+    const grant = delegated.get(req);
+    let usage: KeyUsage | undefined;
+    if (grant) {
+      const wall = Date.now(), mono = performance.now();
+      if (wall>=grant.expiresAt || wall<grant.issuedAt) return void res.status(401).json({error:'invalid-model-api-key'});
+      for (const [id,value] of keyUsage) if (value.expiresAt<=wall && value.active===0) keyUsage.delete(id);
+      usage = keyUsage.get(grant.id) ?? {active:0,times:[],expiresAt:grant.expiresAt,attempts:0,lastUsedAt:null,observedTokens:null,reportedUsageAttempts:0,unknownUsageAttempts:0};
+      while (usage.times[0] !== undefined && usage.times[0]<=mono-60000) usage.times.shift();
+      if (usage.active>=grant.concurrency || usage.times.length>=grant.rpm) return void res.status(429).json({error:'model-api-key-capacity'});
+      if (!keyUsage.has(grant.id) && keyUsage.size>=66) return void res.status(429).json({error:'model-api-key-capacity'});
+    }
     if (!acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity', status: 'not-dispatched' });
+    if (grant && usage) {
+      usage.active++;
+      usage.times.push(performance.now());
+      usage.attempts++;
+      usage.lastUsedAt=Date.now();
+      keyUsage.set(grant.id,usage);
+    }
     const attemptId = randomUUID();
     const disconnect = new AbortController();
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
@@ -411,10 +476,20 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     }).finally(() => {
       res.off('close', onClose);
       active--;
+      if (usage) usage.active--;
     });
 
+    if (usage) {
+      const observed = outcome.status === 'unknown' ? null : outcome.usage?.totalTokens ?? null;
+      if (observed === null) usage.unknownUsageAttempts++;
+      else if (usage.reportedUsageAttempts++ === 0) usage.observedTokens=observed;
+      else if (usage.observedTokens !== null) {
+        const sum = usage.observedTokens+observed;
+        usage.observedTokens = Number.isSafeInteger(sum) ? sum : null;
+      }
+    }
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
-      source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status });
+      source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status + (grant ? ' (key '+grant.id+')' : '') });
     if (res.destroyed) return;
     if (sdk) return sdkHandlers!.sdkResult(sdk, res, parsed.data, outcome, secret, attemptId, timeout.aborted);
     if (outcome.status === 'unknown') return void res.status(timeout.aborted ? 504 : 502)
@@ -428,6 +503,89 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   router.post('/inference', enabled, ctx.authenticate, access, rate, readInput, ctx.admit, resolveKey,
     ctx.authenticate, access, dispatch());
 
+  if (ctx.keys) {
+    const {store,module} = ctx.keys;
+    const grantSchema = module.keyGrant.extend({ttlSeconds:z.number().int().min(60).max(86_400)}).strict();
+    const idSchema = z.uuid();
+    const manage: RequestHandler = (req,res,next) => {
+      if (!settings()?.universalKeys || !canUse(req,settings()!.universalKeys!.issuerClientIds) ||
+          req.get('Authorization')?.match(/^Bearer[ ]+sk-si-/i) || req.get('x-api-key')?.startsWith('sk-si-')) {
+        return void res.status(403).json({error:'model-key-management-denied'});
+      }
+      if (Object.keys(req.query).length) return void res.status(400).json({error:'invalid-model-key-request'});
+      next();
+    };
+    const audit = (id:string,event:string) => emitOpsEvent({kind:'audit',severity:'info',source:'model-hub',subject:id,detail:event});
+    const writeTimes:number[] = [];
+    const writeBudget: RequestHandler = (_req,res,next) => {
+      const now = performance.now();
+      while (writeTimes[0]!==undefined && writeTimes[0]<=now-60_000) writeTimes.shift();
+      if (writeTimes.length>=12) return void res.set('Retry-After','60').status(429).json({error:'model-key-write-capacity'});
+      writeTimes.push(now);
+      next();
+    };
+    const hasBody = (req:Request) => !!req.headers['transfer-encoding'] ||
+      (!!req.headers['content-length'] && req.headers['content-length']!=='0');
+    const mint = (rotate:boolean):RequestHandler => (req,res) => {
+      if (res.destroyed) return;
+      const id = rotate ? idSchema.safeParse(req.params.id) : undefined;
+      if (id && !id.success) return void res.status(404).json({error:'model-key-not-found'});
+      if (rotate && hasBody(req)) return void res.status(400).json({error:'invalid-model-key-request'});
+      const available = new Set(catalog(req).map(row=>row.provider+'/'+row.id));
+      const allowed = (models:readonly string[])=>models.every(alias=>available.has(alias));
+      const owner = (req as AuthedRequest).clientId!;
+      const binding = issuerVerifier(owner);
+      if (!binding) return void res.status(403).json({error:'model-key-management-denied'});
+      const now = Date.now();
+      try {
+        let issued;
+        if (id?.data) {
+          issued = store.rotate(owner,binding,id.data,allowed,now);
+          if (!issued) return void res.status(404).json({error:'model-key-not-found'});
+          // Keep the remaining principal RPM window, active work and usage across rotation.
+          const usage = keyUsage.get(id.data);
+          if (usage) { keyUsage.delete(id.data); keyUsage.set(issued.key.id,usage); }
+        } else {
+          const parsed = grantSchema.safeParse(req.body);
+          if (!parsed.success) return void res.status(400).json({error:'invalid-model-key-grant'});
+          const {ttlSeconds,...grant} = parsed.data;
+          if (!allowed(grant.models)) return void res.status(403).json({error:'model-key-grant-denied'});
+          issued = store.issue(owner,binding,grant,now+ttlSeconds*1000,now);
+          if (!issued) return void res.status(409).json({error:'model-key-capacity'});
+        }
+        audit(issued.key.id,rotate ? 'Model API key rotated' : 'Model API key created');
+        res.status(201).json({key:issued.key,apiKey:issued.secret});
+      } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
+    };
+    router.get('/keys',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
+      try {
+        const keys = store.list((req as AuthedRequest).clientId!).map(key=>{
+          const usage = keyUsage.get(key.id);
+          return {...key,localAttempts:usage?.attempts ?? 0,lastUsedAt:usage?.lastUsedAt ?? null,
+            observedTokens:usage?.observedTokens ?? null, reportedUsageAttempts:usage?.reportedUsageAttempts ?? 0,
+            unknownUsageAttempts:usage?.unknownUsageAttempts ?? 0};
+        });
+        res.json({keys});
+      } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
+    });
+    const mutation = [enabled,ctx.authenticate,manage,rate,ctx.admit];
+    router.post('/keys',...mutation,readManagement,ctx.authenticate,manage,writeBudget,mint(false));
+    router.post('/keys/:id/rotate',...mutation,ctx.authenticate,manage,writeBudget,mint(true));
+    router.delete('/keys/:id',...mutation,ctx.authenticate,manage,(req,res)=>{
+      if (res.destroyed) return;
+      const id = idSchema.safeParse(req.params.id);
+      if (!id.success) return void res.status(404).json({error:'model-key-not-found'});
+      if (hasBody(req)) {
+        return void res.status(400).json({error:'invalid-model-key-request'});
+      }
+      try {
+        if (!store.revoke((req as AuthedRequest).clientId!,id.data)) return void res.status(404).json({error:'model-key-not-found'});
+        keyUsage.delete(id.data);
+        audit(id.data,'Model API key revoked');
+        res.sendStatus(204);
+      } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
+    });
+  }
   if (sdkCatalog && sdkHandlers) {
     const {sdkInput, sdkError} = sdkHandlers;
     const sdkEnabled: RequestHandler = (_req, res, next) => {
@@ -441,15 +599,15 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
         'Only one non-streaming user text input and an exact model alias are supported');
       const connection = settings()?.[input.provider];
-      if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(input.model)) {
+      if (!connection || !canUseModel(req,input.provider,input.model,connection.clientIds) || !connection.models.includes(input.model)) {
         return sdkError(res, 404, 'model_not_found', 'Model alias not found');
       }
       req.body = input;
       next();
     };
     for (const [path, kind] of [['/chat/completions','chat'], ['/responses','responses']] as const) {
-      sdkCatalog.post(path, sdkEnabled, enabled, ctx.authenticate, access, rate, readInput, decodeSdk(kind), ctx.admit,
-        resolveKey, ctx.authenticate, access, dispatch(kind));
+      sdkCatalog.post(path, sdkEnabled, enabled, sdkAuth, access, rate, readInput, decodeSdk(kind), ctx.admit,
+        resolveKey, sdkAuth, access, dispatch(kind));
     }
   }
   return router;

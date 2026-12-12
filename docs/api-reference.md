@@ -668,3 +668,9 @@ Deprecations are announced in the CHANGELOG and, where possible, logged at start
 ### Token Intelligence
 
 An optional authenticated usage-only surface under `/api/v1/token-usage`. See the [API filters, permissions, and capture boundaries](guides/token-intelligence.md#read-and-explore). The separate developer portal and existing billing endpoints are unchanged.
+
+## Universal model requests and local key issuance
+
+See [SDK text inference](guides/omnigate-phase-ii.md) for the opt-in `/v1` routes and
+[Universal API Keys](guides/universal-model-keys.md) for the separate issuer
+management paths and request contracts. Neither option replaces the legacy MCP bridge.

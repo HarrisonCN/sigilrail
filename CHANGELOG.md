@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added opt-in [Universal API Keys](docs/guides/universal-model-keys.md) for scoped loopback Model Hub clients, with authenticated SQLite verifiers, one-time display, rotation, revocation and exports without secrets. Remote use and spending budgets remain unsupported.
+
 - Added default-off [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) for exact configured aliases over local Chat Completions and Responses. Both reuse existing Model Hub authorization and dispatch; streaming and universal key issuance are not included.
 
 - Added an opt-in [encrypted local Model Hub credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) with explicit initialization, durable revision checks, and authenticated slot records. Existing environment and temporary credential modes are unchanged.
