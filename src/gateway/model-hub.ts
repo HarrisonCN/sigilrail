@@ -55,7 +55,7 @@ function blocksModelHub(c: GatewayConfig): boolean {
       c.agentIdentity || c.controlPlane || c.plugins?.length || c.state?.store === 'redis');
 }
 
-export function createModelHubRouter(ctx: ModelHubContext): Router {
+export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router): Router {
   const router = Router();
   const vaultWriteAttempts: number[] = [];
   let managementLimit = 4096;
@@ -232,16 +232,55 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     credentials.set(res, { secret, reference, provider });
     next();
   };
-  router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
+  const catalog = (req: Request) => {
     const current = settings();
-    if (!current || !modelProviderIds.some(id => current[id] && canUse(req, current[id].clientIds))) return void res.status(403).json({ error: 'model-access-denied' });
-    res.json({ models: modelProviderIds.flatMap(provider => {
+    if (!current) return [];
+    return modelProviderIds.flatMap(provider => {
       const connection = current[provider];
       return connection && canUse(req, connection.clientIds)
         ? connection.models.map(id => ({ provider, id, modalities: ['text'], verification: 'operator-configured' }))
         : [];
-    }) });
+    });
+  };
+  router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
+    const models = catalog(req);
+    if (!models.length) return void res.status(403).json({ error: 'model-access-denied' });
+    res.json({ models });
   });
+
+  // One allowlist and one current auth decision for the existing UI and the SDK projection.
+  // Mount the separate router only with the explicit opt-in; it never exposes management or discovery routes.
+  if (sdkCatalog) {
+    const created = Math.floor(Date.now() / 1000); // registration of this gateway's aliases, not provider model creation
+    const modelBody = ({provider, id}: {provider: ModelProviderId; id: string}) => ({
+      object: 'model', id: provider + '/' + id, created, owned_by: 'sigilrail',
+    });
+    const deny = (res: Response, status: number, code: string, message: string) =>
+      res.status(status).json({ error: { message, type: 'invalid_request_error', code, param: null } });
+    const checkCatalog: RequestHandler = (req, res, next) => {
+      if (!settings()?.openaiCompatibleCatalog) return void deny(res.set('Cache-Control', 'no-store'),
+        404, 'not_found', 'Model catalog is unavailable');
+      if (Object.keys(req.query).length || req.headers['transfer-encoding'] ||
+          (req.headers['content-length'] && req.headers['content-length'] !== '0')) {
+        return void deny(res, 400, 'invalid_request', 'This endpoint does not accept a query or body');
+      }
+      next();
+    };
+    const catalogChain = [enabled, checkCatalog, ctx.authenticate, access, rate, ctx.authenticate, checkCatalog];
+    sdkCatalog.get('/models', ...catalogChain, (req, res) => {
+      const rows = catalog(req);
+      if (!rows.length) return void deny(res, 403, 'model_access_denied', 'No model catalog access');
+      res.json({ object: 'list', data: rows.map(modelBody) });
+    });
+    sdkCatalog.get('/models/:id', ...catalogChain, (req, res) => {
+      const id = req.params.id;
+      const row = typeof id === 'string' && id.length <= 138
+        ? catalog(req).find(candidate => id === candidate.provider + '/' + candidate.id)
+        : undefined;
+      if (!row) return void deny(res, 404, 'model_not_found', 'Model alias not found');
+      res.json(modelBody(row));
+    });
+  }
 
   // One bounded, process-local snapshot for the existing env-backed OpenAI slot.
   // Never reuse authorization from the snapshot or use it to expand inference access.

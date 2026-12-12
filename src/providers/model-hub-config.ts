@@ -19,6 +19,8 @@ const providerSettings = z.object({
 export type ProviderSettings = z.infer<typeof providerSettings>;
 
 export const ModelHubSchema = z.object({
+  /** Optional, read-only SDK-compatible model catalog; not a new inference or credential surface. */
+  openaiCompatibleCatalog: z.literal(true).optional(),
   openai: providerSettings.optional(),
   anthropic: providerSettings.optional(),
   gemini: providerSettings.extend({ models: z.array(z.string().regex(geminiModelId)).min(1).max(16).refine(unique) }).optional(),

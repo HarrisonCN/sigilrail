@@ -12,6 +12,13 @@ to infer system speedup.
 1,024 and 2,048 V2 checkpoint fixtures and a separate 10,000-record V3 history.
 The latter has no execution or activation path.
 
+## OMNIGATE Phase I / local SDK catalog projection
+
+[Three paired loopback runs](data/omnigate-phase-i-catalog-local.json) cover
+native and SDK-shaped reads of all 128 permitted aliases. See
+[method and boundaries](../guides/omnigate-phase-i.md#local-performance-and-compatibility-evidence).
+No vendor calls or speedup claim.
+
 ## Contribution contract
 
 1. Scan the current repository and pin both baseline and candidate commits.

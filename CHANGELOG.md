@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Added an opt-in [encrypted local Model Hub credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) with explicit initialization, durable revision checks, and authenticated slot records. Existing environment and temporary credential modes are unchanged.
+- Added an opt-in, read-only [OMNIGATE SDK model catalog](docs/guides/omnigate-phase-i.md) at `/v1/models` for direct-loopback Model Hub callers. It lists configured aliases without contacting providers or granting inference access.
 
 - Expanded the opt-in [Model Hub text preview](docs/guides/model-hub-text-preview.md) to Grok, DeepSeek, Kimi, Qwen and GLM via pinned official endpoints. Single-turn non-streaming contracts verified with isolated HTTP fixtures, not with live vendor accounts.
 
