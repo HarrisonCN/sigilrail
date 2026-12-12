@@ -647,7 +647,8 @@ tbody tr:hover { background: var(--surface-2); }
       <div class="card">
         <h2 data-i18n="ukGrant">Model permissions</h2>
         <form id="ukForm" class="mh-form" autocomplete="off">
-          <label><span data-i18n="ukModels">Configured model aliases (select up to 16)</span><select id="ukModels" class="input" multiple size="5" required></select></label>
+          <label><span data-i18n="ukModels">Configured model aliases (select up to 16)</span><select id="ukModels" class="input" style="height:132px" multiple size="5" required></select></label>
+          <button class="btn sm" id="ukSelectAll" type="button" disabled data-i18n="ukSelectAll">Select all available</button>
           <div class="grid two">
             <label><span data-i18n="ukExpiry">Valid for (minutes)</span><input id="ukExpiry" class="input" type="number" min="1" max="1440" value="60" required></label>
             <label><span>RPM</span><input id="ukRpm" class="input" type="number" min="1" max="6" value="2" required></label>
@@ -940,6 +941,7 @@ const I18N = {
     ukBoundary: "Local preview. Only explicitly allowed model aliases. These process-local limits are not spending caps.",
     ukGrant: "Model permissions",
     ukModels: "Configured model aliases (select up to 16)",
+    ukSelectAll: "Select all available",
     ukExpiry: "Valid for (minutes)",
     ukConcurrency: "Concurrency",
     ukCreate: "Create API key",
@@ -1053,6 +1055,7 @@ const I18N = {
     ukBoundary: "仅限本机预览和显式授权的模型。此处限额按进程计量，不代表消费上限。",
     ukGrant: "模型权限",
     ukModels: "已配置模型别名（最多选 16 项）",
+    ukSelectAll: "全选可用别名",
     ukExpiry: "有效分钟数",
     ukConcurrency: "并发",
     ukCreate: "创建 API 密钥",
@@ -2221,6 +2224,7 @@ function ukRender() {
   const locked = !uk.ready || !!uk.op;
   for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency']) $('#'+id).disabled = locked;
   $('#ukRefresh').disabled = !!uk.op || !!window.__MCP_GATEWAY_DEMO__;
+  $('#ukSelectAll').disabled = locked || !uk.models.length || uk.models.length>16;
   panel.replaceChildren();
   if (uk.ready && !uk.keys.length) {
     const row = document.createElement('li'); row.textContent = t('ukEmpty'); panel.append(row);
@@ -2320,6 +2324,7 @@ async function ukMutate(mode,key) {
   } finally { clearTimeout(timer); if (uk.op===op) { uk.op=null; ukRender(); } }
 }
 $('#ukForm').addEventListener('submit',e=>{ e.preventDefault(); ukMutate('Create'); });
+$('#ukSelectAll').addEventListener('click',()=>{ for (const option of $('#ukModels').options) option.selected=true; ukExport(); });
 $('#ukOpen').addEventListener('click',()=>go('universal-keys'));
 $('#ukBack').addEventListener('click',()=>go('models'));
 $('#ukDone').addEventListener('click',ukClear);

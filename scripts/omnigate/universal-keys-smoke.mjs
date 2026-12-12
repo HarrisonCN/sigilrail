@@ -63,7 +63,7 @@ try {
   },issuer);
   await page.goto(origin+'/dashboard#universal-keys');
   await page.locator('#ukModels option').last().waitFor({state:'attached'});
-  await page.locator('#ukModels').selectOption([aliasA,aliasB]);
+  await page.locator('#ukSelectAll').click();
   await page.locator('#ukBase').fill(origin+'/v1');
   await page.locator('#ukRpm').fill('3');
   await page.locator('#ukCreate').click();
@@ -97,6 +97,7 @@ assert c.chat.completions.create(model="anthropic/fixture-b", messages=[{"role":
   assert(size.document<=size.viewport+1,JSON.stringify(size));
   if (process.env.UK_SMOKE_SCREENSHOT) {
     await page.locator('#ukDone').click(); // Do not save an image containing the newly issued key.
+    await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:process.env.UK_SMOKE_SCREENSHOT,fullPage:true});
   }
   await page.getByRole('button',{name:'Rotate',exact:true}).click();
