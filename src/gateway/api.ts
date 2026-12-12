@@ -1213,7 +1213,17 @@ export function createApiRouter(
     const since=time('since',now-86_400_000), until=time('until',now+1);
     if (!Number.isSafeInteger(since)||!Number.isSafeInteger(until)||since<0||until<=since||until-since>32*86_400_000) return undefined;
     for (const k of ['agent','provider','model','session','tenant']) if(req.query[k]!==undefined&&!tokenLabel.safeParse(req.query[k]).success) return undefined;
-    return {tenant:scope.tenant,since,until,agent:req.query.agent as string|undefined,provider:req.query.provider as string|undefined,model:req.query.model as string|undefined,session:req.query.session as string|undefined};
+    // Model Hub's persisted data remains restricted to its original direct-local
+    // boundary and the authenticated owner, even when Model Hub is later disabled.
+    const port=req.socket.localPort, host=req.get('Host'), origin=req.get('Origin');
+    const site=req.get('Sec-Fetch-Site'), current=cfg;
+    const localModelHubRead = scope.tenant===undefined && isOperator(req) && current.auth?.strategy==='api-key' &&
+      current.host==='127.0.0.1' && !current.security?.trustProxy && req.socket.remoteAddress==='127.0.0.1' && port &&
+      (host==='127.0.0.1:'+port || (port===80 && host==='127.0.0.1')) &&
+      (origin===undefined || origin===new URL('http://'+host).origin) &&
+      (site===undefined || site==='same-origin' || site==='none');
+    return {tenant:scope.tenant,modelHubIdentity:localModelHubRead ? (req as AuthedRequest).clientId : undefined,
+      since,until,agent:req.query.agent as string|undefined,provider:req.query.provider as string|undefined,model:req.query.model as string|undefined,session:req.query.session as string|undefined};
   };
   const tokenSubjects=['summary','agents','models','sessions','timeseries'] as const;
   router.get(['/token-usage',...tokenSubjects.map(s=>'/token-usage/'+s)],auth,rateLimit,tokenAccess,(req,res)=>{

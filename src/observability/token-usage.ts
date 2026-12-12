@@ -39,8 +39,10 @@ export type TokenUsageEvent = Counts & {
   agentId: string; agentName: string | null; parentAgentId: string | null;
   requestId: string; attemptId: string; sessionId: string | null; taskId: string | null; traceId: string | null;
   provider: string; requestedModel: string | null; actualModel: string | null;
-  durationMs: number | null; status: 'success'|'failed'|'cancelled'|'timeout';
-  source: 'mcp'|'sdk'; provenance: 'Tool Reported'|'Agent Reported';
+  durationMs: number | null; status: 'success'|'failed'|'cancelled'|'timeout'|'incomplete'|'unknown';
+  source: 'mcp'|'sdk'|'model-hub'; provenance: 'Tool Reported'|'Agent Reported'|'Provider Reported'|'Unknown';
+  gatewayIdentity?: string; siKeyId?: string | null;
+  credentialConnection?: string; invocationSurface?: 'native'|'sdk'|'si-key';
   completeness: 'Complete'|'Incomplete'|'Unknown'; cost: number | null; currency: string | null;
 };
 type Outcome = 'accepted'|'duplicate'|'conflict'|'full';
@@ -48,7 +50,7 @@ const DAY = 86_400_000;
 const digest = (v: object): string => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const obj = (s: unknown): Record<string, unknown> | undefined => s && typeof s === 'object' && !Array.isArray(s) ? s as Record<string, unknown> : undefined;
 function label(v: unknown): string | null { return typeof v === 'string' && tokenLabel.safeParse(v).success ? v : null; }
-function cleanCounts(raw: Counts): Counts {
+function cleanCounts(raw: Partial<Counts>): Counts {
   return Object.fromEntries(tokenFields.map(k => [k, Number.isInteger(raw[k]) && raw[k]! >= 0 && raw[k]! <= 1_000_000_000 ? raw[k] : null])) as Counts;
 }
 function completeness(c: Counts, terminal: boolean): TokenUsageEvent['completeness'] {
@@ -56,8 +58,18 @@ function completeness(c: Counts, terminal: boolean): TokenUsageEvent['completene
 }
 
 export interface TokenFilters {
-  tenant?: string; since: number; until: number; agent?: string; provider?: string; model?: string; session?: string;
+  tenant?: string; modelHubIdentity?: string; since: number; until: number; agent?: string; provider?: string; model?: string; session?: string;
 }
+export interface ModelHubUsageObservation {
+  attemptId: string; gatewayIdentity: string; siKeyId?: string;
+  provider: string; requestedModel: string | null; actualModel: string | null;
+  invocationSurface: 'native'|'sdk'|'si-key';
+  durationMs: number; status: TokenUsageEvent['status']; counts?: Counts;
+}
+const observationId = z.uuid();
+const unknownCounts = cleanCounts({});
+const modelHubLedgerVersion = 3;
+
 export class TokenUsageLedger {
   private db?: SqliteDatabase;
   private memory = new Map<string,{ hash: string; event: TokenUsageEvent }>();
@@ -68,7 +80,7 @@ export class TokenUsageLedger {
   private pruning?: NodeJS.Timeout;
   private lastPrune = -Infinity;
   readonly config: z.output<typeof TokenIntelligenceSchema>;
-  constructor(config: TokenIntelligenceConfig, path?: string, private readonly now = Date.now, private readonly pricing?: () => CostsConfig | undefined) {
+  constructor(config: TokenIntelligenceConfig, path?: string, private readonly now = Date.now, private readonly pricing?: () => CostsConfig | undefined, private readonly captureModelHub = false) {
     this.config = TokenIntelligenceSchema.parse(config);
     if (!path) return;
     const sqlite = loadSqlite();
@@ -83,12 +95,12 @@ export class TokenUsageLedger {
     try {
       // Do not change the journaling mode or schema of any existing, unrelated database.
       const id=0x53475455;
-      const mode=this.config.acceptAgentEvents?2:1;
+      const mode=this.config.acceptAgentEvents?2:this.captureModelHub?modelHubLedgerVersion:1;
       const assertFormat=()=>{
         const app=Number(db.prepare('PRAGMA application_id').all()[0]?.application_id);
         const version=Number(db.prepare('PRAGMA user_version').all()[0]?.user_version);
         const populated=db.prepare('SELECT name FROM sqlite_schema LIMIT 1').all().length>0;
-        if ((app!==id && (app!==0||version!==0||populated)) || (app===id && version!==mode)) {
+        if ((app!==id && (app!==0||version!==0||populated)) || (app===id && (mode===2 ? version!==2 : version!==1 && version!==modelHubLedgerVersion))) {
           throw new Error('Token Intelligence database is not an empty or matching usage store');
         }
       };
@@ -97,7 +109,10 @@ export class TokenUsageLedger {
       db.exec('BEGIN IMMEDIATE');
       try {
         assertFormat();
-        db.exec(`PRAGMA application_id=${id}; PRAGMA user_version=${mode};
+        // Bump before a Model Hub observation can be written. Older binaries
+        // must not open a mixed store without the per-identity read filter.
+        const existing=Number(db.prepare('PRAGMA user_version').all()[0]?.user_version);
+        db.exec(`PRAGMA application_id=${id}; PRAGMA user_version=${Math.max(existing,mode)};
           CREATE TABLE IF NOT EXISTS token_usage_v1(event_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, tenant TEXT, hash TEXT NOT NULL, metadata TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS token_usage_v1_time ON token_usage_v1(ts);
           CREATE INDEX IF NOT EXISTS token_usage_v1_tenant_time ON token_usage_v1(tenant,ts);`);
@@ -161,6 +176,30 @@ export class TokenUsageLedger {
     if (!this.drainTimer) this.drainTimer = setImmediate(() => this.drain()).unref();
   }
 
+  /** Trusted Gateway dispatch only, not the SDK ingestion or billing surface. */
+  observeModelHub(input: ModelHubUsageObservation): void {
+    if (this.closed || !this.captureModelHub || this.config.acceptAgentEvents) return;
+    if (!observationId.safeParse(input.attemptId).success || !label(input.gatewayIdentity) ||
+      !label(input.provider) || (input.siKeyId !== undefined && !observationId.safeParse(input.siKeyId).success)) {
+      this.noteDrop(); return;
+    }
+    if (this.queue.length >= 256) { this.noteDrop(); return; }
+    const counts = input.counts ? cleanCounts(input.counts) : unknownCounts;
+    const complete = completeness(counts,input.status==='success');
+    this.queue.push({
+      schemaVersion:1, eventId:input.attemptId,timestamp:this.now(),tenantId:null,
+      agentId:input.gatewayIdentity,agentName:null,parentAgentId:null,
+      gatewayIdentity:input.gatewayIdentity,siKeyId:input.siKeyId??null,
+      credentialConnection:input.provider+':default',invocationSurface:input.invocationSurface,
+      requestId:input.attemptId,attemptId:input.attemptId,sessionId:null,taskId:null,traceId:null,
+      provider:input.provider,requestedModel:label(input.requestedModel),actualModel:label(input.actualModel),
+      durationMs:Number.isFinite(input.durationMs) && input.durationMs>=0 && input.durationMs<=DAY ? input.durationMs : null,
+      status:input.status,source:'model-hub',provenance:complete==='Unknown'?'Unknown':'Provider Reported',
+      completeness:complete,cost:null,currency:null,...counts,
+    });
+    if (!this.drainTimer) this.drainTimer=setImmediate(()=>this.drain()).unref();
+  }
+
   private drain(): void {
     this.drainTimer = undefined;
     const items = this.queue.splice(0,32);
@@ -209,10 +248,13 @@ export class TokenUsageLedger {
     const since=Math.max(q.since,this.now()-this.config.retentionDays*DAY);
     const d=this.db;
     const rows=d ? (q.tenant===undefined
-      ? d.prepare('SELECT metadata FROM token_usage_v1 WHERE ts >= ? AND ts < ? ORDER BY ts,event_id LIMIT 10000').all(since,q.until)
+      ? d.prepare(`SELECT metadata FROM token_usage_v1 WHERE ts >= ? AND ts < ? AND
+        (json_extract(metadata,'$.source') IS NOT 'model-hub' OR json_extract(metadata,'$.gatewayIdentity') = ?)
+        ORDER BY ts,event_id LIMIT 10000`).all(since,q.until,q.modelHubIdentity??null)
       : d.prepare('SELECT metadata FROM token_usage_v1 WHERE tenant = ? AND ts >= ? AND ts < ? ORDER BY ts,event_id LIMIT 10000').all(q.tenant,since,q.until)
     ).map(v=>JSON.parse(String(v.metadata)) as TokenUsageEvent) : [...this.memory.values()].map(v=>v.event);
     return rows.filter(e=>e.timestamp>=since && e.timestamp<q.until && (q.tenant===undefined||e.tenantId===q.tenant)
+      && (e.source!=='model-hub' || (q.tenant===undefined && !!q.modelHubIdentity && e.gatewayIdentity===q.modelHubIdentity))
       && (!q.agent||e.agentId===q.agent) && (!q.provider||e.provider===q.provider)
       && (!q.model||e.actualModel===q.model) && (!q.session||e.sessionId===q.session))
       .sort((a,b)=>b.timestamp-a.timestamp || (a.eventId>b.eventId?-1:a.eventId<b.eventId?1:0));

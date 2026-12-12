@@ -19,6 +19,31 @@ Restart to change these settings. Keep the optional SQLite file and its WAL/SHM 
 
 Default mode observes the outcome of an actual MCP upstream tool attempt, using its reported usage fields. Gateway cache hits and plugin-only responses do not re-observe the tool. A configured server may use a documented provider field format; the provenance is still **Tool Reported** because this Gateway received it from the tool. In controlled workloads with verified delegated principals, attribution uses the authenticated actor chain and the acting tenant. Model labels are not identities. The dashboard distinguishes unknown counts from explicit zeros.
 
+When Model Hub and Token Intelligence are both enabled in automatic mode, the
+same ledger also observes native Model Hub, OpenAI-compatible SDK and
+`sk-si-` dispatches. Model catalog reads and locally rejected requests do not
+create observations. The Gateway derives the named caller, provider, known
+model and optional SI key ID; the JSON event includes `gatewayIdentity`,
+`credentialConnection`, `siKeyId` and `invocationSurface`. The current
+credential connection is a single `provider:default` slot, not a credential
+fingerprint or a multi-connection registry. Unrecognized provider model labels
+are omitted. Prompts, response content, hidden reasoning and all credential
+material are excluded. Observed counts retain their original completeness;
+unknown outcomes have null counts. This path does not estimate or settle costs.
+
+Only the original named Gateway identity using the direct IPv4-loopback
+deployment can read its Model Hub entries; the delegated bearer itself cannot
+read the ledger. Tenant-scoped queries never include these non-tenant entries.
+Existing MCP/SDK authorization rules are unchanged. The existing CSV projection
+is unchanged; use JSON for the additional metadata.
+
+Starting both features upgrades an automatic-mode SQLite usage database to
+format 3 before accepting Model Hub observations. Stop all processes sharing
+that local database before upgrading. Existing MCP rows are preserved; older
+binaries refuse format 3 rather than reading it without the identity filter.
+For a downgrade use a separate empty usage database, not the format 3 database.
+The tenant-scoped SDK ingestion database remains a separate format.
+
 Alternatively set `acceptAgentEvents: true` to select SDK-only collection. This disables automatic MCP observations in that deployment so the same invocation cannot enter both paths. Use a separate database when changing modes; an existing SQLite data store cannot be switched between capture modes. Only configured tenant admins/owners can submit, and their authenticated principal is the agent identity. Subagent counters cannot be independently attributed from a producer without its own authenticated principal. Supply an opaque request ID and a stable attempt ID per actual model call, not a parent-session aggregate. Resubmitting the same event returns duplicate; a changed payload for the same attempt is refused. No time, actor, tenant, price or provenance assertion from the JSON body is accepted.
 
 ```json
@@ -59,6 +84,7 @@ Use `since` and `until` as Unix milliseconds, half-open, up to 32 days per query
 
 | Source | Status in this PR | Boundary |
 | --- | --- | --- |
+| Model Hub, OpenAI-compatible SDK and SI Key dispatch | Provider-reported if counts are available | Strict local preview, own named identity only. Existing text dispatch only; no invoice or spending settlement |
 | MCP usage metadata | Supported, tool-reported | Only authorized calls through Gateway; tools must emit the convention or a configured format |
 | OpenAI Chat/Responses, Anthropic, Gemini, Ollama | Partial | Count parsers verified with fixtures; no native HTTP provider proxy or wire streaming capture |
 | DeepSeek, OpenRouter, OpenAI-compatible | Partial | Supported compatible count fields through configured tools; no account or upstream invoice reconciliation |
@@ -70,6 +96,6 @@ Use `since` and `until` as Unix milliseconds, half-open, up to 32 days per query
 | [Cursor](https://cursor.com/docs/account/teams/admin-api#get-usage-events-data) | Partial for authorized teams; otherwise unobservable here | Delayed admin data; do not treat an overlapping window as additive |
 | [GitHub Copilot SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) | Partial source available; not directly integrated | Authorized live usage events; organization usage aggregates and SDK events overlap |
 
-The count-only stream accumulator implements cumulative/delta logic, sequence deduplication and interrupted streams in unit tests. It is not a production SSE parser. Cross-source reconciliation, distributed Redis, provider bills, secure remote producer leases, native SSE/provider adapters, price-book versioning, budget forecasts and anomaly detection are not implemented. A green test is not a production-capacity claim.
+The count-only stream accumulator implements cumulative/delta logic, sequence deduplication and interrupted streams in unit tests. It is not a production SSE parser. Cross-source reconciliation, distributed Redis, provider bills, secure remote producer leases, native streaming capture, price-book versioning, budget forecasts and anomaly detection are not implemented. A green test is not a production-capacity claim.
 
 Performance probe: from a clean build run `node bench/token-intelligence.mjs`. It alternates disabled, memory and SQLite on the same host, uses an actual Gateway and a deterministic stdio MCP peer, and saves raw per-request timings. It is not a strict Admission/Anchor benchmark.
