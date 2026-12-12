@@ -1,3 +1,4 @@
+import { ModelHubSchema } from '../providers/model-hub-config.js';
 import { TokenIntelligenceSchema } from '../observability/token-usage.js';
 /**
  * 16.0.0-alpha.2: the config schema v13 JSON Schema (draft-07), written to schema/v13/config.schema.json by
@@ -35,6 +36,8 @@ export function buildV13ConfigSchema(): Record<string, unknown> {
   s.properties.version = { const: 13 };
   const { $schema: _tokenDialect, ...tokenIntelligence } = z.toJSONSchema(TokenIntelligenceSchema, { target: 'draft-7', io: 'input' });
   s.properties.tokenIntelligence = tokenIntelligence;
+  const { $schema: _modelHubDialect, ...modelHub } = z.toJSONSchema(ModelHubSchema, { target: 'draft-7', io: 'input' });
+  s.properties.modelHub = modelHub;
 
   const plugins = s.properties.plugins as Obj | undefined;
   if (plugins) {

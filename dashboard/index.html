@@ -187,6 +187,21 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 @media (max-width: 480px) { .ti-filters label { flex-basis: 42%; } .ti-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } }
 @media (prefers-reduced-motion: reduce) { .ti-chart rect { transition: none; } }
 
+/* ── AI Model Hub ────────────────────────────────────── */
+.mh-grid { display:grid; grid-template-columns:minmax(0,1.08fr) minmax(0,1fr); gap:14px; align-items:start; }
+.mh-banner { margin:0 0 14px; padding:12px 14px; border:1px solid var(--border); border-radius:14px; background:var(--surface-2); }
+.mh-banner p { margin:4px 0 0; color:var(--muted); }
+.mh-form { display:grid; gap:12px; }
+.mh-form label { display:grid; gap:6px; font-size:13px; font-weight:600; }
+.mh-form :is(select,textarea) { width:100%; min-width:0; }
+.mh-form textarea { min-height:10rem; resize:vertical; line-height:1.55; }
+.mh-form .row { flex-wrap:wrap; gap:8px; }
+.mh-response { display:block; min-height:8rem; max-height:32rem; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; margin:0; padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); font:inherit; }
+.mh-facts { margin-top:12px; }
+.mh-facts b { overflow-wrap:anywhere; white-space:normal; }
+.mh-state { margin:0; min-height:1.5em; overflow-wrap:anywhere; }
+.mh-state[data-kind="warning"] { color:var(--warn); }
+@media (max-width:760px) { .mh-grid { grid-template-columns:minmax(0,1fr); } .mh-form button { min-height:42px; } }
 /* ── Charts ──────────────────────────────────────────── */
 .chart { width: 100%; height: 190px; display: block; overflow: visible; }
 .chart text { fill: var(--faint); font-size: 10.5px; font-family: var(--font); }
@@ -413,8 +428,15 @@ tbody tr:hover { background: var(--surface-2); }
   .pg { grid-template-columns: minmax(0, 1fr); }
   .tool-list { max-height: 220px; }
 }
-@media (max-width: 760px) {
+@media (max-width: 1160px) {
   .tabs { display: none; }
+  .bottom-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-top: 1px solid var(--border); }
+  .bottom-nav button { border: 0; background: none; display: grid; justify-items: center; gap: 2px; padding: 6px 2px; font-size: 10px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); border-radius: 10px; cursor: pointer; transition: color .2s, transform .15s var(--ease); min-height: 48px; }
+  .bottom-nav button svg { width: 21px; height: 21px; }
+  .bottom-nav button[aria-selected="true"] { color: var(--accent); }
+  .bottom-nav button:active { transform: scale(.92); }
+}
+@media (max-width: 760px) {
   .brand small, .hide-sm { display: none; }
   .topbar { gap: 8px; }
   main { padding: 14px 12px calc(88px + env(safe-area-inset-bottom)); }
@@ -430,11 +452,6 @@ tbody tr:hover { background: var(--surface-2); }
   .hero-art div > span { grid-column: 2; }
   .pill { padding: 4px 8px; }
   .chart { height: 160px; }
-  .bottom-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-top: 1px solid var(--border); }
-  .bottom-nav button { border: 0; background: none; display: grid; justify-items: center; gap: 2px; padding: 6px 2px; font-size: 10px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); border-radius: 10px; cursor: pointer; transition: color .2s, transform .15s var(--ease); min-height: 48px; }
-  .bottom-nav button svg { width: 21px; height: 21px; }
-  .bottom-nav button[aria-selected="true"] { color: var(--accent); }
-  .bottom-nav button:active { transform: scale(.92); }
   .ob { border-radius: 18px; }
   .ob-body { padding: 16px; }
   .ob-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
@@ -567,6 +584,40 @@ tbody tr:hover { background: var(--surface-2); }
   <section class="view" id="view-tokens" aria-labelledby="tiDetailTitle">
     <div class="page-head"><h1 id="tiDetailTitle" tabindex="-1" data-i18n="tiTitle">Token Intelligence</h1><button class="btn sm" id="tiBack" type="button" data-i18n="tiBack">Back to Overview</button></div>
     <div id="tiDetailsMount"></div>
+  </section>
+
+  <section class="view" id="view-models" role="tabpanel" aria-labelledby="tab-models">
+    <div class="page-head">
+      <div><h1 data-i18n="mhTitle">AI Model Hub</h1><p data-i18n="mhIntro">Run one text request against an operator-configured model.</p></div>
+      <button class="btn sm" type="button" id="mhRefresh" data-i18n="refresh">Refresh</button>
+    </div>
+    <aside class="mh-banner">
+      <b data-i18n="mhExperimental">Experimental · text only</b>
+      <p data-i18n="mhBoundary">Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.</p>
+    </aside>
+    <div class="mh-grid">
+      <div class="card">
+        <h2 data-i18n="mhPlayground">Text playground</h2>
+        <form id="mhForm" class="mh-form" autocomplete="off">
+          <label><span data-i18n="mhModel">Configured model</span><select id="mhModel" class="input" required disabled></select></label>
+          <label><span data-i18n="mhPrompt">Prompt</span><textarea id="mhPrompt" class="input" autocomplete="off" spellcheck="false" maxlength="8192" required disabled aria-describedby="mhInputHelp mhInputCount"></textarea></label>
+          <div class="row"><small id="mhInputHelp" class="muted" data-i18n="mhInputHelp">The selected provider receives your prompt; do not enter credentials.</small><small id="mhInputCount" class="muted mono"></small></div>
+          <div class="row"><button id="mhSubmit" class="btn primary" type="submit" disabled data-i18n="mhSubmit">Send to provider</button><button id="mhStop" class="btn ghost" type="button" hidden data-i18n="mhStop">Stop waiting</button></div>
+          <p id="mhState" class="mh-state muted" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+      <div class="card">
+        <h2 data-i18n="mhResult">Provider response</h2>
+        <pre class="mh-response" id="mhResponse" tabindex="0" aria-live="polite"></pre>
+        <div class="kv mh-facts" hidden id="mhFacts">
+          <div><span data-i18n="mhActual">Actual model</span><b id="mhActual"></b></div>
+          <div><span data-i18n="mhAttempt">Attempt ID</span><b id="mhAttempt"></b></div>
+          <div><span data-i18n="tiInput">Input tokens</span><b id="mhInputTokens"></b></div>
+          <div><span data-i18n="tiOutput">Output tokens</span><b id="mhOutputTokens"></b></div>
+          <div><span data-i18n="tiTotal">Observed total</span><b id="mhTotalTokens"></b></div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- Servers -->
@@ -816,6 +867,18 @@ const I18N = {
     transport: 'Transport', ping: 'Ping', toolsN: 'Tools', nextRetry: 'retry in {s}s', reconnected: 'Reconnected {id}', reconnectFail: 'Reconnect failed',
     authRequired: 'This gateway needs an API key.', setKey: 'Set key', perMin: '/min', nothing: '—', serverCount: '{a}/{b} online',
     loadErr: 'Failed to load: {e}', truncated: 'showing first {n}',
+    tabModels: 'Model Hub', mhTitle: 'AI Model Hub', mhIntro: 'Run one text request against an operator-configured model.',
+    mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
+    mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
+    mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
+    mhNoModel: 'Select a model', mhNoResult: 'The response will appear here.', mhLoading: 'Checking configured models…', mhReady: 'Only models allowed for this Gateway credential are listed.',
+    mhDemo: 'Model calls are disabled in this public demo.', mhNoKey: 'Connect with an authorized Gateway API key first.',
+    mhUnavailable: 'Model Hub is not available on this gateway.', mhDenied: 'This credential is not authorized to use Model Hub.',
+    mhNoModels: 'No configured text models are available to this credential.', mhListError: 'Could not load models. Refresh to try again.',
+    mhInvalid: 'Enter a non-empty prompt within 8,192 UTF-8 bytes.', mhWaiting: 'Waiting for the provider…', mhDone: 'Response received.',
+    mhIncomplete: 'The provider returned an incomplete response. Reported usage is shown where available.',
+    mhNotDispatched: 'The gateway did not dispatch this request.', mhFailed: 'The provider reported a failure. The request was not retried.',
+    mhUnknownOutcome: 'No confirmed result. The request may still run or incur charges. It was not retried.',
     tiTitle: 'Token Intelligence', tiCoverage: 'Observed model usage only. Unknown or unobserved values are not counted as zero.',
     tiCustom: 'Custom', tiAgent: 'Agent ID', tiProvider: 'Provider', tiModel: 'Model', tiSession: 'Session ID', tiTenant: 'Workspace ID', tiLocalDropped: 'Events dropped by this instance since startup',
     tiFrom: 'From (local time)', tiUntil: 'To (local time)', tiApply: 'Apply filters', tiDetails: 'View token usage details', tiBack: 'Back to Overview', tiBreakdown: 'Breakdown and data sources',
@@ -876,6 +939,18 @@ const I18N = {
     transport: '传输', ping: '延迟', toolsN: '工具', nextRetry: '{s} 秒后重试', reconnected: '已重新连接 {id}', reconnectFail: '重新连接失败',
     authRequired: '此网关需要 API 密钥。', setKey: '设置密钥', perMin: '/分', nothing: '—', serverCount: '{a}/{b} 在线',
     loadErr: '加载失败：{e}', truncated: '仅显示前 {n} 个',
+    tabModels: '模型', mhTitle: 'AI 模型中心', mhIntro: '向运维人员配置的模型发送单轮文本请求。',
+    mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
+    mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
+    mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
+    mhNoModel: '请选择模型', mhNoResult: '响应将在这里显示。', mhLoading: '正在检查已配置模型…', mhReady: '仅显示当前网关凭据有权使用的模型。',
+    mhDemo: '公开演示不支持模型调用。', mhNoKey: '请先使用已授权的网关 API 密钥连接。',
+    mhUnavailable: '此网关未提供 AI 模型中心。', mhDenied: '此凭据没有使用 AI 模型中心的权限。',
+    mhNoModels: '当前凭据没有可用的文本模型。', mhListError: '无法加载模型。可点击刷新重试。',
+    mhInvalid: '请输入非空且不超过 8,192 个 UTF-8 字节的提示词。', mhWaiting: '正在等待供应商响应…', mhDone: '已收到响应。',
+    mhIncomplete: '供应商返回了不完整的响应。仅显示供应商已报告的用量。',
+    mhNotDispatched: '网关未发送此请求。', mhFailed: '供应商报告请求失败。系统没有重试。',
+    mhUnknownOutcome: '未确认结果。请求仍可能执行或产生费用。系统没有重试。',
     tiTitle: 'Token 用量洞察', tiCoverage: '仅统计已观测用量。未知或不可观测的值不按零计入。',
     tiCustom: '自定义', tiAgent: 'Agent ID', tiProvider: '供应商', tiModel: '模型', tiSession: '会话 ID', tiTenant: '工作区 ID', tiLocalDropped: '当前实例启动后丢失的事件',
     tiFrom: '开始（本地时间）', tiUntil: '结束（本地时间）', tiApply: '应用筛选', tiDetails: '查看 Token 用量详情', tiBack: '返回概览', tiBreakdown: '分类统计与数据来源',
@@ -931,6 +1006,7 @@ const ICON = {
   history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
   config: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
   connect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 15l6-6M10.5 6.5l1.8-1.8a4 4 0 0 1 5.7 5.7l-1.8 1.8M13.5 17.5l-1.8 1.8a4 4 0 0 1-5.7-5.7l1.8-1.8"/></svg>',
+  models: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/><path d="M9 12h6m-3-3v6"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -991,7 +1067,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 // ─── API ─────────────────────────────────────────────────────────────────────
 function getKey() { try { return sessionStorage.getItem(LS.key) || store.get(LS.key) || ''; } catch { return store.get(LS.key) || ''; } }
 function setKey(key, remember) {
-  tiReset();
+  tiReset(); mhReset();
   try { sessionStorage.removeItem(LS.key); } catch {}
   store.del(LS.key);
   if (!key) return;
@@ -1031,7 +1107,7 @@ const state = {
 };
 
 // ─── Navigation ──────────────────────────────────────────────────────────────
-const VIEWS = ['overview', 'servers', 'playground', 'history', 'ops', 'config', 'connect'];
+const VIEWS = ['overview', 'servers', 'playground', 'models', 'history', 'ops', 'config', 'connect'];
 function buildNav() {
   const tabs = $('#tabs'), bottom = $('#bottomNav');
   tabs.querySelectorAll('.tab').forEach((b) => b.remove());
@@ -1045,18 +1121,22 @@ function buildNav() {
     tabs.append(a);
     const b = document.createElement('button');
     b.type = 'button'; b.role = 'tab'; b.dataset.view = v;
-    b.innerHTML = ICON[v] + `<span>${esc(label)}</span>`;
+    b.setAttribute('aria-controls', `view-${v}`);
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.innerHTML = ICON[v] + `<span>${esc(v === 'models' && lang !== 'zh' ? 'AI' : label)}</span>`;
     bottom.append(b);
   }
   $$('[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
-  tabs.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
-    const v = VIEWS[(i + VIEWS.length) % VIEWS.length];
-    go(v); $(`#tab-${v}`).focus();
-  });
   markNav();
 }
+for (const nav of [$('#tabs'), $('#bottomNav')]) nav.addEventListener('keydown', (e) => {
+  if (!['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
+  e.preventDefault();
+  const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
+  const v = e.key === 'Home' ? VIEWS[0] : e.key === 'End' ? VIEWS.at(-1) : VIEWS[(i + VIEWS.length) % VIEWS.length];
+  go(v); $(`[data-view="${v}"]`, nav).focus();
+});
 function markNav() {
   $$('[data-view]').forEach((b) => {
     const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view);
@@ -1084,6 +1164,7 @@ function go(view, push = true) {
   if (view === 'playground') renderPlayground($('#pgMain'), 'main');
   if (view === 'history') loadHistory();
   if (view === 'ops') loadOpsConsole();
+  if (view === 'models') mhLoad();
   if (view === 'config') loadConfigEditor();
   if (view === 'connect') { renderSnippets($('#connectCard'), 'main'); loadSecurity(); }
   if (view === 'overview') requestAnimationFrame(renderCharts);
@@ -1750,8 +1831,112 @@ $('#tiFilters').addEventListener('submit', (e) => { e.preventDefault(); tiApply(
 $('#tiOpen').addEventListener('click', () => { tiFocusTarget = '#tiDetailTitle'; go('tokens'); });
 $('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('overview'); });
 window.addEventListener('storage', (event) => {
-  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); }
+  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); if (state.view === 'models') mhLoad(); }
 });
+
+// ─── AI Model Hub (experimental, operator-configured text only) ───────────────
+const MH_MAX_BYTES = 8192;
+const mh = { models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
+const mhEncoder = new TextEncoder();
+const mhWarn = new Set(['mhUnknownOutcome','mhDenied','mhListError','mhInvalid','mhIncomplete','mhNotDispatched','mhFailed']);
+function mhText(id, value) { $(id).textContent = value; }
+function mhAttempt(value) { return typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value) ? value : null; }
+function mhRender() {
+  const size = mhEncoder.encode($('#mhPrompt').value).byteLength;
+  const available = !!mh.models.length && !mh.listCall && !mh.request;
+  if ($('#mhModel').options.length) $('#mhModel').options[0].textContent = t('mhNoModel');
+  $('#mhModel').disabled = $('#mhPrompt').disabled = !available;
+  $('#mhSubmit').disabled = !available || !$('#mhModel').value || !$('#mhPrompt').value.trim() || size > MH_MAX_BYTES;
+  $('#mhRefresh').disabled = !!(mh.listCall || mh.request) || !!window.__MCP_GATEWAY_DEMO__;
+  $('#mhStop').hidden = !mh.request;
+  $('#mhState').dataset.kind = mhWarn.has(mh.status) ? 'warning' : 'info';
+  mhText('#mhState', t(mh.status));
+  mhText('#mhInputCount', `${size}/${MH_MAX_BYTES} B`);
+  mhText('#mhResponse', mh.result?.text ?? t('mhNoResult'));
+  $('#mhFacts').hidden = !mh.result;
+  if (!mh.result) return;
+  mhText('#mhActual', mh.result.actualModel ?? t('tiUnknown'));
+  mhText('#mhAttempt', mh.result.attemptId ?? t('tiUnknown'));
+  for (const [id, field] of [['#mhInputTokens','inputTokens'], ['#mhOutputTokens','outputTokens'], ['#mhTotalTokens','totalTokens']]) {
+    const n = mh.result.usage?.[field];
+    mhText(id, Number.isSafeInteger(n) && n >= 0 ? new Intl.NumberFormat(lang).format(n) : t('tiUnknown'));
+  }
+}
+function mhReset() {
+  mh.listCall?.abort(); mh.request?.abort();
+  mh.listCall = mh.request = null;
+  mh.models = []; mh.result = null; mh.status = 'mhNoKey'; mh.dirty = true;
+  $('#mhPrompt').value = ''; $('#mhModel').replaceChildren(); mhRender();
+}
+async function mhLoad() {
+  if (mh.listCall || mh.request) return;
+  mh.dirty = false;
+  const selected = $('#mhModel').value;
+  mh.models = [];
+  $('#mhModel').replaceChildren();
+  if (window.__MCP_GATEWAY_DEMO__ || !getKey()) {
+    mh.status = window.__MCP_GATEWAY_DEMO__ ? 'mhDemo' : 'mhNoKey'; mhRender(); return;
+  }
+  const op = new AbortController();
+  const timeout = setTimeout(() => op.abort(), 8000);
+  mh.listCall = op; mh.status = 'mhLoading'; mhRender();
+  try {
+    const body = await api('/ai/models', { redirect:'error', signal:op.signal });
+    if (mh.listCall !== op) return;
+    if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
+    mh.models = [...new Set(body.models.slice(0, 256).filter(m => m?.provider === 'openai' && m.verification === 'operator-configured'
+      && Array.isArray(m.modalities) && m.modalities.includes('text') && typeof m.id === 'string' && m.id.length <= 128 && m.id.length > 0).map(m => m.id))];
+    mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
+    const nodes = [new Option(t('mhNoModel'), '')];
+    for (const id of mh.models) nodes.push(new Option(id, id));
+    $('#mhModel').replaceChildren(...nodes);
+    $('#mhModel').value = mh.models.includes(selected) ? selected : mh.models.length === 1 ? mh.models[0] : '';
+  } catch (e) {
+    if (mh.listCall === op) mh.status = e.status === 401 || e.status === 403 ? 'mhDenied' : e.status === 404 ? 'mhUnavailable' : 'mhListError';
+  } finally {
+    clearTimeout(timeout);
+    if (mh.listCall === op) { mh.listCall = null; mhRender(); }
+  }
+}
+async function mhSend(event) {
+  event.preventDefault();
+  const model = $('#mhModel').value, input = $('#mhPrompt').value;
+  if (window.__MCP_GATEWAY_DEMO__ || !getKey() || mh.request || mh.listCall || !mh.models.includes(model)) return;
+  if (!input.trim() || mhEncoder.encode(input).byteLength > MH_MAX_BYTES) { mh.status = 'mhInvalid'; mhRender(); return; }
+  const op = new AbortController();
+  const timeout = setTimeout(() => op.abort(), 90000);
+  mh.request = op; mh.status = 'mhWaiting'; mh.result = null; mhRender();
+  try {
+    const body = await api('/ai/inference', { method:'POST', redirect:'error', signal:op.signal, headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({provider:'openai',model,input}) });
+    if (mh.request !== op) return;
+    if (body?.provider !== 'openai' || body.requestedModel !== model || typeof body.text !== 'string' ||
+      !['completed','incomplete'].includes(body.status)) {
+      mh.status = 'mhUnknownOutcome'; return;
+    }
+    mh.result = {text:body.text, actualModel:typeof body.actualModel === 'string' ? body.actualModel : null,
+      usage:body.usage, attemptId:mhAttempt(body.attemptId)};
+    mh.status = body.status === 'incomplete' ? 'mhIncomplete' : 'mhDone';
+  } catch (e) {
+    if (mh.request !== op) return;
+    if (e.status === 401 || e.status === 403) mh.status = 'mhDenied';
+    else if (e.status === 404) mh.status = 'mhUnavailable';
+    else if (e.body?.status === 'not-dispatched') mh.status = 'mhNotDispatched';
+    else {
+      mh.status = e.body?.status === 'failed' ? 'mhFailed' : 'mhUnknownOutcome';
+      const attemptId = mhAttempt(e.body?.attemptId);
+      if (attemptId) mh.result = {actualModel:null,usage:e.body.status === 'failed' ? e.body.usage : null,attemptId};
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (mh.request === op) { mh.request = null; mhRender(); }
+  }
+}
+$('#mhRefresh').addEventListener('click', mhLoad);
+$('#mhForm').addEventListener('submit', mhSend);
+$('#mhPrompt').addEventListener('input', mhRender);
+$('#mhModel').addEventListener('change', mhRender);
+$('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
 
 // ─── Overview rendering ──────────────────────────────────────────────────────
 function kpiCard(id, label, sub) {
@@ -2433,7 +2618,7 @@ function renderSecurity() {
 $('#langBtn').addEventListener('click', () => transition(() => {
   lang = lang === 'zh' ? 'en' : 'zh';
   store.set(LS.lang, lang);
-  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender();
+  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender();
   if (state.servers.length) renderServers();
   delete $('#pgMain').dataset.built; delete $('#obPg').dataset.built;
   if (state.view === 'playground') renderPlayground($('#pgMain'), 'main');
@@ -2454,6 +2639,7 @@ async function reloadAll() {
   if (state.auth !== 'needed') state.auth = 'ok';
   updateLive();
   startLive(); tiSchedule();
+  if (state.view === 'models' && mh.dirty) mhLoad();
   if (state.view === 'playground') { delete $('#pgMain').dataset.built; renderPlayground($('#pgMain'), 'main'); }
   if (state.view === 'history') loadHistory();
 }
