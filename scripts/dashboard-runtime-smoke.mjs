@@ -164,6 +164,34 @@ try {
     await page.close();
     console.log(mode+': CSP, invalid key, real sign in, protected switch, reload, sign out, mobile');
   }
+  {
+    const page=await newPage(), requests={authorization:'Bearer '+op,'content-type':'application/json'};
+    await page.goto(base+'/dashboard#config');
+    await open(page);
+    await enter(page,op);
+    await status(page,'AUTHENTICATED');
+    await page.waitForFunction(()=>!document.querySelector('#cfApply').disabled && Boolean(document.querySelector('#cf-log')));
+    await page.locator('#cf-log').selectOption('debug');
+    const configUrl=base+'/api/v1/admin/config';
+    const current=await fetch(configUrl,{headers:requests});
+    const {config:settings}=await current.json();
+    const pendingDialog=page.waitForEvent('dialog');
+    const click=page.locator('#cfApply').click();
+    const dialog=await pendingDialog;
+    try {
+      const newer=await fetch(configUrl,{method:'PUT',headers:{...requests,'If-Match':current.headers.get('etag')},
+        body:JSON.stringify({...settings,logLevel:'warn'})});
+      assert.equal(newer.status,200);
+    } finally { await dialog.accept(); }
+    await click;
+    await page.locator('#cfResult').getByText(/Your draft was not saved/).waitFor();
+    assert.equal(await page.locator('#cf-log').inputValue(),'debug');
+    assert(await page.locator('#cfApply').isDisabled());
+    await page.locator('#cfReadLatest').click();
+    await page.waitForFunction(()=>document.querySelector('#cf-log')?.value==='warn' && !document.querySelector('#cfApply').disabled);
+    await page.close();
+    console.log('Configuration revision: real browser prevented an intervening live change from being overwritten.');
+  }
   variant('broken-feature');
   const fail=await newPage();
   await fail.goto(base+'/dashboard');
