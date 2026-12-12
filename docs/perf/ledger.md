@@ -6,6 +6,12 @@ criterion. Compare compiler, startup, crypto, storage, protocol, scheduler
 and strict end-to-end workloads separately. Never multiply local speedups
 to infer system speedup.
 
+## Phase XXVII offline history
+
+[Signed continuation and exact replay](../v18/admission-history-v3.md) covers
+1,024 and 2,048 V2 checkpoint fixtures and a separate 10,000-record V3 history.
+The latter has no execution or activation path.
+
 ## Contribution contract
 
 1. Scan the current repository and pin both baseline and candidate commits.
