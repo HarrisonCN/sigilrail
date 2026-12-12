@@ -21,6 +21,8 @@ export type ProviderSettings = z.infer<typeof providerSettings>;
 export const ModelHubSchema = z.object({
   /** Optional, read-only SDK-compatible model catalog; not a new inference or credential surface. */
   openaiCompatibleCatalog: z.literal(true).optional(),
+  /** Separate opt-in for bounded, synchronous text POSTs on the SDK surface. */
+  openaiCompatibleInference: z.literal(true).optional(),
   openai: providerSettings.optional(),
   anthropic: providerSettings.optional(),
   gemini: providerSettings.extend({ models: z.array(z.string().regex(geminiModelId)).min(1).max(16).refine(unique) }).optional(),
@@ -42,6 +44,9 @@ export const ModelHubSchema = z.object({
     }).strict(),
   ]).optional(),
 }).strict().superRefine((hub, ctx) => {
+  if (hub.openaiCompatibleInference && !hub.openaiCompatibleCatalog) {
+    ctx.addIssue({code:'custom', path:['openaiCompatibleInference'], message:'Requires the SDK-compatible catalog'});
+  }
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });
   const refs = providers.flatMap(([, c]) => c.apiKeyEnv ? [c.apiKeyEnv] : []);

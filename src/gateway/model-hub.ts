@@ -12,6 +12,7 @@ import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
 import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
+import type { SdkInference } from './omnigate-inference.js';
 
 interface ModelHubContext {
   config(): GatewayConfig;
@@ -25,6 +26,12 @@ interface ModelHubContext {
 
 /** Reject an explicitly configured exposure before MCP peers are started or changed. */
 export function assertModelHubSecretIsolation(config: GatewayConfig, servers: readonly McpServerConfig[] = config.servers): void {
+  // Express accepts route patterns as well as literal mount paths. Reserve the SDK namespace
+  // without changing the existing bridge's behavior for any configuration not opting in.
+  if (config.modelHub?.openaiCompatibleInference &&
+    ((config.openai?.path ?? '/openai/v1') !== '/openai/v1' || (config.mcp?.path ?? '/mcp') !== '/mcp')) {
+    throw new Error('SDK model inference requires the default OpenAI bridge and MCP mount paths');
+  }
   const management = config.modelHub?.credentialManagement;
   const masterRef = management?.mode === 'encrypted-local' ? management.masterKeyEnv : undefined;
   if (masterRef && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
@@ -55,7 +62,8 @@ function blocksModelHub(c: GatewayConfig): boolean {
       c.agentIdentity || c.controlPlane || c.plugins?.length || c.state?.store === 'redis');
 }
 
-export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router): Router {
+export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
+  sdkHandlers?: typeof import('./omnigate-inference.js')): Router {
   const router = Router();
   const vaultWriteAttempts: number[] = [];
   let managementLimit = 4096;
@@ -366,15 +374,18 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router):
       renderDiscovery(res, snapshot);
     });
 
-  router.post('/inference', enabled, ctx.authenticate, access, rate, readInput, ctx.admit, resolveKey, ctx.authenticate, access, async (req, res) => {
+  const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
     if (res.destroyed) return;
     const parsed = ModelInferenceSchema.safeParse(req.body);
     if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     const { provider, model } = parsed.data;
-    const current = settings()?.[provider];
+    const config = settings();
+    if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
+    const current = config?.[provider];
     if (!current || !canUse(req, current.clientIds) || !current.models.includes(model)) {
+      if (sdk) return sdkHandlers!.sdkError(res, 404, 'model_not_found', 'Model alias not found');
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
     // Managed keys are resolved after final authentication, synchronously with dispatch.
@@ -385,6 +396,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router):
         ? ctx.managedCredentials?.read(provider)?.secret
         : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
     } catch { return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' }); }
+    if (sdk && !current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
     if (!acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity', status: 'not-dispatched' });
@@ -404,6 +416,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router):
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
       source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status });
     if (res.destroyed) return;
+    if (sdk) return sdkHandlers!.sdkResult(sdk, res, parsed.data, outcome, secret, attemptId, timeout.aborted);
     if (outcome.status === 'unknown') return void res.status(timeout.aborted ? 504 : 502)
       .json({ error: 'provider-outcome-unknown', provider, attemptId, status: 'unknown' });
     if (outcome.status === 'failed') return void res.status(502)
@@ -411,6 +424,33 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router):
     res.json({ ...outcome, text: outcome.text.replaceAll(secret, '[REDACTED]'),
       actualModel: outcome.actualModel?.includes(secret) ? null : outcome.actualModel,
       provider, attemptId });
-  });
+  };
+  router.post('/inference', enabled, ctx.authenticate, access, rate, readInput, ctx.admit, resolveKey,
+    ctx.authenticate, access, dispatch());
+
+  if (sdkCatalog && sdkHandlers) {
+    const {sdkInput, sdkError} = sdkHandlers;
+    const sdkEnabled: RequestHandler = (_req, res, next) => {
+      res.set({'Cache-Control':'no-store', 'x-should-retry':'false'});
+      if (!settings()?.openaiCompatibleInference) return sdkError(res, 404, 'not_found', 'Model inference is unavailable');
+      next();
+    };
+    const decodeSdk = (kind: SdkInference): RequestHandler => (req, res, next) => {
+      const input = sdkInput(kind, req.body);
+      // Every unsupported option is rejected before resolving credentials or submitting upstream.
+      if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
+        'Only one non-streaming user text input and an exact model alias are supported');
+      const connection = settings()?.[input.provider];
+      if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(input.model)) {
+        return sdkError(res, 404, 'model_not_found', 'Model alias not found');
+      }
+      req.body = input;
+      next();
+    };
+    for (const [path, kind] of [['/chat/completions','chat'], ['/responses','responses']] as const) {
+      sdkCatalog.post(path, sdkEnabled, enabled, ctx.authenticate, access, rate, readInput, decodeSdk(kind), ctx.admit,
+        resolveKey, ctx.authenticate, access, dispatch(kind));
+    }
+  }
   return router;
 }
