@@ -257,30 +257,55 @@ memory and encrypted management are mutually exclusive.
 | Per-provider calls | Pinned contract fixtures only; no verified live account or paid call |
 | Independent rollback protection, KMS, unattended master-key rotation | Not implemented |
 
-## Optional OpenAI model observations (environment credential only)
+## Provider model discovery
 
-For the existing local, opt-in OpenAI preview, an authorized OpenAI model
-caller may explicitly refresh observations with
-`POST /api/v1/ai/models/discovery/openai` (empty body, no query parameters).
-The Gateway makes one read-only request to the
-[official OpenAI List models endpoint](https://developers.openai.com/api/reference/resources/models/methods/list)
-and returns only matches with the operator's exact model allowlist. It does not
-report upstream ownership metadata, infer model capabilities, change the
-allowlist, or verify that a model can actually be invoked. No inference is
-performed. Discovery is not supported with managed credentials (memory or encrypted)
-or with other providers in this slice.
+A configured model allowlist is a Gateway authorization decision, not a supplier
+catalog. For configured slots, the Dashboard **Model Hub → Provider keys**
+section offers **Verify connection and list models** after saving a managed key.
+It makes read-only metadata requests, never inference requests. Saving a key does
+not verify it; a successful listing verifies access to that catalog, not model
+inference, account balance, pricing or broader permissions.
 
-`GET /api/v1/ai/models/discovery/openai` reads the existing process-local
-observation without calling the provider. A snapshot expires after 60 seconds
-and is not served if the environment key or exact model allowlist changes. Unchecked
-or expired results return `status: "unchecked"`; a verified list with no exact
-matches returns `status: "listed"` and an empty array. A failed manual refresh
-clears the previous observation. A listing is informational, never an entitlement
-or authorization decision. Keep using `GET /api/v1/ai/models` for the
-operator-configured inference allowlist.
+| Provider | Catalog source |
+| --- | --- |
+| OpenAI | [List models](https://developers.openai.com/api/reference/resources/models/methods/list) |
+| Anthropic | [List models](https://platform.claude.com/docs/en/api/models/list) |
+| Gemini | [List models](https://aistudio.google.com/api-reference/models/list-models) |
+| xAI | [Official REST contract, GET /v1/models](https://api.x.ai/docs/) |
+| DeepSeek | [List models](https://api-docs.deepseek.com/api/list-models/) |
+| Kimi | [List models](https://platform.kimi.ai/docs/api/list-models) |
+| Qwen | Manual; the [Model Studio list API](https://help.aliyun.com/en/model-studio/list-models) may require a distinct region/workspace endpoint, not configured by this preview |
+| Z.ai | Manual; no documented listing for the configured connection is integrated |
 
-Refreshes do not follow redirects, forward provider messages, or automatically
-retry. They share the preview's outbound request limit, with at most one
-discovery refresh active at a time; requests have a five-second maximum deadline,
-a 256 KiB decoded body bound, and a 2,048-entry limit. OpenAI currently documents
-a single list response. The Gateway does not synthesize upstream paging.
+`POST /api/v1/ai/models/discovery/{provider}` (empty body, no query) refreshes
+the observation. `GET` at the same path reads only the cached result. An
+authorized named caller sees the exact intersection with that slot's configured
+model allowlist. For a managed slot, its authorized credential manager can see
+the bounded inventory and which IDs are configured, and may query
+`?search=model-id&offset=0&limit=12` on GET. These endpoints are not available
+to delegated SI Keys. The Dashboard exposes managed slots only; the direct API
+also supports a configured environment credential. The fixed eight-provider
+registry still has one configured slot per provider.
+
+Snapshots expire after 60 seconds by default; per-provider
+`discoveryCacheSeconds` accepts 5–300 seconds. A snapshot only applies to the
+current credential, managed revision and configuration. It is not retained
+after restart, or served after an explicit refresh fails. An empty successful
+list is distinct from an unchecked or expired list. A manual slot shows
+operator-configured IDs, with no outbound request or verification claim. Known
+catalog failures are sanitized; `payment-required` is an HTTP status, not
+verification of account balance.
+
+Refreshes never follow redirects, forward provider messages, automatically
+retry, or build a destination from request input. They share the preview's
+existing attempt budget: one discovery refresh at a time, at most three pages
+(Anthropic/Gemini), at most five seconds total, 256 KiB per response, and at
+most 2,048 rows. Each page consumes its own outbound attempt. A bounded stop
+reports a partial list, not proof of absence. Provider capabilities, entitlement
+and pricing are not inferred, and discovery never changes `GET /api/v1/ai/models`,
+SDK aliases or the dispatch authorization decision.
+
+The Gateway and browser checks use an isolated metadata HTTP fixture. They
+verify credential isolation, saving, listing, search and pagination, denial of
+an unconfigured model, and invalidation on rotation/removal. Live provider
+accounts and paid inference are not used in that validation.
