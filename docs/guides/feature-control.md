@@ -92,3 +92,27 @@ control plane, or distributed fencing. The HMAC binds the path: do not move the
 database or rotate its key by replacing either under a running process. No automatic
 migration is performed. To revert to deployment ownership, restart without the CLI
 flag; preserve the database and key if the setting may be needed later.
+
+### Restore a retained revision in the Dashboard
+
+For an explicitly delegated durable Prometheus setting, Feature Control lists
+retained revisions with a value different from the effective setting. Select a
+revision, preview the actual change, and confirm. This creates a new revision;
+it never rewinds the database, resets its history or alters deployment YAML.
+Preview and apply both validate the active configuration revision and ownership.
+Expired history, changed state, lost store health or a newly deployment-owned
+setting blocks the operation. The history is capped at 64 entries; this is not
+a whole-file backup/restore feature.
+
+The same existing `/preview` and `/apply` endpoints accept
+`{feature:"prometheus-export", revision, restoreRevision:0}` as an alternative
+to a direct `enabled` change. They reject ambiguous requests containing both.
+The snapshot includes eligible `managed.restorable` metadata only when enabled
+for the current local operator. The established config audit event identifies
+the restored revision; the durable store still records the new setting and
+actor under the existing authenticated format.
+
+This first ZERO-CONFIG slice is limited to the currently delegated setting.
+First-run administrator provisioning, Windows durable storage, general field
+ownership, secure backups, Provider and SI Key initialization, and browser
+budget configuration are not enabled by this feature.

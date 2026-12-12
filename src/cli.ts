@@ -21,6 +21,7 @@ import { randomBytes } from 'crypto';
 import { hashApiKey } from './auth/middleware.js';
 import { securityWarnings } from './security/posture.js';
 import { nodeVersionError } from './utils/node-check.js';
+import { UnsupportedModelHubStoragePlatform } from './secrets/model-hub-storage-platform.js';
 
 // 6.0: Node.js 22+ only.
 const nodeErr = nodeVersionError();
@@ -55,8 +56,9 @@ program.command('init-model-hub-vault')
       const store = await EncryptedModelHubCredentials.open(cfg.modelHub, true);
       store.clear();
       console.log('Initialized encrypted Model Hub credential store');
-    } catch {
-      console.error('Could not initialize a new Model Hub credential store; check configuration, key and private directory. Existing files are not overwritten.');
+    } catch (error) {
+      if (error instanceof UnsupportedModelHubStoragePlatform) console.error(error.message);
+      else console.error('Could not initialize a new Model Hub credential store; check configuration, key and private directory. Existing files are not overwritten.');
       process.exitCode = 1;
     }
   });
@@ -73,8 +75,9 @@ program.command('init-universal-model-keys')
       const {UniversalModelKeys} = await import('./secrets/universal-model-keys.js');
       UniversalModelKeys.open(cfg.modelHub.universalKeys,true).clear();
       console.log('Initialized Universal Model Key store');
-    } catch {
-      console.error('Could not initialize a new Universal Model Key store; check configuration, key and private directory. Existing files are not overwritten.');
+    } catch (error) {
+      if (error instanceof UnsupportedModelHubStoragePlatform) console.error(error.message);
+      else console.error('Could not initialize a new Universal Model Key store; check configuration, key and private directory. Existing files are not overwritten.');
       process.exitCode = 1;
     }
   });

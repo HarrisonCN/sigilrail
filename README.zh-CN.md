@@ -62,7 +62,7 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 [Dashboard 登录与 Windows 排查](docs/guides/dashboard-runtime.md)说明 Gateway 密钥、锁定和脱敏 CSP 诊断。
 
-可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供单轮、非流式 Chat Completions 和 Responses。 可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥并导出接入配置。
+可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供单轮、非流式 Chat Completions 和 Responses。 可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥、持久化暂停或恢复状态，并导出接入配置。
 
 
 **需要 Node.js 24 或更新版本。** 在新目录操作。下面先让网关跑起来，不启动任何上游服务。
