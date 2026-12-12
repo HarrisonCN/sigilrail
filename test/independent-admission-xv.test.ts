@@ -579,6 +579,15 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       expect(graphqlCalls).toBe(1);
       expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
       expect(journal.admissionFloor()).toEqual(terminal);
+      if (mode === 'v2-live-reserved-group') {
+        await sleep(1100);
+        const burst = await Promise.all(Array.from({ length: 4 }, () => make('stock-graphql', structured, randomUUID())));
+        const replies = await Promise.all(burst.map(call => call()));
+        expect(replies.map(r => r.status)).toEqual([200, 200, 200, 200]);
+        expect(new Set(replies.map(r => r.headers.get('sigilrail-execution-id'))).size).toBe(4);
+        expect(graphqlCalls).toBe(5);
+        expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(journal.admissionFloor());
+      }
       if (reservedOutage) {
         const writer = bindTrustRequest(executionAdmissionClientRoots(adWriter!).endpoint);
         const reader = bindTrustRequest(executionAdmissionClientRoots(adReader!).endpoint);

@@ -15,9 +15,35 @@ const sameFloor = (a?: ExecutionAdmissionFloor, b?: ExecutionAdmissionFloor) =>
   a?.digest === b?.digest && a?.sequence === b?.sequence;
 
 /** A single Gateway's transient originals. An uncertain RPC requires explicit operator recovery. */
-export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecutionJournal, owner: OrderedAdmissionCoordinator) {
+export function bindGatewayOriginalGroup(submit: Submit, journal: Pick<WorkloadExecutionJournal, 'admissionFloor' | 'installAdmissionFloor'>, owner: OrderedAdmissionCoordinator) {
   const keys = new Set<string>();
   const pending: Slot[] = [];
+  type Waiter = { key: string; tenant: string; until: number; signal: AbortSignal; finish(granted: boolean): void };
+  const waiting: Waiter[] = [];
+  let previousTenant: string | undefined;
+  function grant(key: string) {
+    keys.add(key);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      keys.delete(key);
+      drainWaiters();
+    };
+  }
+  function drainWaiters() {
+    if (faulted) {
+      for (const waiter of waiting.splice(0)) waiter.finish(false);
+      return;
+    }
+    while (!running && keys.size < 2 && waiting.length) {
+      const other = waiting.findIndex(item => item.tenant !== previousTenant);
+      const waiter = waiting.splice(Math.max(other, 0), 1)[0]!;
+      const current = !waiter.signal.aborted && performance.now() < waiter.until;
+      if (current) previousTenant = waiter.tenant;
+      waiter.finish(current);
+    }
+  }
   let running = false, faulted = false, timer: NodeJS.Timeout | undefined;
   // Local conservative pacing only; Admission and Anchor retain their independent limits.
   // Timestamp at acknowledgement so time spent inside the peer is included.
@@ -68,14 +94,39 @@ export function bindGatewayOriginalGroup(submit: Submit, journal: WorkloadExecut
         slot.wait?.('refused');
         slot.reject(new Error('Original group unavailable'));
       }
-    } finally { running = false; release?.(); }
+    } finally { running = false; release?.(); drainWaiters(); }
   }
   return {
     faulted: () => faulted,
     reserve(key: string) {
       if (running || faulted || keys.has(key) || keys.size >= 2) return;
-      keys.add(key);
-      return () => { keys.delete(key); };
+      return grant(key);
+    },
+    reserveWhenReady(key: string, tenant: string, until: number, signal: AbortSignal) {
+      if (faulted || signal.aborted || !Number.isFinite(until) || performance.now() >= until ||
+          keys.has(key) || waiting.some(w => w.key === key)) return;
+      if (!running && keys.size < 2 && !waiting.length) {
+        previousTenant = tenant;
+        return grant(key);
+      }
+      // A singleton commit owns only one of the four original slots. Count actual
+      // owners so a spare slot can absorb a waiter without enlarging the batch.
+      if (keys.size + waiting.length >= 4) return;
+      return new Promise<(() => void) | undefined>(resolve => {
+        const remove = () => {
+          const index = waiting.indexOf(slot);
+          if (index >= 0) { waiting.splice(index, 1); slot.finish(false); }
+        };
+        const timer = setTimeout(remove, Math.max(1, Math.ceil(until - performance.now())));
+        timer.unref();
+        const slot = { key, tenant, until, signal, finish(granted: boolean) {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', remove);
+          resolve(granted ? grant(key) : undefined);
+        } };
+        waiting.push(slot);
+        signal.addEventListener('abort', remove, { once: true });
+      });
     },
     claim(claim: ExecutionAdmissionClaim, prior: ExecutionAdmissionFloor | undefined, gate: Gate) {
       return new Promise<GroupDecision>((resolve, reject) => {
