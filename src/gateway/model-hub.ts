@@ -571,6 +571,24 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const mutation = [enabled,ctx.authenticate,manage,rate,ctx.admit];
     router.post('/keys',...mutation,readManagement,ctx.authenticate,manage,writeBudget,mint(false));
     router.post('/keys/:id/rotate',...mutation,ctx.authenticate,manage,writeBudget,mint(true));
+    const setPaused = (paused:boolean):RequestHandler => (req,res)=>{
+      if (res.destroyed) return;
+      const id = idSchema.safeParse(req.params.id);
+      if (!id.success) return void res.status(404).json({error:'model-key-not-found'});
+      if (hasBody(req)) return void res.status(400).json({error:'invalid-model-key-request'});
+      const owner = (req as AuthedRequest).clientId!;
+      const binding = issuerVerifier(owner);
+      if (!binding) return void res.status(403).json({error:'model-key-management-denied'});
+      const available = new Set(catalog(req).map(row=>row.provider+'/'+row.id));
+      try {
+        const result = store.setPaused(owner,binding,id.data,paused,aliases=>aliases.every(alias=>available.has(alias)));
+        if (!result) return void res.status(404).json({error:'model-key-not-found'});
+        if (result==='updated') audit(id.data,paused ? 'Model API key paused' : 'Model API key resumed');
+        res.sendStatus(204);
+      } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
+    };
+    router.post('/keys/:id/pause',...mutation,ctx.authenticate,manage,writeBudget,setPaused(true));
+    router.post('/keys/:id/resume',...mutation,ctx.authenticate,manage,writeBudget,setPaused(false));
     router.delete('/keys/:id',...mutation,ctx.authenticate,manage,(req,res)=>{
       if (res.destroyed) return;
       const id = idSchema.safeParse(req.params.id);

@@ -659,6 +659,8 @@ tbody tr:hover { background: var(--surface-2); }
         <h2 data-i18n="ukGrant">Model permissions</h2>
         <form id="ukForm" class="mh-form" autocomplete="off">
           <label><span data-i18n="ukModels">Configured model aliases (select up to 16)</span><select id="ukModels" class="input" style="height:132px" multiple size="5" required></select></label>
+          <label><span data-i18n="ukName">Name (optional)</span><input id="ukName" class="input" type="text" maxlength="64"></label>
+          <label><span data-i18n="ukNote">Note (optional; do not enter secrets)</span><input id="ukNote" class="input" type="text" maxlength="200"></label>
           <button class="btn sm" id="ukSelectAll" type="button" disabled data-i18n="ukSelectAll">Select all available</button>
           <div class="grid two">
             <label><span data-i18n="ukExpiry">Valid for (minutes)</span><input id="ukExpiry" class="input" type="number" min="1" max="1440" value="60" required></label>
@@ -1169,6 +1171,10 @@ const I18N = {
     ukReady: "Ready. Model aliases are not proof of provider access.",
     ukFailure: "Could not confirm the action. Refresh before retrying.",
     ukEmpty: "No keys yet.",
+    ukName: "Name (optional)", ukNote: "Note (optional; do not enter secrets)",
+    ukPause: "Pause", ukResume: "Resume", ukPaused: "Paused",
+    ukConfirmPause: "Pause this key? Previously dispatched work may still complete.",
+    ukConfirmResume: "Resume this key under its current permissions?",
     ukRotate: "Rotate",
     ukRevoke: "Revoke",
     ukConfirmRotate: "Rotate this key and immediately invalidate the old secret?",
@@ -1331,6 +1337,10 @@ const I18N = {
     ukReady: "可操作。配置别名不代表供应商账户已获模型权限。",
     ukFailure: "无法确认操作结果。请刷新后再决定是否重试。",
     ukEmpty: "还没有密钥。",
+    ukName: "名称（可选）", ukNote: "备注（可选，请勿填写密钥）",
+    ukPause: "暂停", ukResume: "恢复", ukPaused: "已暂停",
+    ukConfirmPause: "暂停这把密钥？已发出的调用仍可能完成。",
+    ukConfirmResume: "按当前权限恢复这把密钥？",
     ukRotate: "轮换",
     ukRevoke: "吊销",
     ukConfirmRotate: "轮换密钥并立即使旧密钥失效？",
@@ -2592,7 +2602,7 @@ function ukRender() {
   const current = new Set(Array.from($('#ukModels').selectedOptions, e => e.value));
   $('#ukModels').replaceChildren(...uk.models.map(model => new Option(model,model,false,current.has(model))));
   const locked = !uk.ready || !!uk.op;
-  for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency']) $('#'+id).disabled = locked;
+  for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency','ukName','ukNote']) $('#'+id).disabled = locked;
   $('#ukRefresh').disabled = !!uk.op || !!window.__MCP_GATEWAY_DEMO__;
   $('#ukSelectAll').disabled = locked || !uk.models.length || uk.models.length>16;
   panel.replaceChildren();
@@ -2602,21 +2612,25 @@ function ukRender() {
   for (const key of uk.keys) {
     const row = document.createElement('li');
     const card = document.createElement('div'), label = document.createElement('b');
-    label.className = 'mono'; label.textContent = key.models.join(', ');
+    label.className = 'mono'; label.textContent = key.name || key.models.join(', ');
     label.style.overflowWrap = 'anywhere';
     const meta = document.createElement('p'); meta.className = 'muted';
     meta.textContent = key.expiresAt <= Date.now() ? t('ukExpired') :
       t('ukMetadata',{n:key.localAttempts,at:new Date(key.expiresAt).toLocaleString(lang)});
+    if (key.paused) meta.textContent += ' · ' + t('ukPaused');
     if (key.lastUsedAt) meta.textContent += ' · ' + t('ukLast',{at:new Date(key.lastUsedAt).toLocaleString(lang)});
     const observed = document.createElement('p'); observed.className='muted';
     observed.textContent=t('ukObserved',{n:Number.isSafeInteger(key.observedTokens)?key.observedTokens:t('tiUnknown'),u:key.unknownUsageAttempts ?? 0});
+    const details = document.createElement('p'); details.className='muted';
+    details.style.overflowWrap='anywhere';
+    details.textContent=[key.name ? key.models.join(', ') : '', key.note].filter(Boolean).join(' · ');
     const actions = document.createElement('div'); actions.className='row';
-    for (const mode of ['Rotate','Revoke']) {
+    for (const mode of [key.paused ? 'Resume' : 'Pause','Rotate','Revoke']) {
       const button = document.createElement('button'); button.className='btn sm'; button.type='button';
-      button.textContent=t('uk'+mode); button.disabled=locked || (mode==='Rotate' && key.expiresAt<=Date.now());
+      button.textContent=t('uk'+mode); button.disabled=locked || (mode!=='Revoke' && key.expiresAt<=Date.now());
       button.addEventListener('click',()=>ukMutate(mode,key)); actions.append(button);
     }
-    card.append(label,meta,observed,actions); row.append(card); panel.append(row);
+    card.append(label,details,meta,observed,actions); row.append(card); panel.append(row);
   }
   ukExport();
 }
@@ -2650,7 +2664,9 @@ function ukReadRows(list) {
   if (!Array.isArray(list?.keys) || list.keys.length>8) throw Error();
   return list.keys.filter(row=>ukId.test(row?.id ?? '') && Number.isSafeInteger(row?.expiresAt) &&
     Number.isSafeInteger(row?.localAttempts) && Array.isArray(row?.models) &&
-    row.models.length<=16 && row.models.every(m=>typeof m==='string' && ukAlias.test(m)));
+    (row.name===undefined || typeof row.name==='string' && row.name.length<=64) &&
+    (row.note===undefined || typeof row.note==='string' && row.note.length<=200) &&
+    (row.paused===undefined || row.paused===true) && row.models.length<=16 && row.models.every(m=>typeof m==='string' && ukAlias.test(m)));
 }
 async function ukLoad() {
   if (uk.op || state.view !== 'universal-keys') return;
@@ -2674,16 +2690,19 @@ async function ukMutate(mode,key) {
   if (key && !confirm(t('ukConfirm'+mode))) return;
   const models = key?.models ?? Array.from($('#ukModels').selectedOptions,e=>e.value);
   const grant = {models,ttlSeconds:60*Number($('#ukExpiry').value),rpm:Number($('#ukRpm').value),concurrency:Number($('#ukConcurrency').value)};
-  if (mode!=='Revoke' && (!models.length || models.length>16)) { ukStatus('ukFailure'); return; }
+  const name = $('#ukName').value.trim(), note = $('#ukNote').value.trim();
+  if (name) grant.name=name;
+  if (note) grant.note=note;
+  if (mode==='Create' && (!models.length || models.length>16)) { ukStatus('ukFailure'); return; }
   ukClear();
   const op = new AbortController(); uk.op=op; ukStatus('ukLoading'); ukRender();
-  const endpoint = '/ai/keys'+(key ? '/'+encodeURIComponent(key.id)+(mode==='Rotate'?'/rotate':''):'');
+  const endpoint = '/ai/keys'+(key ? '/'+encodeURIComponent(key.id)+(mode==='Revoke'?'':'/'+mode.toLowerCase()):'');
   const timer = setTimeout(()=>op.abort(),8000);
   try {
     const out = await api(endpoint,{redirect:'error',signal:op.signal,method:mode==='Revoke'?'DELETE':'POST',
       ...(mode==='Create'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(grant)}:{})});
     if (uk.op!==op) return;
-    if (mode!=='Revoke') {
+    if (mode==='Create' || mode==='Rotate') {
       if (!/^sk-si-[A-Za-z0-9_-]{43}$/.test(out?.apiKey ?? '')) throw Error();
       uk.secret=out.apiKey; $('#ukSecret').value=out.apiKey; $('#ukOnce').hidden=false;
       uk.timer=setTimeout(ukClear,60000);
