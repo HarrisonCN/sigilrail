@@ -14,12 +14,14 @@ import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
 import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
+import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference } from './omnigate-inference.js';
 
 interface ModelHubContext {
   config(): GatewayConfig;
   active(): boolean;
   managedCredentials?: ProviderCredentialStore;
+  tokenUsage?: TokenUsageLedger;
   keys?: {store:UniversalModelKeys; module:typeof import('../secrets/universal-model-keys.js');
     resolveClient(id: string): ReturnType<NonNullable<AuthMiddleware['resolveClient']>> | undefined;
     lockout(): LockoutTracker | undefined;
@@ -470,9 +472,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
     const onClose = () => disconnect.abort();
     res.once('close', onClose);
+    const signal = AbortSignal.any([disconnect.signal, timeout]);
+    const began = ctx.tokenUsage ? performance.now() : 0;
     const outcome = await textAdapters[provider].run(parsed.data, secret, {
       maxOutputTokens: current.maxOutputTokens ?? 1024,
-      signal: AbortSignal.any([disconnect.signal, timeout]),
+      signal,
     }).finally(() => {
       res.off('close', onClose);
       active--;
@@ -487,6 +491,24 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         const sum = usage.observedTokens+observed;
         usage.observedTokens = Number.isSafeInteger(sum) ? sum : null;
       }
+    }
+    if (ctx.tokenUsage) {
+      const status: TokenUsageEvent['status'] = outcome.status === 'completed' ? 'success'
+        : outcome.status === 'unknown' ? !signal.aborted ? 'unknown' : signal.reason === timeout.reason ? 'timeout' : 'cancelled'
+        : outcome.status;
+      // Neither provider response content nor inbound headers enter the ledger.
+      // Provider model labels outside the operator-configured allowlist are unverified.
+      const actual = 'actualModel' in outcome ? outcome.actualModel : null;
+      const gatewayIdentity = (req as AuthedRequest).clientId!;
+      try {
+        ctx.tokenUsage.observeModelHub({
+          attemptId,gatewayIdentity,siKeyId:grant?.id,provider,
+          requestedModel:model.includes(secret)?null:model,
+          actualModel:actual && current.models.includes(actual) && !actual.includes(secret) ? actual : null,
+          invocationSurface:grant?'si-key':sdk?'sdk':'native',
+          durationMs:performance.now()-began,status,counts:outcome.status==='unknown'?undefined:outcome.usage,
+        });
+      } catch { ctx.tokenUsage.noteDrop(); }
     }
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
       source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status + (grant ? ' (key '+grant.id+')' : '') });
