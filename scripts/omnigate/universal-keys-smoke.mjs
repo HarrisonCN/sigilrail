@@ -66,6 +66,8 @@ try {
   await page.locator('#ukSelectAll').click();
   await page.locator('#ukBase').fill(origin+'/v1');
   await page.locator('#ukRpm').fill('3');
+  await page.locator('#ukName').fill('Browser fixture');
+  await page.locator('#ukNote').fill('<em>Literal note</em>');
   await page.locator('#ukCreate').click();
   await page.locator('#ukOnce').waitFor({state:'visible'});
   const token=await page.locator('#ukSecret').inputValue();
@@ -100,6 +102,16 @@ assert c.chat.completions.create(model="anthropic/fixture-b", messages=[{"role":
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:process.env.UK_SMOKE_SCREENSHOT,fullPage:true});
   }
+  await page.locator('#ukList').getByText('Browser fixture',{exact:true}).waitFor();
+  assert((await page.locator('#ukList').textContent()).includes('<em>Literal note</em>'));
+  assert.equal(await page.locator('#ukList em').count(),0);
+  await page.getByRole('button',{name:'Pause',exact:true}).click();
+  await page.getByRole('button',{name:'Resume',exact:true}).waitFor();
+  assert.equal((await invoke(token,aliasA)).status,401);
+  assert.equal(requests.length,2);
+  await page.getByRole('button',{name:'Resume',exact:true}).click();
+  await page.getByRole('button',{name:'Pause',exact:true}).waitFor();
+  assert.equal((await native(origin+'/v1/models',{headers:{authorization:'Bearer '+token}})).status,200);
   await page.getByRole('button',{name:'Rotate',exact:true}).click();
   await page.locator('#ukOnce').waitFor({state:'visible'});
   const replacement=await page.locator('#ukSecret').inputValue();
@@ -111,7 +123,7 @@ assert c.chat.completions.create(model="anthropic/fixture-b", messages=[{"role":
   assert.equal((await invoke(replacement,aliasA)).status,401);
   assert.equal(await page.locator('#ukSecret').inputValue(),'');
   assert.deepEqual(errors,[]);
-  console.log('393px Dashboard + official Python and JavaScript SDKs + SQLite + 2 HTTP provider fixtures: issue/test/export/rotate/revoke; three upstream effects, no browser-secret storage.');
+  console.log('393px Dashboard + official Python and JavaScript SDKs + SQLite + 2 HTTP provider fixtures: issue/test/export/pause/resume/rotate/revoke; three upstream effects, no browser-secret storage.');
 } finally {
   if (browser) await browser.close();
   globalThis.fetch=native;

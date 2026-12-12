@@ -36,12 +36,12 @@ async function stop() {
   child.kill('SIGTERM');
   await childExit; child = undefined;
 }
-async function start(cfg) {
+async function start(cfg, managedArgs = [], env = process.env) {
   await stop();
   writeFileSync(configPath, JSON.stringify(cfg), {mode:0o600});
   try { execFileSync(process.execPath,[cli,'validate','-c',configPath],{timeout:12_000,stdio:'pipe'}); }
   catch { throw Error('CLI rejected isolated fixture configuration'); }
-  child=spawn(process.execPath,[cli,'start','-c',configPath,'--port','0','--no-watch'],{stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,[cli,'start','-c',configPath,'--port','0','--no-watch',...managedArgs],{env,stdio:['ignore','pipe','pipe']});
   childExit=new Promise((res,rej)=>{child.once('error',rej);child.once('exit',res);});
   let timer, out='', err='';
   child.stderr.on('data', x=>{err=(err+x).slice(-2000);});
@@ -213,6 +213,36 @@ try {
   await page.waitForFunction(()=>document.querySelector('#view-universal-keys')?.classList.contains('active'));
   await page.close();
   console.log('Feature bootstrap failure and API outage preserve sign-in; real Model Hub manager and caller boundaries hold.');
+  if (process.platform !== 'win32') {
+    variant('lf');
+    const file=join(fixture,'managed-rollback.sqlite');
+    const env={...process.env,SIGILRAIL_MANAGED_METRICS_KEY:randomBytes(32).toString('base64url')};
+    execFileSync(process.execPath,[cli,'init-managed-metrics','--store',file],{env,stdio:'pipe',timeout:12_000});
+    const args=['--managed-metrics-store',file];
+    const local=await start(checked,args,env);
+    const page=await newPage();
+    await page.goto(local+'/dashboard#feature-control');
+    await open(page);
+    await enter(page,op);
+    await status(page,'AUTHENTICATED');
+    const activate=page.locator('[data-feature="prometheus-export"]');
+    await activate.click();
+    await page.locator('#fcConfirm').click();
+    await page.waitForFunction(()=>document.querySelector('[data-feature="prometheus-export"]')?.getAttribute('aria-checked')==='true');
+    await page.locator('#fcRestore').click();
+    await page.waitForFunction(()=>!document.querySelector('#fcPreview').hidden &&
+      /revision 0|修订 0/.test(document.querySelector('#fcChange').textContent));
+    const headers={authorization:'Bearer '+op};
+    assert.equal((await fetch(local+'/metrics',{headers})).status,200);
+    await page.locator('#fcConfirm').click();
+    await page.waitForFunction(()=>document.querySelector('[data-feature="prometheus-export"]')?.getAttribute('aria-checked')==='false');
+    assert.equal((await fetch(local+'/metrics',{headers})).status,404);
+    const restarted=await start(checked,args,env);
+    assert.equal((await fetch(restarted+'/metrics',{headers})).status,404);
+    assert.equal((await (await fetch(restarted+'/api/v1/admin/feature-control',{headers})).json()).managed.revision,2);
+    await page.close();
+    console.log('Protected metrics: browser preview + retained-revision restore + CLI restart');
+  }
 } finally {
   for (const [file, bytes] of Object.entries(files)) writeFileSync(join(assets,file),bytes);
   await browser?.close();

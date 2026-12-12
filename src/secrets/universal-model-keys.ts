@@ -19,11 +19,14 @@ const ownerBinding = z.string().regex(/^[a-f0-9]{64}$/);
 export const keyGrant = z.object({
   models: z.array(z.string().regex(/^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)).min(1).max(16)
     .refine(items=>new Set(items).size===items.length),
+  name: z.string().trim().min(1).max(64).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional(),
+  note: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional(),
   rpm: z.number().int().min(1).max(6),
   concurrency: z.number().int().min(1).max(2),
 }).strict();
 const rowSchema = keyGrant.extend({
   id: z.uuid(),
+  paused: z.literal(true).optional(),
   owner: z.string().regex(/^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
   ownerBinding,
   verifier,
@@ -131,7 +134,7 @@ export class UniversalModelKeys {
     return this.#transaction(() => {
       let found: Row | undefined;
       for (const row of this.#read()) {
-        if (timingSafeEqual(candidate,Buffer.from(row.verifier,'ascii')) && row.issuedAt<=now && now<row.expiresAt) found=row;
+        if (timingSafeEqual(candidate,Buffer.from(row.verifier,'ascii')) && !row.paused && row.issuedAt<=now && now<row.expiresAt) found=row;
       }
       if (!found) return undefined;
       const {verifier:_digest,...key} = found;
@@ -143,9 +146,9 @@ export class UniversalModelKeys {
     return this.#transaction(()=>this.#read().filter(row=>row.owner===owner).map(publicRow));
   }
 
-  #mint(rows:Row[],owner:string,binding:string,grant:Grant,expiresAt:number,now:number) {
+  #mint(rows:Row[],owner:string,binding:string,grant:Grant,expiresAt:number,now:number,paused?:true) {
     const secret = 'sk-si-'+randomBytes(32).toString('base64url');
-    const row = {...grant,id:randomUUID(),owner,ownerBinding:binding,verifier:hashApiKey(secret),issuedAt:now,expiresAt};
+    const row = {...grant,...(paused ? {paused} : {}),id:randomUUID(),owner,ownerBinding:binding,verifier:hashApiKey(secret),issuedAt:now,expiresAt};
     this.#write([...rows,row]);
     return {key:publicRow(row),secret};
   }
@@ -164,8 +167,22 @@ export class UniversalModelKeys {
       const binding = this.#owner(owner,ownerVerifier);
       const old = rows.find(row=>row.owner===owner && row.id===id && row.ownerBinding===binding);
       if (!old || old.issuedAt>now || old.expiresAt<=now || !stillAllowed(old.models)) return undefined;
-      const {models,rpm,concurrency}=old;
-      return this.#mint(rows.filter(row=>row.id!==id),owner,binding,{models,rpm,concurrency},old.expiresAt,now);
+      const {models,rpm,concurrency,name,note,paused}=old;
+      return this.#mint(rows.filter(row=>row.id!==id),owner,binding,{models,rpm,concurrency,name,note},old.expiresAt,now,paused);
+    });
+  }
+
+  setPaused(owner:string,ownerVerifier:string,id:string,paused:boolean,
+    stillAllowed:(models:readonly string[])=>boolean,now=Date.now()): 'updated' | 'unchanged' | undefined {
+    return this.#transaction(()=>{
+      const rows = this.#read();
+      const binding = this.#owner(owner,ownerVerifier);
+      const old = rows.find(row=>row.owner===owner && row.id===id && row.ownerBinding===binding);
+      if (!old || old.issuedAt>now || old.expiresAt<=now || (!paused && !stillAllowed(old.models))) return undefined;
+      if (!!old.paused===paused) return 'unchanged';
+      const {paused:_prior,...active}=old;
+      this.#write(rows.map(row=>row.id===id ? {...active,...(paused ? {paused:true as const} : {})} : row));
+      return 'updated';
     });
   }
 

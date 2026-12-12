@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Feature Control can preview and restore an authenticated retained Prometheus setting as a new revision. Deployment ownership and credential requirements remain enforced.
+
+- Universal API Keys now support optional display names and notes, with issuer-scoped pause and resume persisted across restarts. Authenticated model scopes and loopback-only boundaries are unchanged.
+
 - Fixed Dashboard and Portal script CSP hashes for CRLF checkouts and separated Dashboard sign-in from feature bootstrap. Credentials are verified before storage and the browser CI covers Windows and Linux.
 
 - Added optional authenticated SQLite persistence for the protected Prometheus switch, with revision CAS, bounded history, and explicit local operator delegation. Existing deployments remain process-only unless opted in.

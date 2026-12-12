@@ -67,6 +67,36 @@ describe.skipIf(process.platform==='win32' || !loadSqlite())('delegated, durable
     expect((await api(base,'/history',undefined,'test-restricted')).status).toBe(403);
   });
 
+  it('restores a retained setting as a fresh revision without bypassing ownership, CAS or access',async()=>{
+    let base=await start();
+    const before=await read(base);
+    expect(before.managed.restorable).toEqual([]);
+    expect((await api(base,'/apply',change(before.revision))).status).toBe(200);
+    const current=await read(base);
+    const restore={feature:'prometheus-export',revision:current.revision,restoreRevision:0};
+    expect(current.managed.restorable).toMatchObject([{revision:0,enabled:false}]);
+    expect(current.managed.restorable[0]).not.toHaveProperty('actor');
+    expect((await api(base,'/preview',{...restore,restoreRevision:999})).status).toBe(409);
+    expect((await api(base,'/apply',{...restore,enabled:true})).status).toBe(400);
+    expect((await api(base,'/apply',restore,'test-restricted')).status).toBe(403);
+    expect((await (await api(base,'/preview',restore)).json())).toMatchObject({from:true,to:false,restoreRevision:0,persistent:true});
+    expect((await scrape(base)).status).toBe(200);
+    const outcomes=await Promise.all([api(base,'/apply',restore),api(base,'/apply',restore)]);
+    expect(outcomes.map(x=>x.status).sort()).toEqual([200,409]);
+    expect((await read(base)).managed.revision).toBe(2);
+    expect((await scrape(base)).status).toBe(404);
+    await gateway!.stop();
+    base=await start();
+    expect((await scrape(base)).status).toBe(404);
+    const next=await read(base);
+    expect(next.managed).toMatchObject({revision:2,restorable:[{revision:1,enabled:true}]});
+    expect((await api(base,'/apply',restore)).status).toBe(409);
+    await gateway!.reload({...cfg,monitor:{prometheus:false}});
+    const deployment=await read(base);
+    expect(deployment.managed).not.toHaveProperty('restorable');
+    expect((await api(base,'/apply',{...restore,revision:deployment.revision,restoreRevision:1})).status).toBe(409);
+  });
+
   it('keeps deployment monitor, GitOps and security policy authoritative even with a retained enabled setting',async()=>{
     const store=ManagedMetricsStore.open(file);
     try { expect(store.set(0,true,'owner')).toBe(true); } finally {store.close();}
