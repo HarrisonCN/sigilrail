@@ -678,4 +678,6 @@ management paths and request contracts. Neither option replaces the legacy MCP b
 ## Feature Control
 
 [Feature Control Center](guides/feature-control.md) describes the operator-only
-feature inventory, change previews, and revision-checked runtime toggle.
+feature inventory, change previews, and revision-checked runtime toggle. With explicit
+local managed storage, `GET /api/v1/admin/feature-control/history` returns the bounded
+revision history; preview reports `persistent: true` only when the store owns the setting.

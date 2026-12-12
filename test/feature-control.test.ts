@@ -86,3 +86,16 @@ it('retains the effective setting and revision if a committed update is rolled b
   expect((await call(base,'/apply',change(old.revision))).status).toBe(200);
   expect((await scrape(base)).status).toBe(200);
 });
+
+it('reports individual feature states and prevents deployment-only configuration or unsupported request shapes',async()=>{
+  const base=await start();
+  const result=await read(base);
+  const feature=await call(base,'/feature/model-hub');
+  expect(feature.status).toBe(200);
+  expect(await feature.json()).toMatchObject({revision:result.revision,feature:{state:'unconfigured',action:'deployment'}});
+  expect((await call(base,'/feature/no-such-feature')).status).toBe(404);
+  expect((await call(base,'/history')).status).toBe(404);
+  expect((await call(base,'/preview?unexpected=1',change(result.revision))).status).toBe(400);
+  expect((await call(base,'/apply',change(result.revision,false))).status).toBe(200);
+  expect((await read(base)).revision).toBe(result.revision);
+});

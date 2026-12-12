@@ -16,7 +16,7 @@ The static demo cannot perform configuration writes.
 | Authentication, authorization, strict admission and trusted audit evidence | Locked. A locked row is not a claim that the deployment has enabled or qualified that capability. |
 
 The full module listing at `GET /api/v1/admin/features` is unchanged. The new
-control namespace is mounted on startup for Model Hub and config-API deployments.
+control namespace is mounted on startup for Model Hub, config-API and explicitly managed metrics deployments.
 The dashboard page requires a valid operator principal, direct
 `http://127.0.0.1:<port>` access and, in a browser, the same origin. Delegated
 model keys cannot manage either API. The writable switch also refuses
@@ -38,17 +38,57 @@ unprotected metrics. No write can change an auth rule.
   lock. A stale revision yields HTTP 409, including after process restart.
   The existing reload transaction compensates on failure; a successful
   mutation records an ops event naming the operator and setting.
-- This is a **runtime-only** switch. It does not write YAML, override a
+- By default this is a **runtime-only** switch. It does not write YAML, override a
   deployment manager, or persist a staging plan. The file watcher or a later
   full-config reload can replace it. To roll back a successful toggle, preview
   the previous value against a fresh revision and apply it; to persist a change,
-  use the deployment's normal configuration source.
+  use the normal deployment configuration or explicitly opt in to managed storage below.
 
 The Web UI uses the same Gateway auth as the operator APIs, and its keyboard and
 393 px layout smoke verifies the actual authenticated `/metrics` endpoint before
-and after confirmation. The following are not part of this first increment:
-durable edit history, cross-module bulk profiles, Provider onboarding/model
-switches, native stream accounting, real vendor qualification or publication.
+and after confirmation. Cross-module bulk profiles, Provider onboarding/model
+switches, native stream accounting, real vendor qualification and publication are not part of this implementation.
 See [Universal API Keys](universal-model-keys.md) for the existing opt-in local
 SDK credential workflow and compatible clients. Remote base URLs and unsafe
 execution or billing toggles have not been opened.
+
+## Optional durable Prometheus setting
+
+By default the switch is still process-only. On a private local POSIX filesystem, an
+operator may delegate just the conventional protected `/metrics` route by starting the
+gateway with `--managed-metrics-store <absolute-path>`. Omit the **entire** `monitor`
+section from the deployment configuration to delegate, including values supplied by
+environment interpolation. An explicit `monitor` block takes precedence; the
+dashboard does not rewrite it, YAML, environment variables, or any secret. Supported
+deployments use literal IPv4 loopback, API-key authentication with
+`auth.protect.metrics: true`, `controlPlane.configApi: true`, role `all`,
+and no tenancy, federation, proxy trust, shared state store, or enforced GitOps.
+The internal management metrics route is unchanged.
+
+Provision a **unique** 32-byte canonical base64url integrity secret via the process's
+`SIGILRAIL_MANAGED_METRICS_KEY` environment variable. Keep it separate from the
+database. Initialize once in a canonical directory owned by the service user (0700):
+
+```sh
+sigilrail init-managed-metrics --store /absolute/private/managed-metrics.sqlite
+sigilrail start --config gateway.yaml --managed-metrics-store /absolute/private/managed-metrics.sqlite
+```
+
+The existing control page distinguishes persisted values from deployment-owned
+effective state and warns before a durable change. The authenticated API exposes
+`GET /api/v1/admin/feature-control/history` with the latest 64 revisions (timestamps,
+boolean values and store-specific pseudonyms). To undo a change, preview and apply the
+inverse using a fresh revision. This records a new change rather than rewriting history.
+
+The SQLite transaction verifies the exact previously committed authenticated snapshot
+and writes the new bounded snapshot atomically (`synchronous=EXTRA`). A stale config
+generation or store revision does not write. An interrupted or uncertain response
+requires a fresh read: do not infer success from the response being lost. A missing,
+corrupt, wrong-key or already-open store prevents startup when explicitly requested.
+A failed integrity check or ambiguous write quarantines the live store until restart;
+the delegated scrape fails closed. Reconnecting to an older, otherwise authentic
+backup is **not** detected; this is not an independent rollback witness, a fleet-wide
+control plane, or distributed fencing. The HMAC binds the path: do not move the
+database or rotate its key by replacing either under a running process. No automatic
+migration is performed. To revert to deployment ownership, restart without the CLI
+flag; preserve the database and key if the setting may be needed later.

@@ -1,4 +1,5 @@
 import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
+import type { ManagedMetricsStore } from '../config/managed-metrics.js';
 import type { StaleFeatureControl as StaleControlError } from './feature-control.js';
 import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
@@ -111,6 +112,8 @@ export interface GatewayOptions {
   plugins?: PluginSource[];
   /** Re-read the config from its source (enables `POST /api/v1/admin/reload`; set by the CLI). */
   reloadFromDisk?: () => Promise<GatewayConfig>;
+  /** Private POSIX database, explicitly provisioned by the operator. Controls only delegated /metrics. */
+  managedMetricsFile?: string;
 }
 
 /** 13.3.0: default `health.restartAfter`. */
@@ -186,6 +189,8 @@ export class Gateway {
     return r?.known ? clientPrincipal(clientId, r.scope) : deniedPrincipal(clientId);
   }
   private readonly reloadLock = new Mutex();
+  private managedMetrics?: ManagedMetricsStore;
+  private managedMetricsAllowed?: (req:Request)=>boolean;
   /** 13.2.0: committed config generations (immutable snapshots); calls pin one. */
   private gens!: Generations;
   /**
@@ -301,6 +306,7 @@ export class Gateway {
     return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
       this.modelProviderCredentials?.clear();
       this.universalModelKeys?.clear();
+      this.managedMetrics?.close();
       await this.stopWorkloadAudit?.();
       throw error;
     }));
@@ -308,6 +314,10 @@ export class Gateway {
 
   private async startInScope(): Promise<void> {
     if (this.started) throw new Error('Gateway already started');
+    if (this.options.managedMetricsFile!==undefined) {
+      const {ManagedMetricsStore}=await import('../config/managed-metrics.js');
+      this.managedMetrics=ManagedMetricsStore.open(this.options.managedMetricsFile);
+    }
     if (this.config.modelHub) {
       this.installed.load();
       assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
@@ -734,14 +744,28 @@ export class Gateway {
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
-    if (this.config.modelHub || this.config.controlPlane?.configApi) {
-      const {createFeatureControl,StaleFeatureControl} = await import('./feature-control.js');
+    if (this.config.modelHub || this.config.controlPlane?.configApi || this.managedMetrics) {
+      const {createFeatureControl,StaleFeatureControl,managedMetricsEligible,originGuard} = await import('./feature-control.js');
+      if (this.managedMetrics) this.managedMetricsAllowed=req=>
+        !this.stopping && !this.reloadLock.isLocked && this.managedMetrics?.head?.enabled===true &&
+        managedMetricsEligible(this.config) && originGuard(req);
       this.app.use('/api/v1/admin/feature-control', createFeatureControl({
         config:()=>this.config,
         generation:()=>this.gens.current.id,
         authenticate:this.router.authenticate,
         isOperator:req=>this.router!.isOperator(req),
         apply:(next, generation)=>this.reload(next, {generation,error:new StaleFeatureControl()}),
+        ...(this.managedMetrics?{
+          managed:this.managedMetrics,
+          busy:()=>this.reloadLock.isLocked || !!this.stopping,
+          commitManaged:async (write:()=>void)=>{
+            if (this.reloadLock.isLocked || this.stopping) throw new StaleFeatureControl();
+            await this.reloadLock.runExclusive(async ()=>{
+              if (this.stopping) throw new StaleFeatureControl();
+              write(); // Durable commit and effective pointer publish in one synchronous turn.
+            });
+          },
+        }:{}),
       }));
     }
 
@@ -933,11 +957,16 @@ export class Gateway {
 
     // Conventional Prometheus scrape path (same data as GET /api/v1/metrics?format=prometheus).
     this.app.get('/metrics', (req, res, next) => {
-      if (!this.config.monitor?.prometheus) return next();
+      const managed = this.managedMetricsAllowed?.(req)===true;
+      if (!managed && !this.config.monitor?.prometheus) return next();
       const send = () =>
         res
           .set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
           .send(this.metrics.toPrometheusText(serverStateSamples(this.registry, this.proxy)));
+      if (managed) return this.router!.authenticate(req,res,()=>{
+        if (!this.managedMetricsAllowed?.(req) || !(req as AuthedRequest).clientId) return void res.sendStatus(403);
+        send();
+      });
       if (this.config.auth?.protect?.metrics) return this.router!.authenticate(req, res, () => send());
       send();
     });
@@ -1096,6 +1125,7 @@ export class Gateway {
   private async _stop(): Promise<void> {
     this.modelProviderCredentials?.clear();
     this.universalModelKeys?.clear();
+    this.managedMetrics?.close();
     logger.info('Shutting down mcp-gateway...');
     this.overload.close();
     await this.dataPlane?.stop();

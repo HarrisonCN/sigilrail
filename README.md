@@ -59,6 +59,8 @@ Use `/mcp` for MCP clients, `/api/v1` for applications, or the [A2A bridge](docs
 
 The optional [Model Hub text preview](docs/guides/model-hub-text-preview.md) supports configured OpenAI, Anthropic, Gemini, Grok, DeepSeek, Kimi, Qwen, and GLM single-turn text on direct loopback. Provider protocol fixtures pass; live accounts are not qualified. An opt-in [encrypted local credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) keeps the existing provider slots across restart.
 
+The optional [Feature Control Center](docs/guides/feature-control.md) previews protected local metrics changes and can retain the switch across restart when explicitly delegated by the operator.
+
 [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) optionally exposes single-turn, non-streaming Chat Completions and Responses to named local callers. See the opt-in [Universal API Keys](docs/guides/universal-model-keys.md) issuer for model-scoped local credentials and configuration exports.
 
 

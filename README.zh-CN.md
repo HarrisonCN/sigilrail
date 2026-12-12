@@ -58,6 +58,8 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 可选的 [Model Hub 文本预览](docs/guides/model-hub-text-preview.md) 支持通过本机回环地址调用已配置的 OpenAI、Anthropic、Gemini、Grok、DeepSeek、Kimi、Qwen 和 GLM 单轮文本模型。已验证协议测试，未验证真实供应商账户。 可选的[本地加密凭据库](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store)可在重启后保留已有供应商槽位。
 
+可选的[功能控制中心](docs/guides/feature-control.md)支持预览受保护的本机指标开关；运维人员明确托管后，开关状态可在重启后恢复。
+
 可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供单轮、非流式 Chat Completions 和 Responses。 可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥并导出接入配置。
 
 
