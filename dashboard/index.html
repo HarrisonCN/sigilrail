@@ -786,7 +786,7 @@ tbody tr:hover { background: var(--surface-2); }
 
   <section class="view" id="view-config" role="tabpanel" aria-labelledby="tab-config">
     <div class="page-head"><div><h1 data-i18n="cfTitle">Configuration</h1><p data-i18n="cfSub">Edit the running config</p></div>
-      <div class="row"><button class="btn" id="cfValidate" type="button" data-i18n="cfValidate">Validate</button><button class="btn" id="cfDiff" type="button" data-i18n="cfDiff">Preview changes</button><button class="btn primary" id="cfApply" type="button" data-i18n="cfApply">Apply</button></div></div>
+      <div class="row"><button class="btn" type="button" id="fcOpen" data-i18n="fcTitle">Feature Control</button><button class="btn" id="cfValidate" type="button" data-i18n="cfValidate">Validate</button><button class="btn" id="cfDiff" type="button" data-i18n="cfDiff">Preview changes</button><button class="btn primary" id="cfApply" type="button" data-i18n="cfApply">Apply</button></div></div>
     <p class="badge" id="cfLocked" hidden data-i18n="cfLocked">Read-only</p>
     <div class="card" id="cfResult" hidden aria-live="polite"></div>
     <div class="card" style="margin-top:14px"><h2 data-i18n="cfGeneral">General</h2><div class="filters" id="cfGeneral"></div></div>
@@ -794,6 +794,25 @@ tbody tr:hover { background: var(--surface-2); }
       <div class="row" style="margin-top:10px"><button class="btn sm" id="cfAdd" type="button" data-i18n="cfAddServer">Add server</button></div></div>
     <div class="card" style="margin-top:14px"><h2 data-i18n="cfRaw">Raw JSON</h2><textarea class="input mono" id="cfJson" rows="16" spellcheck="false" style="width:100%;resize:vertical"></textarea>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="cfUseJson" type="button" data-i18n="cfUseJson">Use JSON</button></div></div>
+  </section>
+
+  <section class="view" id="view-feature-control" aria-labelledby="fcTitle">
+    <div class="page-head"><div><h1 id="fcTitle" tabindex="-1" data-i18n="fcTitle">Feature Control</h1>
+      <p data-i18n="fcIntro">See what this gateway is running and what needs deployment changes.</p></div>
+      <button class="btn sm" type="button" id="fcBack" data-i18n="fcBack">Back to Configuration</button></div>
+    <div class="filters">
+      <label class="sr-only" for="fcFilter" data-i18n="fcSearch">Search features</label>
+      <input id="fcFilter" class="input" type="search" maxlength="80" data-i18n-ph="fcSearch">
+      <label class="switch"><input type="checkbox" id="fcAdvanced"><span data-i18n="fcAdvanced">Advanced details</span></label>
+      <button class="btn sm" type="button" id="fcRefresh" data-i18n="refresh">Refresh</button>
+    </div>
+    <p id="fcStatus" class="mh-state muted" role="status" aria-live="polite"></p>
+    <div id="fcPreview" class="card" hidden>
+      <h2 data-i18n="cfDiff">Preview changes</h2><p id="fcChange"></p>
+      <div class="row"><button id="fcConfirm" class="btn primary" type="button" data-i18n="apply">Apply</button>
+      <button id="fcCancel" class="btn" type="button" data-i18n="fcCancel">Cancel</button></div>
+    </div>
+    <div class="card" style="margin-top:14px"><ul class="stream rows" id="fcList"></ul></div>
   </section>
 
   <!-- Connect -->
@@ -890,6 +909,49 @@ const I18N = {
     remember: 'Remember on this device', saveConnect: 'Save & connect', clear: 'Clear', close: 'Close',
     tabOverview: 'Overview', tabServers: 'Servers', tabPlayground: 'Playground', tabHistory: 'History', tabConfig: 'Config', tabConnect: 'Connect',
     tabOps: 'Operations', opTitle: 'Operations', opSub: 'Cluster status, call traces, incident timeline and troubleshooting (operators and console viewers)', opRefresh: 'Refresh', opCluster: 'Cluster', opTraces: 'Call traces', opLineage: 'Lineage & costs', opRequestId: 'Request id', opCorrelationId: 'Correlation id (X-Request-Id)', opLookup: 'Look up', opLnHint: "One call end to end: who, which tenant, which config generation, which decision, which target, the upstream answer and the cost. Tenant members see only their own tenant's calls.", opLnNeedId: 'Enter a request id or a correlation id', opCostBy: 'Group costs by', opCosts: 'Costs', opKey: 'Key', opCost: 'Cost', opCalls: 'Calls', opTotal: 'Total', opTimeline: 'Incident timeline', opTroubleshoot: 'Troubleshoot', opSince: 'Since', opRunChecks: 'Run checks', opExplain: 'Explain only', opOpen: 'Open', opTsHint: 'Checks upstream reachability, the key, tenancy, policy (simulated), rate limits and plugin health. Reports are redacted and can be shared by id.', opLoading: 'Loading…', opLoaded: 'Updated', opForbidden: 'The operations console needs an operator key or a console viewer (controlPlane.console.viewers).', opNone: 'Nothing to show', opGen: 'Config generation', opDataPlanes: 'Data planes', opRegions: 'Regions', opEdges: 'Edge gateways', opPlugins: 'Plugin circuits', opDlq: 'Dead-letter queue', opServers: 'Servers', opModules: 'Failed modules', opDiverged: 'Diverged', opWhy: 'Why it was refused', opReport: 'Report', opVerdict: 'Verdict', opAllowed: 'Allowed',
+    "fcTitle": "Feature Control",
+    "fcIntro": "See what this gateway is running and what needs deployment changes.",
+    "fcBack": "Back to Configuration",
+    "fcSearch": "Search features",
+    "fcAdvanced": "Advanced details",
+    "fcCancel": "Cancel",
+    "fcLoading": "Reading current runtime state…",
+    "fcReady": "Runtime state loaded. Changes here apply to this process only.",
+    "fcUnavailable": "Feature control is not available in this deployment or for this identity.",
+    "fcError": "Could not confirm the change. Refresh the runtime state before trying again.",
+    "fcApplied": "Change applied and confirmed by the gateway.",
+    "fcStale": "Configuration changed elsewhere. Review the refreshed state before trying again.",
+    "fcPreviewText": "Prometheus export: {from} → {to}. The authenticated scrape route changes immediately. This does not save to disk.",
+    "fcOn": "On",
+    "fcOff": "Off",
+    "fcEmpty": "No matching features.",
+    "fcPending": "Applying…",
+    "fcRestart": "Deployment configuration · restart required",
+    "fc-model-hub": "AI Model Hub",
+    "fc-model-catalog": "SDK model catalog",
+    "fc-sdk-inference": "SDK inference",
+    "fc-universal-keys": "Universal API Keys",
+    "fc-native-streaming": "Native streaming",
+    "fc-prometheus-export": "Prometheus metrics export",
+    "fc-authentication": "Authentication",
+    "fc-authorization": "Authorization",
+    "fc-strict-admission": "Strict workload admission",
+    "fc-audit-evidence": "Trusted audit evidence",
+    "fc-enabled": "Enabled",
+    "fc-disabled": "Disabled",
+    "fc-unconfigured": "Not configured",
+    "fc-dependency-required": "Dependency or deployment restriction",
+    "fc-locked": "Locked",
+    "fc-unavailable": "Unavailable",
+    "fc-protected-api-key-metrics-required": "Requires API-key authentication and protected metrics.",
+    "fc-config-api-disabled": "The deployment disables configuration writes.",
+    "fc-gitops-managed": "Managed by GitOps.",
+    "fc-deployment-managed": "Managed by the deployment.",
+    "fc-model-hub-boundary": "Model Hub is blocked by the current deployment safeguards.",
+    "fc-model-catalog-required": "Enable the SDK catalog in deployment configuration first.",
+    "fc-sdk-inference-required": "Enable SDK inference in deployment configuration first.",
+    "fc-operator-deployment-only": "Managed by deployment operators; no toggle.",
+    "fc-runtime-enforced": "Enforced during execution; no toggle.",
     cfTitle: 'Configuration', cfSub: 'Edit the running config — validated, diffed and hot-reloaded', cfGeneral: 'General', cfServers: 'Servers', cfRaw: 'Raw JSON (schema v10)', cfValidate: 'Validate', cfDiff: 'Preview changes', cfApply: 'Apply', cfAddServer: 'Add server', cfRemove: 'Remove', cfValid: 'Configuration is valid', cfNoChanges: 'No changes', cfApplied: 'Applied — hot reloaded', cfLocked: 'Read-only: set controlPlane.configApi: true to apply changes from the dashboard', cfBadJson: 'Invalid JSON', cfUseJson: 'Use JSON', cfConfirm: 'Apply these changes to the running gateway?', cfRate: 'Rate limit (requests / window s)', cfNaming: 'Tool naming', cfLog: 'Log level', cfEnabled: 'Enabled',
     ovTitle: 'Overview', ovSub: 'Live traffic through the gateway', window: 'Time window',
     reqRate: 'Request rate', requests: 'Requests', errors: 'Errors', latency: 'Latency', topTools: 'Top tools', perKey: 'Usage per key', perServer: 'Calls per server', approvals: 'Pending approvals', tenants: 'Workspaces', rpTitle: 'Request details', replay: 'Replay', replayOf: 'replay of', rpArgs: 'Arguments', rpResult: 'Result', rpReplayed: 'Replay', rpSame: 'identical', rpDifferent: 'different', rpBadJson: 'Arguments must be valid JSON', rpHint: 'Edit the arguments and replay through the gateway', rpTruncated: 'Payload too large to capture; pass arguments to replay', rpOff: 'Not captured. Turn on replay.enabled to inspect and replay calls.', quotas: 'Quotas', lb: 'Load balancing', cache: 'Result cache', purge: 'Purge', purged: 'Purged {n} cache entries', rules: 'rules', noUsage: 'No usage in the current period', ejected: 'ejected', entries: 'Entries', hitRate: 'Hit rate', hits: 'Hits', misses: 'Misses', deduped: 'Deduplicated', evictions: 'Evictions', edgeNodes: 'Edge nodes', pushConfig: 'Push config', pushed: 'Pushed to {n} edge(s), {f} failed', noEdges: 'No edge nodes yet', catalog: 'Add a server', add: 'Add', added: 'Server added', installOff: 'read-only (catalog.install is off)', installedAs: 'installed as', role: 'Role', members: 'members', roleSaved: 'Role updated', approve: 'Approve', deny: 'Deny', approved: 'Approved', denied: 'Denied', expires: 'expires',
@@ -1004,6 +1066,49 @@ const I18N = {
     remember: '在此设备上记住', saveConnect: '保存并连接', clear: '清除', close: '关闭',
     tabOverview: '总览', tabServers: '服务器', tabPlayground: '调试台', tabHistory: '历史', tabConfig: '配置', tabConnect: '接入',
     tabOps: '运维', opTitle: '运维控制台', opSub: '集群状态、调用链、故障时间线与排障向导（运维人员与只读查看者）', opRefresh: '刷新', opCluster: '集群', opTraces: '调用链', opLineage: '调用溯源与成本', opRequestId: '请求 ID', opCorrelationId: '关联 ID（X-Request-Id）', opLookup: '查询', opLnHint: '一次调用的完整来龙去脉：谁、哪个租户、哪一代配置、什么决定、目标是什么、上游如何应答、花了多少。租户成员只能看到本租户的调用。', opLnNeedId: '请输入请求 ID 或关联 ID', opCostBy: '成本分组', opCosts: '成本', opKey: '键', opCost: '成本', opCalls: '调用数', opTotal: '合计', opTimeline: '故障时间线', opTroubleshoot: '排障向导', opSince: '起始时间', opRunChecks: '运行检查', opExplain: '仅解释', opOpen: '打开', opTsHint: '检查上游可达性、密钥、租户、策略（模拟）、限流和插件健康。报告已脱敏，可按 ID 分享。', opLoading: '加载中…', opLoaded: '已更新', opForbidden: '运维控制台需要运维密钥或只读查看者身份（controlPlane.console.viewers）。', opNone: '暂无数据', opGen: '配置代次', opDataPlanes: '数据面', opRegions: '区域', opEdges: '边缘网关', opPlugins: '插件熔断', opDlq: '死信队列', opServers: '服务器', opModules: '失败模块', opDiverged: '未同步', opWhy: '拒绝原因', opReport: '报告', opVerdict: '结论', opAllowed: '允许',
+    "fcTitle": "功能控制中心",
+    "fcIntro": "查看网关实际运行的功能，以及哪些设置需要修改部署配置。",
+    "fcBack": "返回配置",
+    "fcSearch": "搜索功能",
+    "fcAdvanced": "高级详情",
+    "fcCancel": "取消",
+    "fcLoading": "正在读取运行状态…",
+    "fcReady": "已读取运行状态。此处修改仅对当前进程生效。",
+    "fcUnavailable": "此部署或身份无法使用功能控制中心。",
+    "fcError": "无法确认操作结果。请先刷新实际状态。",
+    "fcApplied": "网关已应用并确认变更。",
+    "fcStale": "配置已被其他操作更新，请重新检查最新状态后再操作。",
+    "fcPreviewText": "Prometheus 指标导出：{from} → {to}。受认证保护的抓取入口会立即变化，不会写入磁盘。",
+    "fcOn": "开启",
+    "fcOff": "关闭",
+    "fcEmpty": "没有匹配的功能。",
+    "fcPending": "正在应用…",
+    "fcRestart": "部署配置 · 需要重启",
+    "fc-model-hub": "AI 模型中心",
+    "fc-model-catalog": "SDK 模型目录",
+    "fc-sdk-inference": "SDK 推理",
+    "fc-universal-keys": "通用 API 密钥",
+    "fc-native-streaming": "原生流式",
+    "fc-prometheus-export": "Prometheus 指标导出",
+    "fc-authentication": "身份认证",
+    "fc-authorization": "权限校验",
+    "fc-strict-admission": "严格工作负载接纳",
+    "fc-audit-evidence": "可信审计证据",
+    "fc-enabled": "已启用",
+    "fc-disabled": "已关闭",
+    "fc-unconfigured": "未配置",
+    "fc-dependency-required": "缺少依赖或受部署限制",
+    "fc-locked": "已锁定",
+    "fc-unavailable": "不可用",
+    "fc-protected-api-key-metrics-required": "需要 API Key 认证且指标接口必须受保护。",
+    "fc-config-api-disabled": "部署配置已禁止通过 API 修改。",
+    "fc-gitops-managed": "由 GitOps 管理。",
+    "fc-deployment-managed": "由部署层管理。",
+    "fc-model-hub-boundary": "当前部署的安全限制不允许 Model Hub 运行。",
+    "fc-model-catalog-required": "请先在部署配置中启用 SDK 模型目录。",
+    "fc-sdk-inference-required": "请先在部署配置中启用 SDK 推理。",
+    "fc-operator-deployment-only": "由部署管理员管理，不提供开关。",
+    "fc-runtime-enforced": "运行时强制执行，不提供开关。",
     cfTitle: '配置', cfSub: '编辑运行中的配置——校验、对比差异并热加载', cfGeneral: '常规', cfServers: '服务器', cfRaw: '原始 JSON（schema v4）', cfValidate: '校验', cfDiff: '预览变更', cfApply: '应用', cfAddServer: '添加服务器', cfRemove: '移除', cfValid: '配置有效', cfNoChanges: '没有变更', cfApplied: '已应用（热加载）', cfLocked: '只读：设置 controlPlane.configApi: true 后才能在仪表盘中应用变更', cfBadJson: 'JSON 无效', cfUseJson: '使用 JSON', cfConfirm: '将这些变更应用到运行中的网关？', cfRate: '限流（请求数 / 窗口秒）', cfNaming: '工具命名', cfLog: '日志级别', cfEnabled: '启用',
     ovTitle: '总览', ovSub: '网关实时流量', window: '时间范围',
     reqRate: '请求速率', requests: '请求', errors: '错误', latency: '延迟', topTools: '热门工具', perKey: '各密钥用量', perServer: '各服务器调用', approvals: '待审批调用', tenants: '工作区', rpTitle: '请求详情', replay: '重放', replayOf: '重放自', rpArgs: '参数', rpResult: '结果', rpReplayed: '重放结果', rpSame: '一致', rpDifferent: '不一致', rpBadJson: '参数必须是合法 JSON', rpHint: '可修改参数后经网关重放', rpTruncated: '负载过大未被捕获；重放需手动填写参数', rpOff: '未捕获。开启 replay.enabled 后可查看并重放调用。', quotas: '配额', lb: '负载均衡', cache: '结果缓存', purge: '清空', purged: '已清除 {n} 条缓存', rules: '条规则', noUsage: '当前周期暂无用量', ejected: '已摘除', entries: '条目', hitRate: '命中率', hits: '命中', misses: '未命中', deduped: '合并请求', evictions: '淘汰', edgeNodes: '边缘节点', pushConfig: '推送配置', pushed: '已推送到 {n} 个边缘节点，失败 {f} 个', noEdges: '暂无边缘节点', catalog: '添加服务器', add: '添加', added: '已添加服务器', installOff: '只读（未开启 catalog.install）', installedAs: '已安装为', role: '角色', members: '成员', roleSaved: '角色已更新', approve: '批准', deny: '拒绝', approved: '已批准', denied: '已拒绝', expires: '到期',
@@ -1215,7 +1320,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 // ─── API ─────────────────────────────────────────────────────────────────────
 function getKey() { try { return sessionStorage.getItem(LS.key) || store.get(LS.key) || ''; } catch { return store.get(LS.key) || ''; } }
 function setKey(key, remember) {
-  tiReset(); mhReset(); mcReset(); ukReset();
+  tiReset(); mhReset(); mcReset(); ukReset(); fcReset();
   try { sessionStorage.removeItem(LS.key); } catch {}
   store.del(LS.key);
   if (!key) return;
@@ -1281,24 +1386,24 @@ function buildNav() {
 for (const nav of [$('#tabs'), $('#bottomNav')]) nav.addEventListener('keydown', (e) => {
   if (!['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
   e.preventDefault();
-  const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
+  const i = VIEWS.indexOf(state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view === 'feature-control' ? 'config' : state.view) + (e.key === 'ArrowRight' ? 1 : -1);
   const v = e.key === 'Home' ? VIEWS[0] : e.key === 'End' ? VIEWS.at(-1) : VIEWS[(i + VIEWS.length) % VIEWS.length];
   go(v); $(`[data-view="${v}"]`, nav).focus();
 });
 function markNav() {
   $$('[data-view]').forEach((b) => {
-    const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view);
+    const on = b.dataset.view === (state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view === 'feature-control' ? 'config' : state.view);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.tabIndex = on ? 0 : -1;
   });
-  const active = $(`#tab-${state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view}`), ink = $('#tabInk');
+  const active = $(`#tab-${state.view === 'tokens' ? 'overview' : state.view === 'universal-keys' ? 'models' : state.view === 'feature-control' ? 'config' : state.view}`), ink = $('#tabInk');
   if (active && active.offsetWidth) {
     ink.style.width = '10px';
     ink.style.transform = `translateX(${active.offsetLeft}px) scaleX(${active.offsetWidth / 10})`;
   }
 }
 function go(view, push = true) {
-  if (!VIEWS.includes(view) && !['tokens','universal-keys'].includes(view)) view = 'overview';
+  if (!VIEWS.includes(view) && !['tokens','universal-keys','feature-control'].includes(view)) view = 'overview';
   if (view === state.view && $(`#view-${view}`).classList.contains('active')) return;
   state.view = view;
   transition(() => {
@@ -1316,11 +1421,122 @@ function go(view, push = true) {
   else mcReset();
   if (view === 'universal-keys') { ukLoad(); requestAnimationFrame(() => $('#ukTitle').focus()); }
   else ukReset();
+  if (view === 'feature-control') { fcLoad(); requestAnimationFrame(()=>$('#fcTitle').focus()); }
+  else fcReset();
   if (view === 'config') loadConfigEditor();
   if (view === 'connect') { renderSnippets($('#connectCard'), 'main'); loadSecurity(); }
   if (view === 'overview') requestAnimationFrame(renderCharts);
   if (tiVisible()) tiSchedule();
 }
+// ─── Feature Control: authoritative server state and explicit change preview ───
+const fc = {op:null, snapshot:null, review:null, message:'fcLoading'};
+const fcPath = '/admin/feature-control';
+function fcReset() {
+  fc.op?.abort(); fc.op=null; fc.snapshot=null; fc.review=null; fc.message='fcLoading';
+  $('#fcPreview').hidden=true; $('#fcList').replaceChildren();
+}
+function fcRender() {
+  $('#fcStatus').textContent=t(fc.message);
+  $('#fcRefresh').disabled=!!fc.op || !!window.__MCP_GATEWAY_DEMO__;
+  $('#fcPreview').hidden=!fc.review;
+  $('#fcConfirm').disabled=!!fc.op || !fc.review;
+  $('#fcCancel').disabled=!!fc.op;
+  if (fc.review) $('#fcChange').textContent=t('fcPreviewText',{from:t(fc.review.from?'fcOn':'fcOff'),to:t(fc.review.to?'fcOn':'fcOff')});
+  const list=$('#fcList'), term=$('#fcFilter').value.trim().toLowerCase();
+  const focus=list.contains(document.activeElement)?document.activeElement.dataset.feature:null;
+  list.replaceChildren();
+  if (!fc.snapshot) return;
+  for (const row of fc.snapshot.features) {
+    if (!$('#fcAdvanced').checked && ['locked','unavailable'].includes(row.state)) continue;
+    const label=t('fc-'+row.id);
+    if (term && ![row.id,label,row.category].some(v=>String(v).toLowerCase().includes(term))) continue;
+    const li=document.createElement('li'), cell=document.createElement('div'), head=document.createElement('div');
+    cell.style.flex='1'; head.className='row';
+    const name=document.createElement('b'); name.textContent=label;
+    const status=document.createElement('span'); status.className='badge'; status.textContent=t('fc-'+row.state);
+    head.append(name,status); cell.append(head);
+    if (row.reason || row.restartRequired) {
+      const note=document.createElement('small'); note.className='muted';
+      note.textContent=row.reason?t('fc-'+row.reason):t('fcRestart'); cell.append(note);
+    }
+    if ($('#fcAdvanced').checked && row.configRef) {
+      const path=document.createElement('div'); path.className='muted mono';
+      path.textContent=row.configRef + (row.dependencies.length?' · '+row.dependencies.map(x=>t('fc-'+x)).join(', '):'');
+      cell.append(path);
+    }
+    li.append(cell);
+    if (row.action==='switch' && row.id==='prometheus-export') {
+      const button=document.createElement('button'); button.type='button';button.className='btn sm';
+      button.dataset.feature=row.id; button.setAttribute('role','switch'); button.setAttribute('aria-label',label);
+      button.setAttribute('aria-checked',String(row.effective===true));
+      button.textContent=t(row.effective?'fcOn':'fcOff');button.disabled=!!fc.op || !!fc.review;
+      button.addEventListener('click',()=>fcPreview(row.id,!row.effective));
+      li.append(button);
+    }
+    list.append(li);
+  }
+  if (!list.children.length) { const li=document.createElement('li');li.textContent=t('fcEmpty');list.append(li); }
+  if (focus==='prometheus-export') list.querySelector('[data-feature="prometheus-export"]:not(:disabled)')?.focus();
+}
+function fcAccept(data) {
+  if (typeof data?.revision!=='string' || !Array.isArray(data?.features) || data.features.length>32) throw Error();
+  fc.snapshot=data;
+}
+async function fcFetch(path,body) {
+  if (state.view!=='feature-control' || window.__MCP_GATEWAY_DEMO__ || !getKey() || fc.op) return;
+  const op=new AbortController();fc.op=op;
+  const timer=setTimeout(()=>op.abort(),8000);
+  fc.message=path==='/apply'?'fcPending':'fcLoading';fcRender();
+  try {
+    const data=await api(fcPath+path,{redirect:'error',signal:op.signal,...body?{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}});
+    if (fc.op!==op) return;
+    if (path==='/preview') {
+      if (data?.revision!==body.revision || data?.feature!==body.feature || data?.to!==body.enabled || data?.persistent!==false) throw Error();
+      fc.review=data;
+    } else {
+      fcAccept(data);fc.review=null;
+    }
+    fc.message=path==='/apply'?'fcApplied':'fcReady';
+  } catch (e) {
+    if (fc.op!==op) return;
+    fc.review=null;fc.snapshot=null;
+    fc.message=e.status===409?'fcStale':[401,403,404].includes(e.status)?'fcUnavailable':'fcError';
+  } finally {
+    clearTimeout(timer);
+    if (fc.op===op) {
+      fc.op=null;fcRender();
+      if (fc.review) $('#fcConfirm').focus();
+      else if (path==='/apply') ($('#fcList [role="switch"]') ?? $('#fcRefresh')).focus();
+    }
+  }
+}
+function fcLoad() {
+  if (window.__MCP_GATEWAY_DEMO__ || !getKey()) { fcReset();fc.message='fcUnavailable';fcRender();return; }
+  if (fc.op) return;
+  fc.review=null;
+  return fcFetch('');
+}
+function fcPreview(feature,enabled) {
+  if (fc.snapshot) fcFetch('/preview',{feature,enabled,revision:fc.snapshot.revision});
+}
+$('#fcOpen').addEventListener('click',()=>go('feature-control'));
+$('#fcBack').addEventListener('click',()=>go('config'));
+$('#fcRefresh').addEventListener('click',fcLoad);
+$('#fcFilter').addEventListener('input',fcRender);
+$('#fcAdvanced').addEventListener('change',fcRender);
+$('#fcConfirm').addEventListener('click',()=>{
+  if (fc.review) fcFetch('/apply',{feature:fc.review.feature,enabled:fc.review.to,revision:fc.review.revision});
+});
+$('#fcCancel').addEventListener('click',()=>{
+  fc.review=null;fcRender();$('#fcList [role="switch"]')?.focus();
+});
+window.addEventListener('pagehide',fcReset);
+window.addEventListener('storage',e=>{
+  if ((e.key===LS.key || e.key===null) && state.view==='feature-control') {fcReset();fcLoad();}
+});
+window.addEventListener('pageshow',e=>{if(e.persisted && state.view==='feature-control') fcLoad();});
+
 // ─── Operations console (14.8.0) ─────────────────────────────────────────────
 const opsState = { tab: 'cluster' };
 const OPS_TABS = ['cluster', 'traces', 'lineage', 'timeline', 'troubleshoot'];
@@ -3036,7 +3252,7 @@ function renderSecurity() {
 $('#langBtn').addEventListener('click', () => transition(() => {
   lang = lang === 'zh' ? 'en' : 'zh';
   store.set(LS.lang, lang);
-  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender(); mcRender();
+  applyI18n(); if (state.view==='feature-control') fcRender(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender(); mcRender();
   if (state.servers.length) renderServers();
   delete $('#pgMain').dataset.built; delete $('#obPg').dataset.built;
   if (state.view === 'playground') renderPlayground($('#pgMain'), 'main');
@@ -3060,6 +3276,7 @@ async function reloadAll() {
   if (state.view === 'models' && mh.dirty) mhLoad();
   if (state.view === 'models' && mc.dirty) mcLoad();
   if (state.view === 'universal-keys' && !uk.ready) ukLoad();
+  if (state.view === 'feature-control' && !fc.snapshot) fcLoad();
   if (state.view === 'playground') { delete $('#pgMain').dataset.built; renderPlayground($('#pgMain'), 'main'); }
   if (state.view === 'history') loadHistory();
 }

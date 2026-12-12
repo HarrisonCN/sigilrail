@@ -63,7 +63,7 @@ export function assertModelHubSecretIsolation(config: GatewayConfig, servers: re
 }
 
 /** Never offer a parallel execution path in deployments with unsupported controls. */
-function blocksModelHub(c: GatewayConfig): boolean {
+export function blocksModelHub(c: GatewayConfig): boolean {
   return c.host !== '127.0.0.1' || c.auth?.strategy !== 'api-key' ||
     !!c.security?.trustProxy || !!c.tenants?.length || !!c.tenancy ||
     !!(c.runtimeTrust || c.dlp || c.policy || c.policyEngine || c.approvalFlows ||
