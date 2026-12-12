@@ -815,7 +815,20 @@ const I18N = {
     status_online: 'online', status_degraded: 'degraded', status_reconnecting: 'reconnecting', status_offline: 'offline', status_unknown: 'unknown',
     transport: 'Transport', ping: 'Ping', toolsN: 'Tools', nextRetry: 'retry in {s}s', reconnected: 'Reconnected {id}', reconnectFail: 'Reconnect failed',
     authRequired: 'This gateway needs an API key.', setKey: 'Set key', perMin: '/min', nothing: '—', serverCount: '{a}/{b} online',
-    loadErr: 'Failed to load: {e}', truncated: 'showing first {n}'
+    loadErr: 'Failed to load: {e}', truncated: 'showing first {n}',
+    tiTitle: 'Token Intelligence', tiCoverage: 'Observed model usage only. Unknown or unobserved values are not counted as zero.',
+    tiCustom: 'Custom', tiAgent: 'Agent ID', tiProvider: 'Provider', tiModel: 'Model', tiSession: 'Session ID', tiTenant: 'Workspace ID', tiLocalDropped: 'Events dropped by this instance since startup',
+    tiFrom: 'From (local time)', tiUntil: 'To (local time)', tiApply: 'Apply filters', tiDetails: 'View token usage details', tiBack: 'Back to Overview', tiBreakdown: 'Breakdown and data sources',
+    tiLoading: 'Loading observed usage…', tiEmpty: 'No usage events match this period and these filters.',
+    tiUnknown: 'Unknown', tiUnknownTotal: 'Usage events are present, but total tokens are unknown.',
+    tiPartial: 'Partial data: totals include reported values only.', tiRestricted: 'Token usage is unavailable for this credential.',
+    tiDisabled: 'Token Intelligence is not available on this gateway.', tiError: 'Could not load token usage.',
+    tiOffline: 'Disconnected. Showing the last verified response, not live data.', tiNoConnection: 'Disconnected. Usage has not been loaded.',
+    tiInvalidRange: 'Choose a valid date range inside the past 30 days.', tiInvalidFilter: 'Use an exact identifier without spaces or control characters.', tiTotal: 'Observed total', tiInput: 'Input tokens',
+    tiOutput: 'Output tokens', tiReasoning: 'Reasoning tokens', tiCacheInput: 'Cached input tokens',
+    tiCacheRead: 'Cache read tokens', tiCacheWrite: 'Cache write tokens', tiRate: 'Observed tokens/s (period average)',
+    tiEstimate: 'Estimated cost', tiTimeline: 'Token usage by time bucket', tiProvenance: 'Provenance',
+    tiComplete: 'Complete', tiIncomplete: 'Incomplete', tiEvents: 'Events', tiNoBreakdown: 'No breakdown available',
   },
   zh: {
     skip: '跳到内容', guide: '新手引导', apiKey: 'API 密钥', theme: '切换主题', keyPh: 'API 密钥或 JWT',
@@ -862,26 +875,7 @@ const I18N = {
     status_online: '在线', status_degraded: '降级', status_reconnecting: '重连中', status_offline: '离线', status_unknown: '未知',
     transport: '传输', ping: '延迟', toolsN: '工具', nextRetry: '{s} 秒后重试', reconnected: '已重新连接 {id}', reconnectFail: '重新连接失败',
     authRequired: '此网关需要 API 密钥。', setKey: '设置密钥', perMin: '/分', nothing: '—', serverCount: '{a}/{b} 在线',
-    loadErr: '加载失败：{e}', truncated: '仅显示前 {n} 个'
-  }
-};
-const TI_I18N = {
-  en: {
-    tiTitle: 'Token Intelligence', tiCoverage: 'Observed model usage only. Unknown or unobserved values are not counted as zero.',
-    tiCustom: 'Custom', tiAgent: 'Agent ID', tiProvider: 'Provider', tiModel: 'Model', tiSession: 'Session ID', tiTenant: 'Workspace ID', tiLocalDropped: 'Events dropped by this instance since startup',
-    tiFrom: 'From (local time)', tiUntil: 'To (local time)', tiApply: 'Apply filters', tiDetails: 'View token usage details', tiBack: 'Back to Overview', tiBreakdown: 'Breakdown and data sources',
-    tiLoading: 'Loading observed usage…', tiEmpty: 'No usage events match this period and these filters.',
-    tiUnknown: 'Unknown', tiUnknownTotal: 'Usage events are present, but total tokens are unknown.',
-    tiPartial: 'Partial data: totals include reported values only.', tiRestricted: 'Token usage is unavailable for this credential.',
-    tiDisabled: 'Token Intelligence is not available on this gateway.', tiError: 'Could not load token usage.',
-    tiOffline: 'Disconnected. Showing the last verified response, not live data.', tiNoConnection: 'Disconnected. Usage has not been loaded.',
-    tiInvalidRange: 'Choose a valid date range inside the past 30 days.', tiInvalidFilter: 'Use an exact identifier without spaces or control characters.', tiTotal: 'Observed total', tiInput: 'Input tokens',
-    tiOutput: 'Output tokens', tiReasoning: 'Reasoning tokens', tiCacheInput: 'Cached input tokens',
-    tiCacheRead: 'Cache read tokens', tiCacheWrite: 'Cache write tokens', tiRate: 'Observed tokens/s (period average)',
-    tiEstimate: 'Estimated cost', tiTimeline: 'Token usage by time bucket', tiProvenance: 'Provenance',
-    tiComplete: 'Complete', tiIncomplete: 'Incomplete', tiEvents: 'Events', tiNoBreakdown: 'No breakdown available',
-  },
-  zh: {
+    loadErr: '加载失败：{e}', truncated: '仅显示前 {n} 个',
     tiTitle: 'Token 用量洞察', tiCoverage: '仅统计已观测用量。未知或不可观测的值不按零计入。',
     tiCustom: '自定义', tiAgent: 'Agent ID', tiProvider: '供应商', tiModel: '模型', tiSession: '会话 ID', tiTenant: '工作区 ID', tiLocalDropped: '当前实例启动后丢失的事件',
     tiFrom: '开始（本地时间）', tiUntil: '结束（本地时间）', tiApply: '应用筛选', tiDetails: '查看 Token 用量详情', tiBack: '返回概览', tiBreakdown: '分类统计与数据来源',
@@ -895,10 +889,8 @@ const TI_I18N = {
     tiCacheRead: '缓存读取 Token', tiCacheWrite: '缓存写入 Token', tiRate: '已观测 Token/秒（时段平均）',
     tiEstimate: '估算成本', tiTimeline: '按时段查看 Token 用量', tiProvenance: '数据来源',
     tiComplete: '完整', tiIncomplete: '不完整', tiEvents: '事件', tiNoBreakdown: '无归因数据',
-  },
+  }
 };
-Object.assign(I18N.en, TI_I18N.en);
-Object.assign(I18N.zh, TI_I18N.zh);
 const LS = { key: 'mcp-gateway.apiKey', lang: 'mcp-gateway.lang', theme: 'mcp-gateway.theme', onboarded: 'mcp-gateway.onboarded.v2' };
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
