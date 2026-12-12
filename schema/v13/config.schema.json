@@ -2220,6 +2220,10 @@
               "type": "string",
               "pattern": "^SIGILRAIL_PROVIDER_[A-Z][A-Z0-9_]{0,63}$"
             },
+            "credentialSource": {
+              "type": "string",
+              "const": "managed-memory"
+            },
             "models": {
               "minItems": 1,
               "maxItems": 16,
@@ -2250,7 +2254,6 @@
             }
           },
           "required": [
-            "apiKeyEnv",
             "models",
             "clientIds"
           ],
@@ -2263,6 +2266,10 @@
               "type": "string",
               "pattern": "^SIGILRAIL_PROVIDER_[A-Z][A-Z0-9_]{0,63}$"
             },
+            "credentialSource": {
+              "type": "string",
+              "const": "managed-memory"
+            },
             "models": {
               "minItems": 1,
               "maxItems": 16,
@@ -2293,7 +2300,6 @@
             }
           },
           "required": [
-            "apiKeyEnv",
             "models",
             "clientIds"
           ],
@@ -2305,6 +2311,10 @@
             "apiKeyEnv": {
               "type": "string",
               "pattern": "^SIGILRAIL_PROVIDER_[A-Z][A-Z0-9_]{0,63}$"
+            },
+            "credentialSource": {
+              "type": "string",
+              "const": "managed-memory"
             },
             "models": {
               "minItems": 1,
@@ -2336,9 +2346,31 @@
             }
           },
           "required": [
-            "apiKeyEnv",
             "models",
             "clientIds"
+          ],
+          "additionalProperties": false
+        },
+        "credentialManagement": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "memory"
+            },
+            "managerClientIds": {
+              "minItems": 1,
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+              }
+            }
+          },
+          "required": [
+            "mode",
+            "managerClientIds"
           ],
           "additionalProperties": false
         }

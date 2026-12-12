@@ -3,7 +3,7 @@ import { Script, createContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
-const code = html.slice(html.indexOf('const MH_MAX_BYTES'), html.indexOf('// ─── Overview rendering'));
+const code = html.slice(html.indexOf('const MH_MAX_BYTES'), html.indexOf('// ─── Temporary provider credentials'));
 const configured = {provider:'openai',id:'operator-test',modalities:['text'],verification:'operator-configured'};
 class Control {
   value = '';

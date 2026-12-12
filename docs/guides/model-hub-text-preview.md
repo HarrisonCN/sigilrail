@@ -104,3 +104,62 @@ or evidence of completed usage reconciliation. Streaming, true model discovery, 
 credential storage, Image Studio, additional providers and live paid-account tests are not
 included. Tests use an isolated HTTP fixture and dedicated mock keys, not provider production
 access.
+
+## Optional temporary credential manager
+
+By default the Dashboard cannot manage provider keys and the existing environment-reference
+installation is unchanged. For a local workspace with no durable credential store, an
+operator can provision a **memory-only** slot for a provider. Set
+`modelHub.credentialManagement.mode: memory`, assign separate named, unrestricted
+Gateway credentials to `managerClientIds`, and set the provider slot's
+`credentialSource: managed-memory` **in place of** `apiKeyEnv`:
+
+```yaml
+version: 13
+host: 127.0.0.1
+port: 3000
+servers: []
+auth:
+  strategy: api-key
+  apiKeys:
+    - name: model-preview
+      key: '${SIGILRAIL_GATEWAY_OPERATOR_KEY}'
+    - name: model-key-manager
+      key: '${SIGILRAIL_GATEWAY_KEY_MANAGER}'
+modelHub:
+  credentialManagement:
+    mode: memory
+    managerClientIds: [key:model-key-manager]
+  openai:
+    credentialSource: managed-memory
+    clientIds: [key:model-preview]
+    models: [gpt-4.1-mini] # Example; use an exact ID authorized for this account.
+```
+
+Open the direct local Dashboard with the named **manager** Gateway key and select AI
+Model Hub. The temporary credential panel can set, replace, or remove a provider key.
+Switch back to the separate **caller** Gateway key to use the playground. A key manager
+does not gain inference permission through this configuration and callers cannot
+read or write the credential slots. Model Hub configuration changes require restart.
+
+The manager sends sensitive data only in the local, authenticated JSON write. It must
+not be exposed through a proxy or deployed for tenants. Existing unsupported gateway
+modes are still denied. There is one fixed slot per configured provider and no dynamic
+connection IDs. No database or browser storage receives a provider key. Process shutdown
+clears slots; process memory, dumps, privileged host access and browser extensions are
+outside this boundary. Do not rely on language-level secret zeroization. The panel
+reports only whether a slot is configured, not whether the vendor recognizes the key.
+Removing or rotating it affects new dispatch only; revoke the previous key at the vendor
+if needed. It cannot recall an already submitted request.
+
+Management endpoints (only available in the opted-in loopback mode):
+
+- `GET /api/v1/ai/credentials`: returns configured slot statuses and opaque revisions.
+- `PUT /api/v1/ai/credentials/:provider`: JSON `{secret, expectedRevision}`. Sets or
+  rotates a slot. The response is only `{provider, configured, revision}`.
+- `DELETE /api/v1/ai/credentials/:provider`: JSON `{expectedRevision}`. Removes a
+  slot and returns the same status shape. A stale revision yields `409`; re-read rather
+  than replaying a write. Revisions also change across process restart.
+
+Durable encrypted storage, external secret backends for this manager, verification and
+discovery are not included. No live vendor calls are needed to set or remove a slot.

@@ -201,6 +201,9 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .mh-facts b { overflow-wrap:anywhere; white-space:normal; }
 .mh-state { margin:0; min-height:1.5em; overflow-wrap:anywhere; }
 .mh-state[data-kind="warning"] { color:var(--warn); }
+.mc-card { margin-top:14px; }
+.mc-form { margin-top:12px; }
+.mc-form input { width:100%; min-width:0; }
 @media (max-width:760px) { .mh-grid { grid-template-columns:minmax(0,1fr); } .mh-form button { min-height:42px; } }
 /* ── Charts ──────────────────────────────────────────── */
 .chart { width: 100%; height: 190px; display: block; overflow: visible; }
@@ -618,6 +621,20 @@ tbody tr:hover { background: var(--surface-2); }
         </div>
       </div>
     </div>
+    <div id="mcCard" class="card mc-card" hidden>
+      <h2 data-i18n="mcTitle">Temporary provider keys</h2>
+      <p id="mcHelp" class="muted" data-i18n="mcHelp">Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.</p>
+      <form id="mcForm" class="mh-form mc-form" autocomplete="off">
+        <label><span data-i18n="mcProvider">Provider slot</span><select id="mcProvider" class="input" disabled aria-describedby="mcHelp"></select></label>
+        <p id="mcState" class="mh-state muted" role="status" aria-live="polite"></p>
+        <label><span data-i18n="mcSecret">Provider API key</span><input id="mcSecret" class="input" type="password" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off" disabled aria-describedby="mcHelp"></label>
+        <div class="row">
+          <button id="mcSave" class="btn primary" type="submit" disabled data-i18n="mcSave">Save or replace key</button>
+          <button id="mcRemove" class="btn ghost" type="button" disabled data-i18n="mcRemove">Remove key</button>
+          <button id="mcRefresh" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
+        </div>
+      </form>
+    </div>
   </section>
 
   <!-- Servers -->
@@ -871,6 +888,12 @@ const I18N = {
     mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
+    mcTitle: 'Temporary provider keys', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
+    mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
+    mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
+    mcConfigured: 'A key is set. Its validity has not been tested.',
+    mcRefreshNeeded: 'The credential status may have changed. Refresh before making another change.',
+    mcReadFailed: 'Unable to load credential status. Refresh to try again.',
     mhNoModel: 'Select a model', mhNoResult: 'The response will appear here.', mhLoading: 'Checking configured models…', mhReady: 'Only models allowed for this Gateway credential are listed.',
     mhDemo: 'Model calls are disabled in this public demo.', mhNoKey: 'Connect with an authorized Gateway API key first.',
     mhUnavailable: 'Model Hub is not available on this gateway.', mhDenied: 'This credential is not authorized to use Model Hub.',
@@ -943,6 +966,12 @@ const I18N = {
     mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
+    mcTitle: '临时供应商密钥', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
+    mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
+    mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
+    mcConfigured: '已设置密钥，但未验证其有效性。',
+    mcRefreshNeeded: '密钥状态可能已变更，请刷新后再修改。',
+    mcReadFailed: '无法加载密钥状态，请刷新后重试。',
     mhNoModel: '请选择模型', mhNoResult: '响应将在这里显示。', mhLoading: '正在检查已配置模型…', mhReady: '仅显示当前网关凭据有权使用的模型。',
     mhDemo: '公开演示不支持模型调用。', mhNoKey: '请先使用已授权的网关 API 密钥连接。',
     mhUnavailable: '此网关未提供 AI 模型中心。', mhDenied: '此凭据没有使用 AI 模型中心的权限。',
@@ -1067,7 +1096,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 // ─── API ─────────────────────────────────────────────────────────────────────
 function getKey() { try { return sessionStorage.getItem(LS.key) || store.get(LS.key) || ''; } catch { return store.get(LS.key) || ''; } }
 function setKey(key, remember) {
-  tiReset(); mhReset();
+  tiReset(); mhReset(); mcReset();
   try { sessionStorage.removeItem(LS.key); } catch {}
   store.del(LS.key);
   if (!key) return;
@@ -1164,7 +1193,8 @@ function go(view, push = true) {
   if (view === 'playground') renderPlayground($('#pgMain'), 'main');
   if (view === 'history') loadHistory();
   if (view === 'ops') loadOpsConsole();
-  if (view === 'models') mhLoad();
+  if (view === 'models') { mhLoad(); mcLoad(); }
+  else mcReset();
   if (view === 'config') loadConfigEditor();
   if (view === 'connect') { renderSnippets($('#connectCard'), 'main'); loadSecurity(); }
   if (view === 'overview') requestAnimationFrame(renderCharts);
@@ -1831,7 +1861,7 @@ $('#tiFilters').addEventListener('submit', (e) => { e.preventDefault(); tiApply(
 $('#tiOpen').addEventListener('click', () => { tiFocusTarget = '#tiDetailTitle'; go('tokens'); });
 $('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('overview'); });
 window.addEventListener('storage', (event) => {
-  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); if (state.view === 'models') mhLoad(); }
+  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); mcReset(); if (state.view === 'models') { mhLoad(); mcLoad(); } }
 });
 
 // ─── AI Model Hub (experimental, operator-configured text only) ───────────────
@@ -1947,6 +1977,106 @@ $('#mhPrompt').addEventListener('input', mhRender);
 $('#mhModel').addEventListener('change', mhRender);
 $('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
 
+// ─── Temporary provider credentials ───────────────────────────────────────────
+const mcNames = new Map([['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini']]);
+const mc = {slots:new Map(), op:null, status:null, visible:false, dirty:true};
+const mcKeyPattern = /^[!-~]{16,512}$/;
+function mcParse(value) {
+  if (!mcNames.has(value?.provider) || typeof value.configured !== 'boolean' ||
+      typeof value.revision !== 'string' || value.revision.length === 0 || value.revision.length > 128) return null;
+  return {provider:value.provider, configured:value.configured, revision:value.revision};
+}
+function mcRender() {
+  const slot = mc.slots.get($('#mcProvider').value);
+  const editable = mc.visible && !mc.op && !!slot && !mc.status;
+  $('#mcCard').hidden = !mc.visible;
+  $('#mcProvider').disabled = !!mc.op || !mc.slots.size;
+  $('#mcSecret').disabled = !editable;
+  $('#mcSave').disabled = !editable || !mcKeyPattern.test($('#mcSecret').value);
+  $('#mcRemove').disabled = !editable || !slot?.configured;
+  $('#mcRefresh').disabled = !!mc.op;
+  const message = mc.status ?? (slot?.configured ? 'mcConfigured' : 'mcEmpty');
+  $('#mcState').textContent = t(message);
+  $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed'].includes(message) ? 'warning' : 'info';
+}
+function mcReset() {
+  mc.op?.abort(); mc.op = null; mc.status = null; mc.visible = false; mc.dirty = true;
+  mc.slots.clear();
+  $('#mcSecret').value = ''; $('#mcProvider').replaceChildren(); mcRender();
+}
+async function mcLoad() {
+  if (mc.op || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  const selected = $('#mcProvider').value;
+  mc.dirty = false;
+  mc.slots.clear(); $('#mcProvider').replaceChildren(); $('#mcSecret').value = '';
+  const op = new AbortController();
+  const timeout = setTimeout(() => op.abort(), 8000);
+  mc.op = op; mc.status = 'mcLoading'; mcRender();
+  try {
+    const response = await api('/ai/credentials', {redirect:'error', signal:op.signal});
+    if (mc.op !== op) return;
+    if (!Array.isArray(response?.credentials) || response.credentials.length < 1 || response.credentials.length > mcNames.size) throw Error();
+    const slots = new Map();
+    for (const value of response.credentials) {
+      const row = mcParse(value);
+      if (!row || slots.has(row.provider)) throw Error();
+      slots.set(row.provider, row);
+    }
+    mc.slots = slots; mc.visible = true; mc.status = null;
+    $('#mcProvider').replaceChildren(...Array.from(slots.keys(), id => new Option(mcNames.get(id), id)));
+    $('#mcProvider').value = slots.has(selected) ? selected : slots.keys().next().value;
+  } catch (error) {
+    if (mc.op !== op) return;
+    if ([401,403,404].includes(error?.status)) mc.visible = false;
+    mc.status = 'mcReadFailed';
+  } finally {
+    clearTimeout(timeout);
+    if (mc.op === op) { mc.op = null; mcRender(); }
+  }
+}
+async function mcMutate(method) {
+  if (!mc.visible || mc.op || mc.status || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  const slot = mc.slots.get($('#mcProvider').value);
+  if (!slot || (method === 'DELETE' && !slot.configured)) return;
+  const field = $('#mcSecret');
+  if (method === 'PUT' && !mcKeyPattern.test(field.value)) { field.value = ''; mcRender(); return; }
+  const op = new AbortController();
+  const timeout = setTimeout(() => op.abort(), 8000);
+  mc.op = op; mc.status = 'mcWorking';
+  // Never retain an input value in view state, or read it again after submission.
+  try {
+    let pending;
+    try {
+      pending = api('/ai/credentials/' + slot.provider, {
+        method, redirect:'error', signal:op.signal, headers:{'Content-Type':'application/json'},
+        body:method === 'PUT'
+          ? JSON.stringify({secret:field.value, expectedRevision:slot.revision})
+          : JSON.stringify({expectedRevision:slot.revision}),
+      });
+    } finally {
+      field.value = ''; mcRender();
+    }
+    const row = mcParse(await pending);
+    if (mc.op !== op) return;
+    if (!row || row.provider !== slot.provider || row.revision === slot.revision || row.configured !== (method === 'PUT')) throw Error();
+    mc.slots.set(row.provider, row); mc.status = null;
+  } catch {
+    // Includes stale revisions and unknown outcomes. Never replay a mutation.
+    if (mc.op === op) mc.status = 'mcRefreshNeeded';
+  } finally {
+    clearTimeout(timeout);
+    if (mc.op === op) { mc.op = null; mcRender(); }
+  }
+}
+$('#mcForm').addEventListener('submit', event => { event.preventDefault(); mcMutate('PUT'); });
+$('#mcRemove').addEventListener('click', () => mcMutate('DELETE'));
+$('#mcRefresh').addEventListener('click', mcLoad);
+$('#mcProvider').addEventListener('change', () => { $('#mcSecret').value = ''; mcRender(); });
+$('#mcSecret').addEventListener('input', mcRender);
+window.addEventListener('pagehide', mcReset);
+window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
+
+// ─── End temporary provider credentials ──────────────────────────────────────
 // ─── Overview rendering ──────────────────────────────────────────────────────
 function kpiCard(id, label, sub) {
   return `<div class="card kpi" id="k-${id}"><div class="label">${esc(label)}</div><div class="value" data-v="0">—</div><div class="sub">${sub}</div><svg class="spark" viewBox="0 0 84 30" preserveAspectRatio="none" aria-hidden="true"></svg></div>`;
@@ -2627,7 +2757,7 @@ function renderSecurity() {
 $('#langBtn').addEventListener('click', () => transition(() => {
   lang = lang === 'zh' ? 'en' : 'zh';
   store.set(LS.lang, lang);
-  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender();
+  applyI18n(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender(); mcRender();
   if (state.servers.length) renderServers();
   delete $('#pgMain').dataset.built; delete $('#obPg').dataset.built;
   if (state.view === 'playground') renderPlayground($('#pgMain'), 'main');
@@ -2649,6 +2779,7 @@ async function reloadAll() {
   updateLive();
   startLive(); tiSchedule();
   if (state.view === 'models' && mh.dirty) mhLoad();
+  if (state.view === 'models' && mc.dirty) mcLoad();
   if (state.view === 'playground') { delete $('#pgMain').dataset.built; renderPlayground($('#pgMain'), 'main'); }
   if (state.view === 'history') loadHistory();
 }
