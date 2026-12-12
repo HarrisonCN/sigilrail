@@ -3,7 +3,10 @@
  * front page at the root, the demo dashboard under dashboard/, the portal beside the front page.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'url';
 import vm from 'vm';
 
@@ -76,11 +79,26 @@ describe('Pages front page', () => {
 
 describe('Pages workflow', () => {
   it('publishes the front page at the root, the demo dashboard under dashboard/ and the portal beside them', () => {
-    expect(pages).toContain('cp site/index.html _site/index.html');
-    expect(pages).toContain('> _site/dashboard/index.html');
-    expect(pages).toContain('grep -q \'src="../demo.js"\' _site/dashboard/index.html');
-    expect(pages).toContain('> _site/portal.html');
+    expect(pages).toContain('run: node scripts/build-dashboard-demo.mjs _site');
     expect(pages).toMatch(/paths: \[site\/\*\*, dashboard\/\*\*/);
+    const dir = mkdtempSync(join(tmpdir(), 'sigilrail-pages-'));
+    const script = join(root, 'scripts', 'build-dashboard-demo.mjs');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string };
+    try {
+      execFileSync(process.execPath, [script, dir], { cwd: root, env: { ...process.env, GITHUB_SHA: commit } });
+      expect(readFileSync(join(dir, 'index.html'), 'utf8')).toBe(html);
+      expect(readFileSync(join(dir, 'dashboard', 'index.html'), 'utf8')).toContain(
+        `<script src="../demo.${commit}.js" data-demo-version="${version}" data-demo-commit="${commit}"></script>`);
+      expect(readFileSync(join(dir, 'portal.html'), 'utf8')).toContain(
+        `<script src="demo.${commit}.js" data-demo-version="${version}" data-demo-commit="${commit}"></script>`);
+      expect(readFileSync(join(dir, `demo.${commit}.js`), 'utf8')).toBe(mockSrc);
+      expect(() => execFileSync(process.execPath, [script, dir], {
+        cwd: root, env: { ...process.env, GITHUB_SHA: '0'.repeat(40) }, stdio: 'pipe',
+      })).toThrow(/does not match the expected source commit/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('the demo ribbon links back to the front page', () => {
