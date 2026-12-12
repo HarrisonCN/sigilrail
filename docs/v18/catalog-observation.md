@@ -17,3 +17,5 @@ The reader generates a fresh 32-byte nonce. The authenticated POST to `/v2/catal
 The observation is about a specified generation. A fresh observation of that generation cannot prove that a newer generation or a revocation was never issued elsewhere. Each side provisions its pin independently. A reader retaining the newer pin rejects an older or same-sequence conflicting approval. A coordinated rollback of both configurations still requires external custody to detect. There is no online successor election, independently durable latest-generation register, signed revocation stream, or dispatch-time fencing in this change. A reader must never learn its required pin from this endpoint.
 
 The integration test runs the real CLI against the TLS witness and independently signs two conflicting catalog approvals. It checks wrong credentials, wrong challenge, expiry, an altered witness signature, exact-pin disagreement and replacement of the approval file between requests.
+
+For a single custodian that persists and serializes signed successors, see the [catalog register](catalog-register.md).
