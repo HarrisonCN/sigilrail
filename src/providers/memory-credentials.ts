@@ -4,7 +4,7 @@ import { modelProviderIds, type ModelProviderId } from './model-hub-config.js';
 export const providerSecretPattern = /^[!-~]{16,512}$/;
 const makeSlot = () => ({ revision: randomUUID(), secret: undefined as string | undefined });
 
-/** Three process-local slots. No untrusted identifiers, storage, timers, or provider transport. */
+/** One bounded process-local slot per compiled provider. No untrusted identifiers, storage, timers, or provider transport. */
 export class MemoryProviderCredentials {
   readonly #slots = new Map(modelProviderIds.map(id => [id, makeSlot()]));
 

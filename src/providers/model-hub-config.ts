@@ -4,7 +4,7 @@ const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const clientId = z.string().regex(/^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const unique = (values: string[]) => new Set(values).size === values.length;
 
-export const modelProviderIds = ['openai', 'anthropic', 'gemini'] as const;
+export const modelProviderIds = ['openai', 'anthropic', 'gemini', 'xai', 'deepseek', 'moonshot', 'qwen', 'zai'] as const;
 export type ModelProviderId = typeof modelProviderIds[number];
 export const geminiModelId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const providerSettings = z.object({
@@ -21,6 +21,11 @@ export const ModelHubSchema = z.object({
   openai: providerSettings.optional(),
   anthropic: providerSettings.optional(),
   gemini: providerSettings.extend({ models: z.array(z.string().regex(geminiModelId)).min(1).max(16).refine(unique) }).optional(),
+  xai: providerSettings.optional(),
+  deepseek: providerSettings.optional(),
+  moonshot: providerSettings.optional(),
+  qwen: providerSettings.optional(),
+  zai: providerSettings.optional(),
   credentialManagement: z.object({
     mode: z.literal('memory'),
     managerClientIds: z.array(clientId).min(1).max(8).refine(unique),

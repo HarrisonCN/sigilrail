@@ -1,3 +1,5 @@
+import { runXaiText } from './xai-text.js';
+import { compatibleChatAdapters } from './compatible-chat-text.js';
 import { runAnthropicText } from './anthropic-text.js';
 import { runGeminiText } from './gemini-text.js';
 import { runOpenAiText } from './openai-text.js';
@@ -13,4 +15,6 @@ export const textAdapters = Object.freeze({
   openai: Object.freeze({ run: runOpenAiText }),
   anthropic: Object.freeze({ run: runAnthropicText }),
   gemini: Object.freeze({ run: runGeminiText }),
+  xai: Object.freeze({ run: runXaiText }),
+  ...compatibleChatAdapters,
 } satisfies Record<ModelProviderId, TextAdapter>);
