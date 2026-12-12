@@ -1,0 +1,118 @@
+/** Exact local estimates, not provider bills. One monetary unit = 10^9 atoms. */
+export const MONEY_UNIT = 1_000_000_000n;
+export const MAX_MODEL_MONEY = 1_000_000_000n * MONEY_UNIT;
+const MILLION = 1_000_000n;
+const tokenMax = 1_000_000_000;
+
+export function parseModelMoney(value: unknown): bigint {
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,9})(?:\.\d{1,9})?$/.test(value)) throw new Error('Invalid exact model amount');
+  const [whole, fraction=''] = value.split('.');
+  const atoms = BigInt(whole!) * MONEY_UNIT + BigInt(fraction.padEnd(9, '0'));
+  if (atoms > MAX_MODEL_MONEY) throw new Error('Exact model amount is out of range');
+  return atoms;
+}
+
+export function formatModelMoney(atoms: bigint): string {
+  if (typeof atoms !== 'bigint' || atoms < 0n || atoms > MAX_MODEL_MONEY) throw new Error('Exact model amount is out of range');
+  return (atoms / MONEY_UNIT).toString() + '.' + (atoms % MONEY_UNIT).toString().padStart(9, '0');
+}
+
+export type ModelTokenRates = {
+  /** Applied to the ordinary (non-cache) portion of input. All rates are per million tokens. */
+  input: string;
+  cachedInput: string;
+  cacheWriteInput: string;
+  /** Applied to the ordinary (non-reasoning) portion of output. */
+  output: string;
+  reasoningOutput: string;
+};
+export type TextPrice = {
+  provider: string;
+  /** Exact configured provider-model ID; no wildcard matching. */
+  model: string;
+  version: string;
+  source: { kind: 'administrator' } | { kind: 'official'; url: string };
+  currency: string;
+  validFrom: number;
+  expiresAt: number;
+  /** Only a flat, text-token-only schedule. Other schedules cannot use this quote. */
+  kind: 'flat-text-token-v1';
+  rates: ModelTokenRates;
+};
+
+const label = /^[A-Za-z0-9][A-Za-z0-9_.:/@+()-]{0,127}$/;
+export function isModelCurrency(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Z]{3}$/.test(v);
+}
+
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= tokenMax;
+const above = (n:unknown,max:number) => typeof n==='number' && Number.isSafeInteger(n) && n>max;
+const millis = (n: number) => Number.isSafeInteger(n) && n > 0;
+const max = (...ns: bigint[]) => ns.reduce((a,b) => a > b ? a : b);
+function compute(parts: ReadonlyArray<readonly [number,bigint]>): bigint | null {
+  const numerator = parts.reduce((total,[n,rate]) => total + BigInt(n)*rate, 0n);
+  // Round up once, not separately per token class.
+  const cost = (numerator + MILLION - 1n) / MILLION;
+  return cost <= MAX_MODEL_MONEY ? cost : null;
+}
+
+type Usage = {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  /** Normalized disjoint subsets of total input. null = not known; zero must be supported by evidence. */
+  cachedInputTokens: number | null;
+  cacheWriteInputTokens: number | null;
+  /** Inclusive of output, not an additional token count. null = not known. */
+  reasoningTokens: number | null;
+};
+
+export type TextPriceEvaluation = {kind:'priced'; actual:bigint} | {kind:'unknown'} |
+  {kind:'mismatch'; reason:'ceiling-exceeded'};
+
+export type TextPriceQuote = Readonly<{
+  currency: string;
+  provider: string;
+  model: string;
+  version: string;
+  maximum: bigint;
+  expiresAt: number;
+  /** A local estimate; a violated assumption must be treated differently from missing usage. */
+  evaluate(usage: Usage):TextPriceEvaluation;
+}>;
+
+/**
+ * @param ceiling A conservative total-input and total-output bound enforced by the trusted adapter.
+ * Never pass a request's self-reported usage, optimistic tokenizer estimate, or a provider cap
+ * that excludes billed reasoning tokens, cache writes, or other priced tokens.
+ */
+export function quoteTextPrice(price: TextPrice, target: {provider:string; model:string; currency:string},
+  ceiling: {inputTokens:number; outputTokens:number}, now: number): TextPriceQuote | null {
+  if (price.kind !== 'flat-text-token-v1' || !label.test(price.provider) || !label.test(price.model) || !label.test(price.version) ||
+      !isModelCurrency(price.currency) || price.provider !== target.provider || price.model !== target.model || price.currency !== target.currency ||
+      !millis(now) || !millis(price.validFrom) || !millis(price.expiresAt) || now < price.validFrom || now >= price.expiresAt ||
+      !count(ceiling.inputTokens) || !count(ceiling.outputTokens)) return null;
+  try {
+    if (price.source.kind === 'official') {
+      const url = new URL(price.source.url);
+      if (url.protocol !== 'https:' || url.username || url.password) return null;
+    } else if (price.source.kind !== 'administrator') return null;
+    const rates = price.rates;
+    const [input, cached, write, output, reasoning] = [rates.input, rates.cachedInput, rates.cacheWriteInput, rates.output, rates.reasoningOutput]
+      .map(parseModelMoney) as [bigint,bigint,bigint,bigint,bigint];
+    const maxInput = ceiling.inputTokens, maxOutput = ceiling.outputTokens;
+    const maximum = compute([[maxInput,max(input,cached,write)],[maxOutput,max(output,reasoning)]]);
+    if (maximum === null) return null;
+    return Object.freeze({currency:price.currency, provider:price.provider, model:price.model, version:price.version, maximum, expiresAt:price.expiresAt,
+      evaluate(usage: Usage):TextPriceEvaluation {
+        const {inputTokens:i, outputTokens:o, cachedInputTokens:c, cacheWriteInputTokens:w, reasoningTokens:r} = usage;
+        if (above(i,maxInput) || above(o,maxOutput)) return {kind:'mismatch',reason:'ceiling-exceeded'};
+        if (!count(i) || !count(o) || (c!==null&&!count(c)) ||
+          (w!==null&&!count(w)) || (r!==null&&!count(r))) return {kind:'unknown'};
+        if (((c===null || w===null) && !(input===cached && input===write)) || (r===null && output!==reasoning)) return {kind:'unknown'};
+        if ((c??0)+(w??0)>i || (r??0)>o) return {kind:'unknown'};
+        const actual=compute([[i-(c??0)-(w??0),input],[c??0,cached],[w??0,write],[o-(r??0),output],[r??0,reasoning]]);
+        return actual===null ? {kind:'mismatch',reason:'ceiling-exceeded'} : {kind:'priced',actual};
+      },
+    });
+  } catch { return null; }
+}
