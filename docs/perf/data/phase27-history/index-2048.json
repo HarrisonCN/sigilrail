@@ -1,0 +1,22 @@
+{
+  "records": 2048,
+  "host": "AMD EPYC 9V74 80-Core Processor",
+  "node": "v24.22.3",
+  "openssl": "3.5.9",
+  "commit": "6ef4a3de1cdc2393e5543c2d423a1f155638caf0",
+  "databaseBytes": 11227136,
+  "indexBytes": 1331200,
+  "processPeakRssKiBOnLinux": 246592,
+  "wallMs": 1667.0593849999996,
+  "cpuMs": 1807.515,
+  "receiptFloor": {
+    "sequence": 2048,
+    "digest": "4d2d74afebc6d4c75c5a42dd83b458a045bfa43ababd7dad6f0aa689f2ae9a21"
+  },
+  "checkpointPin": {
+    "sequence": 2048,
+    "digest": "4aa2eb0c732bc4ee0a34e83e1f1d985973df7e532ec227757da14c8fc4495644"
+  },
+  "status": "VerifiedOfflineCheckpoint",
+  "scope": "one fresh local fixture; independently keyed offline full replay and Patricia build; exact membership and absence verified"
+}

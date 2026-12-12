@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,6 +60,25 @@ it.skipIf(process.platform === 'win32')('replays a signed continuation, preserve
       try { db.exec(sql); } finally { db.close(); }
       expect(() => verifyAdmissionHistoryV3(altered, source, pin)).toThrow(failure);
     }
+    // Kill the writer after a signed segment, before COMMIT. Transfer ephemeral test material only via stdin.
+    const interrupted = join(dir, 'interrupted');
+    const killed = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs';
+      import { stageAdmissionHistoryV3 } from './src/security/admission-history-v3.ts';
+      const { file, source, records, key } = JSON.parse(readFileSync(0, 'utf8'));
+      function* partial() {
+        yield* records;
+        process.kill(process.pid, 'SIGKILL');
+      }
+      stageAdmissionHistoryV3(file, source, partial(), key);
+    `], { timeout: 15000, input: JSON.stringify({ file: interrupted, source, key: key.privateKey,
+      records: Array.from({ length: 256 }, (_, i) => claim(i + 3)) }) });
+    expect(killed.signal).toBe('SIGKILL');
+    expect(() => verifyAdmissionHistoryV3(interrupted, source, pin)).toThrow();
+    const partial = readFileSync(interrupted);
+    expect(() => stage('interrupted', [claim(3)])).toThrow(/EEXIST|rollback journal/);
+    expect(readFileSync(interrupted)).toEqual(partial);
+    expect(verifyAdmissionHistoryV3(file, source, pin).sequence).toBe(259);
     expect(readFileSync(store.db)).toEqual(before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 30000);
