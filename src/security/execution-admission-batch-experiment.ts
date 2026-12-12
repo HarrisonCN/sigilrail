@@ -75,6 +75,7 @@ export async function experimentActivateOriginalAdmissionBatch(
   local: LiveLocal, anchor: Anchor, expected: ExecutionAdmissionFloor,
   originals: readonly Original[],
   signer: { roots: ExecutionAdmissionRoots; key: HybridPrivateKey; migrationDigest: string },
+  reserve?: ReturnType<typeof bindExecutionAdmissionRecoveryAnchor>['reserveOriginal'],
 ): Promise<OriginalOutcome[]> {
   if (!Array.isArray(originals) || originals.length < 1 || originals.length > 8) throw new Error('Invalid original batch size');
   const nonceSet = new Set<string>();
@@ -103,7 +104,19 @@ export async function experimentActivateOriginalAdmissionBatch(
     catch { return false; }
   });
   if (!committed.length) return outcomes;
-  const result = await commitAndConfirmExactBatch(local, anchor, expected, committed.map(x => x.request.claim));
+  const claims = committed.map(x => x.request.claim);
+  const lease = reserve && await reserve(expected, claims);
+  if (lease && (!lease.valid() || committed.some(({ request }) => !eligible(request)))) {
+    await lease.cancel().catch(() => undefined); // The independent deadline also releases abandoned slots.
+    return outcomes;
+  }
+  let result;
+  try {
+    result = await commitAndConfirmExactBatch(local, lease ? { batchLimit: anchor.batchLimit, advance: lease.advance } : anchor, expected, claims);
+  } catch (error) {
+    if (lease) await lease.cancel().catch(() => undefined);
+    throw error;
+  }
   let exact = false;
   if (result.status === 'confirmed') {
     try {

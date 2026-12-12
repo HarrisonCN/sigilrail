@@ -50,8 +50,8 @@ export async function scheduleStrictRequests(
   mode: 'open' | 'closed', rate: number | null, width: number, total: number,
   invoke: (protocol: StrictTiming['protocol']) => Promise<StrictTiming>, samples: StrictTiming[],
 ) {
-  if (!Number.isSafeInteger(width) || width < 1 || width > 8 || !Number.isSafeInteger(total) || total < 2 || total > 80 ||
-      (mode === 'open' ? rate === null || !Number.isSafeInteger(rate) || rate < 1 || rate > 8 : rate !== null)) {
+  if (!Number.isSafeInteger(width) || width < 1 || width > 32 || !Number.isSafeInteger(total) || total < 2 || total > 80 ||
+      (mode === 'open' ? rate === null || !Number.isSafeInteger(rate) || rate < 1 || (rate > 8 && ![16, 32, 64].includes(rate)) : rate !== null)) {
     throw new Error('Invalid bounded strict benchmark schedule');
   }
   const period = rate === null ? null : 1000 / rate;
@@ -118,6 +118,14 @@ export async function scheduleStrictRequests(
 const readMaybe = (file: string) => {
   try { return readFileSync(file, 'utf8').trim(); } catch { return undefined; }
 };
+function processIo(pid: number) {
+  const values = readMaybe('/proc/' + pid + '/io');
+  if (values === undefined) return;
+  const read = /^read_bytes:\s*(\d+)$/m.exec(values), written = /^write_bytes:\s*(\d+)$/m.exec(values);
+  if (!read || !written) return;
+  const r = Number(read[1]), w = Number(written[1]);
+  if (Number.isSafeInteger(r) && Number.isSafeInteger(w)) return { read: r, written: w };
+}
 function sample(pid: number) {
   const stat = readMaybe('/proc/' + pid + '/stat');
   const status = readMaybe('/proc/' + pid + '/status');
@@ -142,6 +150,7 @@ export function startStrictMeasurement(pid: number, attribution = 'Gateway CLI c
       if (Number.isSafeInteger(clk) && clk > 0) ticksPerSecond = clk;
     } catch { /* /proc CPU time is optional when not attributable. */ }
   }
+  const initialIo = processIo(pid);
   const first = sample(pid), started = performance.now();
   let peak = first?.rss ?? 0, sampled = first ? 1 : 0;
   const timer = setInterval(() => {
@@ -153,12 +162,14 @@ export function startStrictMeasurement(pid: number, attribution = 'Gateway CLI c
     stop: () => {
       clearInterval(timer);
       const elapsedMs = performance.now() - started;
-      const last = sample(pid);
+      const last = sample(pid), finalIo = processIo(pid);
       if (last) { peak = Math.max(peak, last.rss); sampled++; }
       return {
         elapsedMs,
         gatewayProcess: first && last ? {
           attribution,
+          processStorageIoBytes: initialIo && finalIo && finalIo.read >= initialIo.read && finalIo.written >= initialIo.written
+            ? { read: finalIo.read - initialIo.read, written: finalIo.written - initialIo.written } : null,
           cpuMs: ticksPerSecond && last.ticks >= first.ticks ? (last.ticks - first.ticks) * 1000 / ticksPerSecond : null,
           cpuTickHz: ticksPerSecond ?? null, rssBeforeBytes: first.rss, rssAfterBytes: last.rss,
           sampledPeakRssBytes: peak, rssSamples: sampled, targetRssIntervalMs: 100,
@@ -190,6 +201,7 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
       clientProof: timing(ok.flatMap(s => s.clientProofMs === undefined ? [] : [s.clientProofMs])),
       call: timing(ok.flatMap(s => s.callMs === undefined ? [] : [s.callMs])),
       endToEnd: timing(ok.map(s => s.endToEndMs)),
+      allTerminalEndToEnd: timing(observations.map(s => s.endToEndMs)),
     }];
   }));
   const r = {
@@ -197,7 +209,7 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     resourceIsolation: scope.concurrency
       ? 'all fixture processes colocated; Gateway and Recovery Anchor PID resources attributed separately'
       : 'all fixture processes colocated; only Gateway PID CPU/RSS attributed',
-    monotonicClock: 'performance.now; nearest-rank percentiles use successful operations only',
+    monotonicClock: 'performance.now; nearest-rank terminal summaries include every dispatched outcome; stage and successful summaries use successful operations',
     security: ['native Ed25519+ML-DSA-65 client proof', 'live independent authority and trust witness',
       'V2 admission over pinned TLS with retained floor', 'real Connect and GraphQL upstream fixtures',
       'local execution journal and continuous independently witnessed checkpoint policy',
@@ -219,6 +231,10 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     },
     attemptedOperationsPerSecond: samples.length * 1000 / scope.elapsedMs,
     successfulOperationsPerSecond: samples.filter(s => s.succeeded).length * 1000 / scope.elapsedMs,
+    terminalLatencyMs: timing(samples.map(s => s.endToEndMs)),
+    successfulLatencyMs: timing(samples.filter(s => s.succeeded).map(s => s.endToEndMs)),
+    // The local fixture is bounded to 80 offers; P99.9 is unqualified at this sample size.
+    p999Ms: null,
     protocols,
     samples,
   };

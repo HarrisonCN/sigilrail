@@ -142,3 +142,16 @@ export interface GenerationApprovalPolicy {
 export function readCatalogPrivateKey(file: string) {
   return parseHybridPrivateKey(JSON.parse(protectedText(file, 16384, true)), 'native').privateKey;
 }
+
+/** Recheck both the signed predecessor link and the physical catalog transition. */
+export function catalogRegisterSuccessor(input: unknown, authority: CatalogAuthority,
+  admissionKey: HybridPublicKey, previous?: Approval) {
+  const d = readApproval(input, independentCatalogAuthority(authority, admissionKey), Date.now());
+  if (d.payload.keyId !== authority.keyId ||
+      d.payload.previousApprovalDigest !== (previous ? approvalPin(previous).digest : null) ||
+      (previous && d.payload.approvedAt < previous.payload.approvedAt)) {
+    throw new Error('Catalog predecessor or signing key differs');
+  }
+  checkSuccessor(d.payload.catalog, previous);
+  return d;
+}
