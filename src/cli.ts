@@ -42,6 +42,25 @@ program
   .description('Sigilrail (formerly mcp-gateway): the security gateway for AI agents, MCP and A2A')
   .version(VERSION);
 
+program.command('init-model-hub-vault')
+  .description('Initialize a new, empty private Model Hub credential database; never overwrites an existing file')
+  .requiredOption('-c, --config <path>', 'Path to the encrypted-local Model Hub configuration')
+  .action(async ({config}: {config: string}) => {
+    try {
+      const cfg = await loadConfig(config);
+      if (!cfg.modelHub) throw new Error();
+      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub.js');
+      assertModelHubSecretIsolation(cfg);
+      const { EncryptedModelHubCredentials } = await import('./secrets/model-hub-vault.js');
+      const store = await EncryptedModelHubCredentials.open(cfg.modelHub, true);
+      store.clear();
+      console.log('Initialized encrypted Model Hub credential store');
+    } catch {
+      console.error('Could not initialize a new Model Hub credential store; check configuration, key and private directory. Existing files are not overwritten.');
+      process.exitCode = 1;
+    }
+  });
+
 // ─── start ────────────────────────────────────────────────────────────────────
 
 program

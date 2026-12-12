@@ -56,7 +56,7 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 ## 快速开始
 
-可选的 [Model Hub 文本预览](docs/guides/model-hub-text-preview.md) 支持通过本机回环地址调用已配置的 OpenAI、Anthropic、Gemini、Grok、DeepSeek、Kimi、Qwen 和 GLM 单轮文本模型。已验证协议测试，未验证真实供应商账户。
+可选的 [Model Hub 文本预览](docs/guides/model-hub-text-preview.md) 支持通过本机回环地址调用已配置的 OpenAI、Anthropic、Gemini、Grok、DeepSeek、Kimi、Qwen 和 GLM 单轮文本模型。已验证协议测试，未验证真实供应商账户。 可选的[本地加密凭据库](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store)可在重启后保留已有供应商槽位。
 
 **需要 Node.js 24 或更新版本。** 在新目录操作。下面先让网关跑起来，不启动任何上游服务。
 这个示例只绑定本机，开放给其他设备前请配置认证。

@@ -5,7 +5,7 @@ import { hashApiKey, normalizeApiKeys, type AuthedRequest } from '../auth/middle
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
-import { providerSecretPattern, type MemoryProviderCredentials } from '../providers/memory-credentials.js';
+import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -15,7 +15,7 @@ import { emitOpsEvent } from './ops-events.js';
 interface ModelHubContext {
   config(): GatewayConfig;
   active(): boolean;
-  memoryCredentials?: MemoryProviderCredentials;
+  managedCredentials?: ProviderCredentialStore;
   authenticate: RequestHandler;
   takeRateLimit(req: Request): RateLimitDecision | undefined | Promise<RateLimitDecision | undefined>;
   admit: RequestHandler;
@@ -24,9 +24,14 @@ interface ModelHubContext {
 
 /** Reject an explicitly configured exposure before MCP peers are started or changed. */
 export function assertModelHubSecretIsolation(config: GatewayConfig, servers: readonly McpServerConfig[] = config.servers): void {
-  for (const id of modelProviderIds) {
-    const name = config.modelHub?.[id]?.apiKeyEnv;
-    if (!name) continue;
+  const management = config.modelHub?.credentialManagement;
+  const masterRef = management?.mode === 'encrypted-local' ? management.masterKeyEnv : undefined;
+  if (masterRef && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
+    throw new Error('Model Hub encrypted credentials require a dedicated gateway without stdio or generic secret providers');
+  }
+  const names = modelProviderIds.flatMap(id => config.modelHub?.[id]?.apiKeyEnv ?? []);
+  if (masterRef) names.push(masterRef);
+  for (const name of names) {
     const match = (value: string) => envAllowed(value, [name]);
     const invokes = (value: string) =>
       [...value.matchAll(/\$\{([^}]+)\}/g)].some(r => match(r[1]!)) ||
@@ -51,6 +56,7 @@ function blocksModelHub(c: GatewayConfig): boolean {
 
 export function createModelHubRouter(ctx: ModelHubContext): Router {
   const router = Router();
+  const vaultWriteAttempts: number[] = [];
   let managementLimit = 4096;
   let managementJson = json({ limit: managementLimit, inflate: false });
   const expectedRevision = z.uuid();
@@ -125,7 +131,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
   };
   const managerAccess: RequestHandler = (req, res, next) => {
     const management = settings()?.credentialManagement;
-    if (!management || !ctx.memoryCredentials) return void res.status(404).json({ error: 'credential-management-unavailable' });
+    if (!management || !ctx.managedCredentials) return void res.status(404).json({ error: 'credential-management-unavailable' });
     if (!canUse(req, management.managerClientIds)) return void res.status(403).json({ error: 'credential-management-denied' });
     next();
   };
@@ -145,11 +151,14 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
   };
   router.get('/credentials', enabled, ctx.authenticate, managerAccess, rate, ctx.authenticate, managerAccess, (_req, res) => {
     const config = settings();
-    const store = ctx.memoryCredentials;
+    const store = ctx.managedCredentials;
     if (!store) return void res.status(404).json({ error: 'credential-management-unavailable' });
-    res.json({ credentials: modelProviderIds
-      .filter(id => config?.[id]?.credentialSource === 'managed-memory')
-      .map(id => store.status(id)) });
+    try {
+      res.json({ credentials: modelProviderIds
+        .filter(id => !!config?.[id]?.credentialSource)
+        .map(id => store.status(id)),
+        ...(config?.credentialManagement?.mode === 'encrypted-local' ? { storage: 'encrypted-local' } : {}) });
+    } catch { res.status(503).json({ error: 'credential-store-unavailable' }); }
   });
   const updateCredential: RequestHandler = (req, res) => {
     const updating = req.method === 'PUT';
@@ -160,8 +169,8 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     const parsedProvider = parseProvider.safeParse(req.params.provider);
     const provider = parsedProvider.success ? parsedProvider.data : undefined;
     const config = settings();
-    const store = ctx.memoryCredentials;
-    if (!store || !provider || config?.[provider]?.credentialSource !== 'managed-memory') {
+    const store = ctx.managedCredentials;
+    if (!store || !provider || !config?.[provider]?.credentialSource) {
       return void res.status(404).json({ error: 'credential-slot-unavailable' });
     }
     const change = updating ? managementWrite.safeParse(raw) : managementDelete.safeParse(raw);
@@ -173,10 +182,19 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
         return void res.status(400).json({ error: 'gateway-key-is-not-provider-credential' });
       }
     }
-    const status = store.replace(provider, change.data.expectedRevision, typeof secret === 'string' ? secret : undefined);
+    if (config.credentialManagement?.mode === 'encrypted-local') {
+      const now = performance.now();
+      while (vaultWriteAttempts[0] !== undefined && vaultWriteAttempts[0] <= now - 60_000) vaultWriteAttempts.shift();
+      if (vaultWriteAttempts.length >= 12) return void res.set('Retry-After', '60').status(429).json({error:'credential-write-capacity'});
+      vaultWriteAttempts.push(now);
+    }
+    let status;
+    try {
+      status = store.replace(provider, change.data.expectedRevision, typeof secret === 'string' ? secret : undefined);
+    } catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
     if (!status) return void res.status(409).json({ error: 'credential-version-conflict' });
     emitOpsEvent({ kind: 'audit', severity: 'info', source: 'model-hub',
-      subject: provider, detail: updating ? 'Temporary provider credential replaced' : 'Temporary provider credential removed' });
+      subject: provider, detail: updating ? 'Provider credential replaced' : 'Provider credential removed' });
     res.json(status);
   };
   router.put('/credentials/:provider', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
@@ -194,7 +212,7 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     if (!connection || !canUse(req, connection.clientIds) || !connection.models.includes(model)) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
-    if (connection.credentialSource === 'managed-memory') return next();
+    if (connection.credentialSource) return next();
     const reference = connection.apiKeyEnv;
     if (!reference) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
     let secret: string;
@@ -229,9 +247,12 @@ export function createModelHubRouter(ctx: ModelHubContext): Router {
     }
     // Managed keys are resolved after final authentication, synchronously with dispatch.
     // Removal cannot cancel a request already submitted to the provider.
-    const secret = current.credentialSource === 'managed-memory'
-      ? ctx.memoryCredentials?.read(provider)?.secret
-      : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
+    let secret: string | undefined;
+    try {
+      secret = current.credentialSource
+        ? ctx.managedCredentials?.read(provider)?.secret
+        : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
+    } catch { return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' }); }
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
     const now = performance.now();

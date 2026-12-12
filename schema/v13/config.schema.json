@@ -2222,7 +2222,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2268,7 +2271,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2314,7 +2320,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2360,7 +2369,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2406,7 +2418,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2452,7 +2467,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2498,7 +2516,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2544,7 +2565,10 @@
             },
             "credentialSource": {
               "type": "string",
-              "const": "managed-memory"
+              "enum": [
+                "managed-memory",
+                "managed-encrypted"
+              ]
             },
             "models": {
               "minItems": 1,
@@ -2582,27 +2606,82 @@
           "additionalProperties": false
         },
         "credentialManagement": {
-          "type": "object",
-          "properties": {
-            "mode": {
-              "type": "string",
-              "const": "memory"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "memory"
+                },
+                "managerClientIds": {
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                  }
+                }
+              },
+              "required": [
+                "mode",
+                "managerClientIds"
+              ],
+              "additionalProperties": false
             },
-            "managerClientIds": {
-              "minItems": 1,
-              "maxItems": 8,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
-              }
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "encrypted-local"
+                },
+                "managerClientIds": {
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                  }
+                },
+                "file": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^\\/(?!\\/)[^\\u0000]+$"
+                },
+                "storeId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "masterKeyEnv": {
+                  "type": "string",
+                  "pattern": "^SIGILRAIL_MODEL_VAULT_[A-Z][A-Z0-9_]{0,63}$"
+                },
+                "keyId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                "keyVersion": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                }
+              },
+              "required": [
+                "mode",
+                "managerClientIds",
+                "file",
+                "storeId",
+                "masterKeyEnv",
+                "keyId",
+                "keyVersion"
+              ],
+              "additionalProperties": false
             }
-          },
-          "required": [
-            "mode",
-            "managerClientIds"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "additionalProperties": false
