@@ -10,6 +10,7 @@ import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type Ex
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { startExecutionAdmissionService, bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots } from '../src/security/execution-admission-service.js';
 import { fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
+import { bindTrustRequest } from '../src/security/trust-service-io.js';
 import { Gateway } from '../src/gateway/index.js';
 import { WorkloadExecutionJournal, workloadOperationKey } from '../src/security/workload-execution-journal.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
@@ -46,7 +47,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit', 'v2-embedded-group-outage'] as const;
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary', 'v2-original-adapter', 'v2-ordered-original', 'v2-verified-floor-recovery', 'v2-lost-ack', 'v2-live-group', 'v2-live-reserved-group', 'v2-group-lost-ack', 'v2-group-cancel', 'v2-group-local-commit', 'v2-embedded-group-outage', 'v2-reserved-group-outage'] as const;
   const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark' | 'strict-anchored-concurrent'> = [
     ...modes, ...(process.env.SIGILRAIL_STRICT_BENCH === '1' ? ['strict-benchmark' as const] : []),
     ...(process.env.SIGILRAIL_ANCHORED_BENCH === '1' ? ['strict-anchored-concurrent' as const] : []),
@@ -60,14 +61,16 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     }
     const cancelMember = mode === 'v2-group-cancel', localCommit = mode === 'v2-group-local-commit';
     const groupFault = mode === 'v2-group-lost-ack' || cancelMember || localCommit;
-    const embeddedGroup = mode === 'v2-embedded-group-outage';
-    const group = embeddedGroup || mode === 'v2-live-group' || groupFault || benchmarkAdmission === 'group';
+    const reservedOutage = mode === 'v2-reserved-group-outage';
+    const embeddedGroup = mode === 'v2-embedded-group-outage' || reservedOutage;
+    const liveGroup = mode === 'v2-live-group' || mode === 'v2-live-reserved-group';
+    const group = embeddedGroup || liveGroup || groupFault || benchmarkAdmission === 'group';
     const lostAck = mode === 'v2-lost-ack' || groupFault;
     const floorRecovery = mode === 'v2-verified-floor-recovery' || lostAck;
     const orderedOriginal = group || mode === 'v2-ordered-original' || floorRecovery || benchmarkAdmission === 'ordered' || benchmarkAdmission === 'tenant-rotation';
     const originalAdapter = mode === 'v2-original-adapter' || orderedOriginal || benchmarkAdmission === 'original';
     const anchored = anchoredBenchmark || originalAdapter;
-    const traceEnabled = mode === 'v2-live-group' || anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
+    const traceEnabled = liveGroup || anchoredBenchmark && process.env.SIGILRAIL_ANCHORED_BENCH_TRACE === '1';
     const benchmark = mode === 'strict-benchmark' || anchoredBenchmark;
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
@@ -273,6 +276,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         }
       } finally { seed.close(); }
       let recoveryAnchor: { readerProfile: string; submitProfile: string } | undefined;
+      const reserveOriginalBudget = reservedOutage || mode === 'v2-live-reserved-group' || (anchoredBenchmark && group && process.env.SIGILRAIL_ANCHORED_BENCH_RESERVE === '1') ? true : undefined;
       if (anchored) {
         expect(genesisReceipt?.payload.sequence).toBe(2);
         const dir = f.directory('benchmark-recovery-anchor'), tls = localCert(dir), key = hybridKeygen('ml-dsa-65', 'native');
@@ -289,7 +293,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         const readerProfile = recoveryReader = join(dir, 'reader'), submitProfile = join(dir, 'submit');
         seal(readerProfile, { pin, endpoint: { port: portNumber, caFile: tls.certFile, tokenFile: readToken } });
         seal(submitProfile, { pin, endpoint: { port: portNumber, caFile: tls.certFile, tokenFile: submitToken } });
-        seal(serviceFile, { pin, db: join(dir, 'anchor.sqlite'), signingKeyFile, genesisReceiptFile, port: portNumber, tls,
+        seal(serviceFile, { pin, reserveOriginalBudget, db: join(dir, 'anchor.sqlite'), signingKeyFile, genesisReceiptFile, port: portNumber, tls,
           submitTokenSha256: sha(submit), readTokenSha256: sha(read) });
         expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', serviceFile, '--json')).toMatchObject({ ok: true, floor: genesis });
         const child = strictChild(['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', serviceFile, '--json'], traceEnabled);
@@ -301,11 +305,11 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         recoveryAnchor = { readerProfile, submitProfile };
         anchorProcess = child;
       }
-      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest, recoveryAnchor, reserveOriginalBudget, ...(originalAdapter ? { originalAdmission: true } : {}), ...(group ? { groupOriginalAdmission: true } : {}),
         ...(floorRecovery ? { recoveryHistoryTokenSha256: sha(adHistorySecret) } : {}) } });
       if (floorRecovery) seal(adHistory, { ...admissionRoots, migrationDigest,
         endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adHistoryToken } });
-      seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
+      seal(adWriter!, { ...admissionRoots, migrationDigest, reserveOriginalBudget, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
       seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     }
     const admissionArgs = ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json'];
@@ -575,6 +579,30 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       expect(graphqlCalls).toBe(1);
       expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
       expect(journal.admissionFloor()).toEqual(terminal);
+      if (reservedOutage) {
+        const writer = bindTrustRequest(executionAdmissionClientRoots(adWriter!).endpoint);
+        const reader = bindTrustRequest(executionAdmissionClientRoots(adReader!).endpoint);
+        const input = { ...scopes[0]!, operationKey: hash('reservation-only'), requestDigest: hash('request'), executionId: randomUUID() };
+        const nonce = randomBytes(32).toString('base64url');
+        const request = { originals: [{ input, nonce }], floor: terminal };
+        const reserve = '/v2/reserve-original-group', submit = '/v2/original-group', cancel = '/v2/cancel-original-group';
+        await sleep(1100);
+        await expect(reader.call(reserve, 8192, request)).rejects.toMatchObject({ httpStatus: 401 });
+        await expect(writer.call(reserve, 8192, { originals: [] })).rejects.toMatchObject({ httpStatus: 400 });
+        await expect(writer.call(reserve, 8192, { ...request, floor: prior })).rejects.toMatchObject({ httpStatus: 503 });
+        await expect(writer.call(reserve, 8192, { ...request, originals: [{ nonce, input: { ...input, tenant: 'other' } }] }))
+          .rejects.toMatchObject({ httpStatus: 403 });
+        const lease = await writer.call(reserve, 8192, request) as { payload: { id: string } };
+        await expect(writer.call(reserve, 8192, request)).rejects.toMatchObject({ httpStatus: 429 });
+        await expect(writer.call(cancel, 256, { id: nonce })).rejects.toMatchObject({ httpStatus: 409 });
+        await expect(writer.call(submit, 8192, request)).rejects.toMatchObject({ httpStatus: 400 });
+        await expect(writer.call(submit, 8192, { ...request, floor: prior, reservation: lease.payload.id }))
+          .rejects.toMatchObject({ httpStatus: 409 });
+        expect(await writer.call(cancel, 256, { id: lease.payload.id })).toEqual({ cancelled: true });
+        await expect(writer.call(submit, 8192, { ...request, reservation: lease.payload.id })).rejects.toMatchObject({ httpStatus: 409 });
+        expect((await fetchExecutionAdmissionRecoveryAnchor(recoveryReader!)).payload.floor).toEqual(terminal);
+        expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+      }
       if (embeddedGroup) {
         await stop(anchorProcess!);
         for (const error of ['workload-independent-admission-outcome-unknown', 'workload-independent-admission-unavailable']) {

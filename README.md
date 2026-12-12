@@ -196,3 +196,5 @@ See the [Performance Ledger](docs/perf/ledger.md) for benchmark evidence and the
 <br>
 
 <p align="center"><sub><a href="LICENSE">MIT license</a> · HarrisonCN · <i>Connect. Authorize. Verify.</i></sub></p>
+
+Phase XXVII adds an opt-in two-service capacity reservation for the strict Connect and GraphQL group path. [Configuration and recovery](docs/v18/admission-original-reservation.md)

@@ -1,3 +1,4 @@
+import { issueBudgetLease, verifyBudgetLease } from './original-budget-lease.js';
 import { experimentActivateOriginalAdmissionBatch } from './execution-admission-batch-experiment.js';
 import { catalogAuthority, generationApprovalPin, verifiedGenerationApprovalTime } from './admission-generation-approval.js';
 import { randomBytes } from 'node:crypto';
@@ -11,7 +12,7 @@ import { bearerMatches, bindTrustRequest, boundedBody, listenLocal, localEndpoin
   TrustHttpError, trustPath, trustRequest, trustResponse } from './trust-service-io.js';
 import { digestHex, hash } from './witness-v2.js';
 import {
-  attestExecutionAdmission, executionAdmissionClaim, ExecutionAdmissionConflict, executionAdmissionFloor, executionAdmissionLookup,
+  admissionScopeAllowed, attestExecutionAdmission, executionAdmissionClaim, ExecutionAdmissionConflict, executionAdmissionFloor, executionAdmissionLookup,
   executionAdmissionNonce, executionAdmissionOwner, executionAdmissionScope, executionAdmissionFloorV2, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
   executionAdmissionReceiptDigest, verifyExecutionAdmissionReceipt, verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
   type ExecutionAdmissionDecision, type ExecutionAdmissionReceipt, type ExecutionAdmissionResult, type ExecutionAdmissionRoots,
@@ -32,11 +33,13 @@ const config = z.object({
     }).strict().optional(),
     originalAdmission: z.literal(true).optional(),
     groupOriginalAdmission: z.literal(true).optional(),
+    reserveOriginalBudget: z.literal(true).optional(),
     recoveryHistoryTokenSha256: digestHex.optional(),
     recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
       continuousCatchup: z.literal(true).optional(),
     }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest)
+    .refine(v => !v.reserveOriginalBudget || v.groupOriginalAdmission)
     .refine(v => !v.groupOriginalAdmission || v.originalAdmission)
     .refine(v => !v.originalAdmission || !!v.recoveryAnchor)
     .refine(v => !v.recoveryHistoryTokenSha256 || (v.originalAdmission && !v.archivePins && !v.generationApproval))
@@ -214,7 +217,14 @@ export async function startExecutionAdmissionService(file: string) {
     }
     return decision;
   }
-  let window = performance.now(), reads = 0, claims = 0;
+  let window = performance.now(), reads = 0, claims = 0, reservations = 0;
+  let held: { id: string; request: string; until: number; expiresAt: number } | undefined;
+  const reservationRoot = hash({ roots: store.roots, migrationDigest: v2?.expectedMigrationDigest ?? null });
+  function refreshBudget() {
+    const now = performance.now();
+    if (now - window >= 1000) { window = now; reads = 0; claims = 0; reservations = 0; }
+    if (held && (performance.now() >= held.until || Date.now() >= held.expiresAt)) held = undefined;
+  }
   const server = createServer({ ...serverLimits, ...serverTls }, (req, res) => diagnosticRequest('admission', req, res, async () => {
     let boundary = 'request';
     try {
@@ -227,8 +237,7 @@ export async function startExecutionAdmissionService(file: string) {
       const recoveryToken = c.v2?.recoveryHistoryTokenSha256;
       if (req.method === 'POST' && req.url === '/v2/recovery-history' && recoveryToken && segmentStore) {
         if (!bearerMatches(req.headers.authorization, recoveryToken)) throw new TrustHttpError(401, 'Unauthorized');
-        const now = performance.now();
-        if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
+        refreshBudget();
         if (++reads > 12) throw new TrustHttpError(429, 'Busy');
         const body = z.object({ prior: executionAdmissionFloorV2, limit: z.number().int().min(1).max(8) }).strict()
           .safeParse(await boundedBody(req, 2048));
@@ -241,20 +250,62 @@ export async function startExecutionAdmissionService(file: string) {
       const orderedOriginal = req.method === 'POST' && req.url === '/v2/ordered-original-claim' && c.v2?.originalAdmission === true;
       const original = orderedOriginal || (req.method === 'POST' && req.url === '/v2/original-claim' && c.v2?.originalAdmission === true);
       const group = req.method === 'POST' && req.url === '/v2/original-group' && c.v2?.groupOriginalAdmission === true;
-      const claim = group || original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
+      const reserve = c.v2?.reserveOriginalBudget && req.method === 'POST' && req.url === '/v2/reserve-original-group';
+      const cancel = c.v2?.reserveOriginalBudget && req.method === 'POST' && req.url === '/v2/cancel-original-group';
+      const claim = reserve || cancel || group || original || (req.method === 'POST' && req.url === '/v' + format + '/claim');
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       boundary = 'authentication';
       if (!measure('admission', boundary, () => bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256))) throw new TrustHttpError(401, 'Unauthorized');
       const now = performance.now();
-      if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
+      refreshBudget();
       boundary = 'role-rate-limit';
-      if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
-      boundary = 'body';
-      if (group && segmentStore && anchor && v2?.expectedMigrationDigest) {
+      if (cancel) {
+        if (!held) throw new TrustHttpError(409, 'ReservationConflict');
+        const id = z.object({ id: executionAdmissionNonce }).strict().safeParse(await boundedBody(req, 256));
+        if (!id.success || !held || id.data.id !== held.id) throw new TrustHttpError(409, 'ReservationConflict');
+        held = undefined;
+        return trustResponse(res, 200, { cancelled: true });
+      }
+      if (reserve) {
+        if (++reservations > 8 || held) throw new TrustHttpError(429, 'Busy');
         const parsed = originalGroup.safeParse(await boundedBody(req, 8192));
         if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
-        const { originals, floor } = parsed.data;
-        if (originals.length === 2 && ++claims > 8) throw new TrustHttpError(429, 'Busy');
+        refreshBudget();
+        const body = parsed.data;
+        if (res.destroyed || req.socket.destroyed) return;
+        if (held || claims + body.originals.length > 8) throw new TrustHttpError(429, 'Busy');
+        if (stopped || anchoring || !anchorReady || !anchor || !retainedAnchor ||
+            !floorMatches(retainedAnchor, body.floor ?? anchor.genesis)) throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
+        requireFreshApproval();
+        if (body.originals.some(o => !admissionScopeAllowed(store, o.input))) throw new TrustHttpError(403, 'Unauthorized');
+        const request = hash(body);
+        const lease = issueBudgetLease('admission', { caller: c.claimTokenSha256, root: reservationRoot, request }, privateKey);
+        held = { request, id: lease.payload.id, until: performance.now() + 1000, expiresAt: lease.payload.expiresAt };
+        return trustResponse(res, 200, lease);
+      }
+      const reservedGroup = group && c.v2?.reserveOriginalBudget;
+      if (reservedGroup && !held) throw new TrustHttpError(409, 'ReservationConflict');
+      if (!reservedGroup && (claim ? held || ++claims > 8 : ++reads > 12)) throw new TrustHttpError(429, 'Busy');
+      boundary = 'body';
+      if (group && segmentStore && anchor && v2?.expectedMigrationDigest) {
+        const input = await boundedBody(req, 8192);
+        let body;
+        if (reservedGroup) {
+          const parsed = originalGroup.extend({ reservation: executionAdmissionNonce }).safeParse(input);
+          if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
+          const { reservation, ...originals } = parsed.data;
+          refreshBudget();
+          if (!held || reservation !== held.id || hash(originals) !== held.request) throw new TrustHttpError(409, 'ReservationConflict');
+          held = undefined;
+          claims += originals.originals.length;
+          body = originals;
+        } else {
+          const parsed = originalGroup.safeParse(input);
+          if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
+          body = parsed.data;
+          if (body.originals.length === 2 && ++claims > 8) throw new TrustHttpError(429, 'Busy');
+        }
+        const { originals, floor } = body;
         if (anchoring || !anchorReady || stopped) throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
         requireFreshApproval();
         anchoring = true;
@@ -274,7 +325,8 @@ export async function startExecutionAdmissionService(file: string) {
           const decisions = await experimentActivateOriginalAdmissionBatch(segmentStore, anchor, before.floor,
             originals.map(({ input, nonce }) => ({ claim: input, nonce, prior: floor, deadlineMs: now + 4500,
               signal: lifetime.signal, isEligible: eligible })),
-            { roots: store.roots, key: privateKey, migrationDigest: v2.expectedMigrationDigest });
+            { roots: store.roots, key: privateKey, migrationDigest: v2.expectedMigrationDigest },
+            c.v2?.reserveOriginalBudget ? anchor.reserveOriginal : undefined);
           const responses = decisions.map(d => {
             if (d.status !== 'activation-issued') throw new Error('Incomplete original group');
             return d.response;
@@ -284,7 +336,7 @@ export async function startExecutionAdmissionService(file: string) {
           retainedAnchor = { sequence: last.payload.sequence, digest: executionAdmissionReceiptDigest(last) };
           return trustResponse(res, 200, { responses });
         } catch (error) {
-          if (continuous) { anchorReady = false; scheduleCatchup(); }
+          if (continuous && !(error instanceof TrustHttpError && error.status === 429)) { anchorReady = false; scheduleCatchup(); }
           throw error;
         } finally { res.off('close', closed); anchoring = false; }
       }
@@ -414,17 +466,17 @@ export async function startExecutionAdmissionService(file: string) {
 }
 
 const clientConfig = z.object({
-  endpoint: localEndpoint, witnessId: trustId, stream: z.uuidv4(), migrationDigest: digestHex.optional(),
+  reserveOriginalBudget: z.literal(true).optional(), endpoint: localEndpoint, witnessId: trustId, stream: z.uuidv4(), migrationDigest: digestHex.optional(),
   publicKey: z.object({ ed25519: z.string().max(256), mldsa: z.object({
     kty: z.literal('ML-DSA'), alg: z.literal('ml-dsa-65'), pub: z.string().max(3500),
   }).strict() }).strict(),
 }).strict();
 
 export function executionAdmissionClientRoots(file: string) {
-  const { endpoint, publicKey: p, migrationDigest, ...expected } = clientConfig.parse(JSON.parse(protectedText(file, 16384, true)));
+  const { endpoint, publicKey: p, migrationDigest, reserveOriginalBudget, ...expected } = clientConfig.parse(JSON.parse(protectedText(file, 16384, true)));
   const publicKey = { ed25519: ed25519PublicKey(p.ed25519).export({ type: 'spki', format: 'pem' }).toString(),
     mldsa: parseMlDsaKey(p.mldsa, false, 'native') };
-  return { endpoint, migrationDigest, roots: { ...expected, publicKey } };
+  return { endpoint, migrationDigest, ...(reserveOriginalBudget ? { reserveOriginalBudget } : {}), roots: { ...expected, publicKey } };
 }
 
 export function readRetainedExecutionAdmissionFloor(file: string, roots: ExecutionAdmissionRoots, format: 1 | 2 = 1): ExecutionAdmissionFloor {
@@ -521,7 +573,19 @@ function bindOriginalGroup(writer: AdmissionEndpoint) {
     const originals = claims.map(input => ({ input, nonce: randomBytes(32).toString('base64url') }));
     const body = originalGroup.parse({ floor, originals });
     if (originals.some(o => o.input.stream !== roots.stream) || (!floor && originals.length > 1)) throw new Error('Invalid original group');
-    const remote = await wire.call('/v2/original-group', 32768, body, 200, signal);
+    let reservation: string | undefined;
+    if (writer.reserveOriginalBudget) {
+      const started = performance.now();
+      const reply = await wire.call('/v2/reserve-original-group', 8192, body, 200, signal);
+      const lease = verifyBudgetLease('admission', reply, { root: hash({ roots, migrationDigest }),
+        caller: wire.credentialDigest, request: hash(body) }, roots.publicKey, started);
+      if (signal.aborted || !lease.valid()) {
+        await wire.call('/v2/cancel-original-group', 256, { id: lease.id }).catch(() => undefined);
+        throw new Error('Original group expired before submission');
+      }
+      reservation = lease.id;
+    }
+    const remote = await wire.call('/v2/original-group', 32768, { ...body, reservation }, 200, signal);
     const { responses } = z.object({ responses: z.array(z.unknown()).length(originals.length) }).strict().parse(remote);
     let previous = floor;
     return originals.map(({ input, nonce }, i) => {
@@ -538,6 +602,7 @@ function bindOriginalGroup(writer: AdmissionEndpoint) {
 export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint, original = false, ordered = false, group = false) {
   if (writer.migrationDigest !== reader.migrationDigest) throw new Error('Admission reader and writer migration pins differ');
   if (ordered && !original) throw new Error('Ordered admission requires original V2 admission');
+  if (writer.reserveOriginalBudget && !group) throw new Error('Budget reservation requires group admission');
   if (group && !ordered) throw new Error('Group admission requires ordered original admission');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({

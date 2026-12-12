@@ -271,3 +271,5 @@ Phase VIII.1 denies covered tool dispatch when trust is unavailable, expired, or
 The R1.2 workload route uses a distinct hybrid proof domain, replay prevention in a bounded local challenge book and exact resource/destination scoping. It cannot safely inherit unimplemented MCP or remote transport policies, and dispatch already sent cannot be retracted. See [R1.2 scope](../architecture/universal-runtime-r1-2.md).
 
 R1 rejects redirect-based destination changes and bounds the GraphQL/Connect JSON exchange. The legacy configured-host mode still trusts the operator and its DNS environment. Strict witnessed mode does not dispatch these admin operations. [R1 dispatch boundaries](../architecture/runtime-execution-r1.md)
+
+The [original budget reservation experiment](../v18/admission-original-reservation.md) protects the pre-commit path against known remote write-budget exhaustion. Shared service credential custody, ambiguous post-commit failures and independent lease expiration remain explicit trust and availability boundaries.
