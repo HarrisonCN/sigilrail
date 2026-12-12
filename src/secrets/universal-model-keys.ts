@@ -6,6 +6,7 @@ import { hashApiKey } from '../auth/middleware.js';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import type { ModelHubConfig } from '../providers/model-hub-config.js';
 import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
+import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
 const diskBudget = 192 * 1024;
@@ -46,6 +47,7 @@ export class UniversalModelKeys {
     key: KeyObject, private readonly check: () => void) { this.#secret = key; }
 
   static open(options: Options, initialize = false): UniversalModelKeys {
+    requireModelHubStoragePlatform('Universal Model Key store');
     const encoded = process.env[options.integrityKeyEnv];
     if (!encoded || !/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw unavailable();
     const raw = Buffer.from(encoded,'base64url');

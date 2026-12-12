@@ -33,6 +33,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Verify native Windows fails closed for unsupported durable model storage
+        if: matrix.os == 'windows-latest'
+        run: node scripts/omnigate/windows-storage-preflight.mjs
       - name: Install pinned browser tooling
         run: |
           npm install --prefix .dashboard-browser --no-audit --no-fund --save-exact playwright@1.66.0
