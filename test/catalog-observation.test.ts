@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { approveGenerationCatalog, generationCatalogDigest } from '../src/security/admission-generation-approval.js';
-import { fetchPinnedCatalog, verifyCatalogObservation } from '../src/security/catalog-observation.js';
+import { bindCatalogWriterFence, fetchPinnedCatalog, verifyCatalogObservation } from '../src/security/catalog-observation.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { trustRequest } from '../src/security/trust-service-io.js';
 import { initializeWitness, startWitness } from '../src/security/witness-service.js';
@@ -30,6 +30,12 @@ it.skipIf(process.platform === 'win32')('observes an independently selected sign
     initializeWitness(h.wc);
     server = await startWitness(h.wc);
     const endpoint = h.endpoints.wread!;
+    const fenceFile = join(h.dir, 'generation-fence-reader.json');
+    seal(fenceFile, { endpoint, roots: h.roots });
+    const fence = bindCatalogWriterFence(fenceFile, policy, h.acfg.port);
+    await expect(fence.refresh()).rejects.toThrow();
+    expect(fence.fresh()).toBe(false);
+    fence.close();
     const reader = join(h.dir, 'catalog-reader.json');
     seal(reader, { endpoint, roots: h.roots, selection: policy });
     const result = await promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli.ts',
