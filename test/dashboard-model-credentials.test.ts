@@ -28,6 +28,9 @@ function harness(api: ReturnType<typeof vi.fn>, {demo = false, key = 'fixture-ga
   const ctx = createContext({
     $: el, api, t: (name: string) => name, getKey: () => key,
     window: {__MCP_GATEWAY_DEMO__:demo, addEventListener: vi.fn()},
+    // The adjacent SI Key controls register a real auth event. This harness
+    // only exercises credentials and does not dispatch that event.
+    document: {addEventListener: vi.fn()},
     AbortController, setTimeout, clearTimeout,
     Option: class { constructor(public textContent: string, public value: string) {} },
   });
