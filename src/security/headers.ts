@@ -25,7 +25,10 @@ export function inlineScriptHashes(html: string): string[] {
   let m: RegExpExecArray | null;
   while ((m = re.exec(html))) {
     if (m[1] && /\bsrc\s*=/.test(m[1])) continue;
-    out.push(`'sha256-${createHash('sha256').update(m[2] ?? '', 'utf8').digest('base64')}'`);
+    // HTML preprocessing collapses CRLF and lone CR before inline script hashing.
+    // Hash the script text the browser sees, not the checkout's raw line endings.
+    const script = (m[2] ?? '').replace(/\r\n?/g, '\n');
+    out.push(`'sha256-${createHash('sha256').update(script, 'utf8').digest('base64')}'`);
   }
   return out;
 }

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed Dashboard and Portal script CSP hashes for CRLF checkouts and separated Dashboard sign-in from feature bootstrap. Credentials are verified before storage and the browser CI covers Windows and Linux.
+
 - Added optional authenticated SQLite persistence for the protected Prometheus switch, with revision CAS, bounded history, and explicit local operator delegation. Existing deployments remain process-only unless opted in.
 
 - Added a [Feature Control Center](docs/guides/feature-control.md) with a real Gateway inventory, deployment-only and locked rows, and preview plus generation-checked hot changes for protected Prometheus export. Runtime-only; no deployment files are modified.

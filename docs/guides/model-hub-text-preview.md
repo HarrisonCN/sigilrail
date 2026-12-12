@@ -152,6 +152,7 @@ modelHub:
     models: [gpt-4.1-mini] # Example; use an exact ID authorized for this account.
 ```
 
+Use the [Dashboard sign-in guide](dashboard-runtime.md) if the local key dialog does not open.
 Open the direct local Dashboard with the named **manager** Gateway key and select AI
 Model Hub. The temporary credential panel can set, replace, or remove a provider key.
 Switch back to the separate **caller** Gateway key to use the playground. A key manager

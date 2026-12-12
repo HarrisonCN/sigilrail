@@ -189,13 +189,22 @@ describe('security headers', () => {
     expect(dashboardCsp('<p>no script</p>')).toContain("script-src 'none'");
   });
 
-  it('the real dashboard has exactly one inline script, no inline handlers and a matching CSP', () => {
+  it('hashes browser-normalized newlines with or without a UTF-8 BOM', () => {
+    const lf = '<script>\na();\nb();\n</script>';
+    const expected = inlineScriptHashes(lf);
+    expect(inlineScriptHashes('\uFEFF' + lf.replace(/\n/g, '\r\n'))).toEqual(expected);
+    expect(inlineScriptHashes(lf.replace(/\n/g, '\r'))).toEqual(expected);
+    expect(inlineScriptHashes(lf.replace('a()', 'different()'))).not.toEqual(expected);
+  });
+
+  it('the real dashboard has separately hashed auth and feature scripts, no inline handlers and a matching CSP', () => {
     const html = readFileSync(fileURLToPath(new URL('../dashboard/index.html', import.meta.url)), 'utf8');
-    expect(inlineScriptHashes(html)).toHaveLength(1);
+    expect(inlineScriptHashes(html)).toHaveLength(2);
     expect(html).not.toMatch(/\son[a-z]+\s*=\s*["']/i);
     expect(html).not.toMatch(/\beval\(|new Function\(/);
     const csp = dashboardCsp(html);
-    expect(csp).toContain(inlineScriptHashes(html)[0]);
+    for (const hash of inlineScriptHashes(html)) expect(csp).toContain(hash);
+    expect(csp.match(/script-src [^;]+/)?.[0]).not.toMatch(/unsafe-inline|unsafe-eval/);
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("connect-src 'self'");
   });
