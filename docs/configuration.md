@@ -1,5 +1,8 @@
 # Configuration reference
 
+For a machine-readable inventory of the published v13 schema and its known
+management coverage gaps, see [Configuration coverage](architecture/configuration-coverage.md).
+
 mcp-gateway reads the first file found of `mcp-gateway.yml`, `mcp-gateway.yaml`, `mcp-gateway.json`,
 `.mcp-gateway.yml`, `.mcp-gateway.yaml` in the working directory, or the path given with `-c`.
 Generate a commented starter file with `mcp-gateway init`; check a file with `mcp-gateway validate -c <file>`
