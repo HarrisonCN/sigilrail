@@ -103,14 +103,18 @@ export function usageOf(result: unknown): LlmUsage | undefined {
   return { model: typeof u.model === 'string' ? u.model : typeof result._meta.model === 'string' ? (result._meta.model as string) : undefined, inputTokens: input ?? 0, outputTokens: output ?? 0 };
 }
 
+export function modelPrice(cfg: CostsConfig | undefined, model: string | undefined): ModelPrice | undefined {
+  const models = cfg?.models ?? {};
+  return (model && (Object.hasOwn(models, model) ? models[model] : Object.entries(models).find(([k]) => k.includes('*') && globToRegExp(k).test(model))?.[1])) || models['*'];
+}
+
 /** Price one call. */
 export function priceCall(cfg: CostsConfig | undefined, serverId: string, tool: string, usage: LlmUsage | undefined): number {
   let cost = 0;
   const rule = cfg?.tools?.find((t) => globToRegExp(t.match).test(`${serverId}/${tool}`));
   if (rule) cost += rule.perCall;
   if (usage) {
-    const models = cfg?.models ?? {};
-    const price = (usage.model && (models[usage.model] ?? Object.entries(models).find(([k]) => k.includes('*') && globToRegExp(k).test(usage.model!))?.[1])) || models['*'];
+    const price = modelPrice(cfg, usage.model);
     if (price) cost += (usage.inputTokens / 1000) * price.input + (usage.outputTokens / 1000) * price.output;
   }
   return Math.round(cost * 1e6) / 1e6;

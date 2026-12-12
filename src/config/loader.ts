@@ -1,3 +1,4 @@
+import { TokenIntelligenceSchema } from '../observability/token-usage.js';
 import { RuntimeTrustConfigSchema } from '../features/schemas/runtime-trust.js';
 import { createHash } from 'node:crypto';
 /**
@@ -1076,6 +1077,7 @@ const GatewayConfigSchema = z.object({
     .object({ highWaterBytes: z.number().int().min(1024).optional(), maxBufferedBytes: z.number().int().min(4096).optional() })
     .strict()
     .optional(),
+  tokenIntelligence: TokenIntelligenceSchema.optional(),
   costs: z
     .object({
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),

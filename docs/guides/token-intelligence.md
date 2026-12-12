@@ -1,0 +1,75 @@
+# Agent Token Intelligence
+
+An opt-in observation surface for operators and tenant administrators. It never writes to the Cost Ledger, Billing, model budgets, Admission, or activation state. It does not require prompt text, response text, credentials, or hidden reasoning. Token counts are not proof of actual model execution or an invoice.
+
+## Enable on the Gateway
+
+```yaml
+version: 13
+tokenIntelligence:
+  enabled: true
+  retentionDays: 30
+  maxEvents: 10000
+  sqlitePath: ./private/token-usage.db  # omit for bounded memory
+  servers:
+    model-tools: { provider: openai, format: openai-responses }
+```
+
+Restart to change these settings. Keep the optional SQLite file and its WAL/SHM in an operator-owned, private directory; share it only across same-host Gateway processes with the same retention and capture settings. Without SQLite, observations and deduplication are process-local. Cross-host Redis collection is not implemented. A queue of at most 256 records is drained in batches of 32; a full or locked store can drop observations without blocking execution on a database lock. The global drop counter is local to the queried process and visible only to operators. Tenant summaries cannot assert complete capture. Retention affects the deduplication window. SQLite storage uses WAL, with no wait for a competing writer; it is not an immutable evidence store. Do not copy the live database file on its own.
+
+Default mode observes the outcome of an actual MCP upstream tool attempt, using its reported usage fields. Gateway cache hits and plugin-only responses do not re-observe the tool. A configured server may use a documented provider field format; the provenance is still **Tool Reported** because this Gateway received it from the tool. In controlled workloads with verified delegated principals, attribution uses the authenticated actor chain and the acting tenant. Model labels are not identities. The dashboard distinguishes unknown counts from explicit zeros.
+
+Alternatively set `acceptAgentEvents: true` to select SDK-only collection. This disables automatic MCP observations in that deployment so the same invocation cannot enter both paths. Use a separate database when changing modes; an existing SQLite data store cannot be switched between capture modes. Only configured tenant admins/owners can submit, and their authenticated principal is the agent identity. Subagent counters cannot be independently attributed from a producer without its own authenticated principal. Supply an opaque request ID and a stable attempt ID per actual model call, not a parent-session aggregate. Resubmitting the same event returns duplicate; a changed payload for the same attempt is refused. No time, actor, tenant, price or provenance assertion from the JSON body is accepted.
+
+```json
+{
+  "schemaVersion": 1,
+  "requestId": "request-124",
+  "attemptId": "attempt-1",
+  "provider": "openai",
+  "actualModel": "example-model",
+  "inputTokens": 120,
+  "outputTokens": 40,
+  "cachedInputTokens": 20,
+  "reasoningTokens": 6,
+  "status": "success",
+  "complete": true
+}
+```
+
+Both cached and reasoning counts are subsets in the canonical event. Do not add them to the total. If both primary counts exist, a missing total can be derived. A failed or cancelled SDK attempt can explicitly carry real counts and its completion state. Missing counts remain null. Model estimates reuse configured model prices when pricing is known and there is no reported cache component; unavailable and mixed-currency totals are not silently converted or treated as actual cost. Estimates are subtotals of priceable observations, not the tenant's bill.
+
+## Read and explore
+
+The main Dashboard **Overview** has a token card and a **Token Intelligence** details view. It reads the Gateway API, refreshes on its existing live signals, and falls back to bounded polling. The production card never inserts fixture values. The separate developer portal is unchanged.
+
+Under `/api/v1`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/token-usage` | Timestamp/ID cursor, at most 200 events per response; JSON or `format=csv` |
+| GET | `/token-usage/summary` | Observed totals, provenance, coverage, estimates and breakdowns |
+| GET | `/token-usage/agents`, `/models`, `/sessions` (under `/token-usage`) | Top 25 per dimension |
+| GET | `/token-usage/timeseries` | UTC count buckets; missing activity is not a measured zero |
+| POST | `/token-usage/events?tenant=…` | Authenticated SDK event, when enabled |
+
+Use `since` and `until` as Unix milliseconds, half-open, up to 32 days per query. Default range is 24 hours. Exact optional filters are `agent`, `provider`, `model` (actual model), `session`, and `tenant`. Tenant admins only see an eligible tenant; operators can inspect the whole deployment. Authentication-less instances never expose this API. A valid API credential is necessary but does not itself confer tenant admin permissions.
+
+## Support matrix: adapters vs collection
+
+| Source | Status in this PR | Boundary |
+| --- | --- | --- |
+| MCP usage metadata | Supported, tool-reported | Only authorized calls through Gateway; tools must emit the convention or a configured format |
+| OpenAI Chat/Responses, Anthropic, Gemini, Ollama | Partial | Count parsers verified with fixtures; no native HTTP provider proxy or wire streaming capture |
+| DeepSeek, OpenRouter, OpenAI-compatible | Partial | Supported compatible count fields through configured tools; no account or upstream invoice reconciliation |
+| OpenTelemetry GenAI | Partial | Count-only attribute adapter and existing Gateway GenAI exporter; no OTLP receiver |
+| Custom Agent SDK | Partial | Authorized canonical HTTP ingestion tested; only the producer's observations and authenticated identity |
+| [Claude Code](https://code.claude.com/docs/en/monitoring-usage#api-request-event) | Partial source available; not directly integrated | Authorized OTLP API-request events. Normalize cache semantics once; strip identity attributes and content |
+| [OpenAI Codex](https://github.com/openai/codex/blob/main/sdk/typescript/src/events.ts) | Partial source available; not directly integrated | Authorized structured completed turns, not per-provider-call spend |
+| [Gemini CLI](https://geminicli.com/docs/cli/telemetry/) | Partial source available; not directly integrated | Authorized telemetry. Set `telemetry.logPrompts: false`; never forward response or error text |
+| [Cursor](https://cursor.com/docs/account/teams/admin-api#get-usage-events-data) | Partial for authorized teams; otherwise unobservable here | Delayed admin data; do not treat an overlapping window as additive |
+| [GitHub Copilot SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) | Partial source available; not directly integrated | Authorized live usage events; organization usage aggregates and SDK events overlap |
+
+The count-only stream accumulator implements cumulative/delta logic, sequence deduplication and interrupted streams in unit tests. It is not a production SSE parser. Cross-source reconciliation, distributed Redis, provider bills, secure remote producer leases, native SSE/provider adapters, price-book versioning, budget forecasts and anomaly detection are not implemented. A green test is not a production-capacity claim.
+
+Performance probe: from a clean build run `node bench/token-intelligence.mjs`. It alternates disabled, memory and SQLite on the same host, uses an actual Gateway and a deterministic stdio MCP peer, and saves raw per-request timings. It is not a strict Admission/Anchor benchmark.

@@ -664,3 +664,7 @@ mcp-gateway follows [Semantic Versioning](https://semver.org/) from 1.0.0. Withi
 - The client packages in `clients/` are versioned separately and are pre-1.0.
 
 Deprecations are announced in the CHANGELOG and, where possible, logged at startup.
+
+### Token Intelligence
+
+An optional authenticated usage-only surface under `/api/v1/token-usage`. See the [API filters, permissions, and capture boundaries](guides/token-intelligence.md#read-and-explore). The separate developer portal and existing billing endpoints are unchanged.
