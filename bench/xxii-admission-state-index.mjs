@@ -1,4 +1,5 @@
 /** Compare two complete native-signed history reads on the same local dataset. */
+import { stageAdmissionHistoryV3, verifyAdmissionHistoryV3 } from '../src/security/admission-history-v3.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
@@ -17,10 +18,11 @@ import { issueIndependentAdmissionCheckpoint, verifyIndependentAdmissionCheckpoi
 import { provePersistentAdmissionIndex, verifyPersistentAdmissionIndex } from '../src/security/execution-admission-persistent-index.ts';
 
 const count = Number(process.argv[2]);
+const successor = process.argv[3] === '--offline-v3';
 const custody = process.argv[3] === '--custodian';
-if (process.argv.length > (custody ? 4 : 3)) throw Error('Unsupported benchmark option');
-if (![1024, 2048].includes(count) || process.platform === 'win32') {
-  throw new Error('Usage: node --import tsx bench/xxii-admission-state-index.mjs 1024|2048 [--custodian] (POSIX)');
+if (process.argv.length > (custody || successor ? 4 : 3)) throw Error('Unsupported benchmark option');
+if ((successor ? count !== 10000 : ![1024, 2048].includes(count)) || process.platform === 'win32') {
+  throw new Error('Usage: node --import tsx bench/xxii-admission-state-index.mjs 1024|2048 [--custodian] or 10000 --offline-v3 (POSIX)');
 }
 const dir = mkdtempSync(join(realpathSync(tmpdir()), 'sigilrail-state-index-bench-'));
 const measure = fn => {
@@ -44,10 +46,11 @@ try {
   const { migrationDigest: expectedMigrationDigest } = migrateExecutionAdmissionV2(base, legacy.db, key.privateKey);
   const cfg = { ...base, expectedMigrationDigest };
   const builder = openExecutionAdmissionV2(cfg, key.privateKey);
+  const prefixCount = successor ? 1024 : count;
   let head;
   try {
     let last = original;
-    for (let i = 1; i < count; i++) {
+    for (let i = 1; i < prefixCount; i++) {
       const current = builder.decide(claim(i), undefined, true);
       assert.equal(current.disposition, 'new');
       assert.equal(current.receipt.payload.sequence, i + 1);
@@ -56,7 +59,27 @@ try {
     head = floorOf(last);
   } finally { builder.close(); }
   const exact = { ...cfg, retainedFloor: head };
-  if (custody) {
+  if (successor) {
+    const source = { store: exact, terminal: head }, path = join(dir, 'successor.sqlite');
+    function* claims() {
+      for (let i = prefixCount; i < count; i++) yield claim(i);
+    }
+    const staged = measure(() => stageAdmissionHistoryV3(path, source, claims(), key.privateKey));
+    const retained = structuredClone(staged.value);
+    const replay = measure(() => verifyAdmissionHistoryV3(path, source, retained));
+    assert.equal(replay.value.sequence, count);
+    const lookups = measure(() => {
+      for (let i = 0; i < count; i++) assert.match(replay.value.receiptDigest(hash({ i })), /^[0-9a-f]{64}$/);
+      assert.equal(replay.value.receiptDigest(missingKey), undefined);
+    });
+    const time = ({ wallMs, cpuMs }) => ({ wallMs, cpuMs });
+    console.log(JSON.stringify({ records: count, prefixCount, host: cpus()[0]?.model, node: process.version,
+      openssl: process.versions.openssl, commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      retained, prefixBytes: statSync(cfg.db).size, successorBytes: statSync(path).size,
+      stage: time(staged), replay: time(replay), lookupWithKeyHashAndAssertions: time(lookups),
+      processPeakRssKiBOnLinux: process.resourceUsage().maxRSS,
+      scope: 'Offline signed V2 prefix and V3 continuation. Fixture retains the pin locally. No live writer or independent custody.' }, null, 2));
+  } else if (custody) {
     const signer = hybridKeygen('ml-dsa-65', 'native');
     const authority = { authorityId: 'offline-custodian', keyId: 'epoch-one', keyVersion: 1, publicKey: signer.publicKey };
     const index = join(dir, 'custody.sqlite');
