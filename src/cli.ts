@@ -13,8 +13,9 @@ import { stringify as stringifyYaml } from 'yaml';
 import { loadConfig, generateDefaultConfig, resolveConfigPath } from './config/loader.js';
 import { ConfigWatcher } from './config/watcher.js';
 import { runPolicyTests } from './policy/tool-policy.js';
-import { diffConfigs, formatDiff, type ConfigChange } from './config/diff.js';
+import { diffConfigs, formatDiff, redactDiffDisplay, type ConfigChange } from './config/diff.js';
 import { Gateway } from './gateway/index.js';
+import { portableConfig } from './gateway/admin.js';
 import { logger } from './utils/logger.js';
 import { VERSION } from './utils/version.js';
 import { randomBytes } from 'crypto';
@@ -315,10 +316,12 @@ program
 
 // ─── declarative config: diff / apply ─────────────────────────────────────────
 
-/** Load a config file for sending to a gateway: policy files merged, loader-only fields dropped. */
-async function portableFromFile(path: string | undefined): Promise<Record<string, unknown>> {
+/** Merge policy files locally; only remote operations cross the admin schema boundary. */
+async function portableFromFile(path: string | undefined, target: 'admin' | 'local'): Promise<Record<string, unknown>> {
   const cfg = await loadConfig(path);
   if (cfg.policy) cfg.policy = { ...cfg.policy, files: undefined };
+  // The loader normalizes v13 into runtime fields. Send the same public shape as GET /admin/config.
+  if (target === 'admin') return portableConfig(cfg);
   const { configDir: _d, deprecations: _x, ...rest } = cfg;
   return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
 }
@@ -353,14 +356,15 @@ remoteOptions(
     .option('--against <path>', 'Compare with this config file instead of a running gateway'),
 ).action(async (options) => {
   try {
-    const desired = await portableFromFile(options.config);
+    const desired = await portableFromFile(options.config, options.against ? 'local' : 'admin');
     let changes: ConfigChange[];
     if (options.against) {
-      changes = diffConfigs(await portableFromFile(options.against), desired);
+      changes = diffConfigs(await portableFromFile(options.against, 'local'), desired);
     } else {
       const r = await adminCall(options.url ?? process.env.MCP_GATEWAY_URL ?? 'http://localhost:4000', options.key ?? process.env.MCP_GATEWAY_ADMIN_KEY, 'POST', '/admin/config/diff', desired);
       if (r.status !== 200) throw new Error(`Gateway answered ${r.status}: ${String(r.data.message ?? r.data.error ?? '')}`);
-      changes = r.data.changes as ConfigChange[];
+      // A remote Gateway may be older than this CLI.
+      changes = redactDiffDisplay(r.data.changes as ConfigChange[]);
     }
     console.log(options.json ? JSON.stringify({ changes }, null, 2) : formatDiff(changes));
     process.exitCode = changes.length > 0 ? 3 : 0;
@@ -377,7 +381,7 @@ remoteOptions(
     .option('--dry-run', 'Validate and show the diff without applying'),
 ).action(async (options) => {
   try {
-    const desired = await portableFromFile(options.config);
+    const desired = await portableFromFile(options.config, 'admin');
     const r = await adminCall(
       options.url ?? process.env.MCP_GATEWAY_URL ?? 'http://localhost:4000',
       options.key ?? process.env.MCP_GATEWAY_ADMIN_KEY,
@@ -386,11 +390,12 @@ remoteOptions(
       desired,
     );
     if (r.status !== 200) throw new Error(`Gateway answered ${r.status}: ${String(r.data.message ?? r.data.error ?? '')}`);
-    if (options.json) console.log(JSON.stringify(r.data, null, 2));
+    const report = redactDiffDisplay(r.data);
+    if (options.json) console.log(JSON.stringify(report, null, 2));
     else {
-      console.log(formatDiff(r.data.changes as ConfigChange[]));
-      console.log(r.data.applied ? '\n✓ Applied' : options.dryRun ? '\n(dry run — nothing applied)' : '\nNothing to apply');
-      const restart = (r.data.changes as ConfigChange[]).filter((c) => c.restart);
+      console.log(formatDiff(report.changes as ConfigChange[]));
+      console.log(report.applied ? '\n✓ Applied' : options.dryRun ? '\n(dry run — nothing applied)' : '\nNothing to apply');
+      const restart = (report.changes as ConfigChange[]).filter((c) => c.restart);
       if (restart.length > 0) console.log(`! ${restart.length} change(s) need a restart: ${restart.map((c) => c.path).join(', ')}`);
     }
   } catch (err) {

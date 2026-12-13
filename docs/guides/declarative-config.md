@@ -39,6 +39,10 @@ mcp-gateway apply -c mcp-gateway.yml --dry-run
 mcp-gateway apply -c mcp-gateway.yml          # hot-apply
 ```
 
+For remote `diff` and `apply`, the CLI validates both explicit `version: 13` and unversioned
+files locally, merges policy files, then sends the admin API's schema v13 form for validation
+by the Gateway. This does not migrate older files or change the on-disk configuration.
+
 Output:
 
 ```
