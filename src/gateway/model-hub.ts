@@ -326,13 +326,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     return !!ctx.keys && !!issuers && canUse(req,issuers) &&
       !req.get('Authorization')?.match(/^Bearer[ ]+sk-si-/i) && !req.get('x-api-key')?.startsWith('sk-si-');
   };
-  // Don't advertise eligibility using an identity captured before the rate wait.
-  // Leave the ordinary catalog's middleware and request budget unchanged.
-  const recheckOnboarding: RequestHandler = (req,res,next) => {
-    if (req.get('X-Sigilrail-Onboarding') === '1') return ctx.authenticate(req,res,next);
-    next();
-  };
-  router.get('/models', enabled, ctx.authenticate, access, rate, recheckOnboarding, (req, res) => {
+  // Read once against the caller's budget, then recheck current authority for
+  // both projections. The optional header selects response fields only.
+  router.get('/models', enabled, ctx.authenticate, access, rate, ctx.authenticate, access, (req, res) => {
     const models = catalog(req);
     if (!models.length) return void res.status(403).json({ error: 'model-access-denied' });
     res.vary('X-Sigilrail-Onboarding');

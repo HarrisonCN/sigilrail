@@ -101,6 +101,42 @@ it('projects only per-slot next steps to the manager, excluding absent, restrict
   expect(outbound).not.toHaveBeenCalled();
 });
 
+it.each([false,true])('rechecks the current catalog caller after one rate decision (onboarding: %s)', async onboarding=>{
+  // Keep the real sliding-window counters in one window throughout the reload.
+  vi.spyOn(Date,'now').mockReturnValue(Date.now());
+  const config={host:'127.0.0.1',port:0,logLevel:'error' as const,servers:[],auth,modelHub:hub(),
+    rateLimit:{limit:2,windowSeconds:60}};
+  gateway=new Gateway(config);
+  await gateway.start();
+  const url='http://127.0.0.1:'+gateway.address()!.port+'/api/v1/ai/models';
+  const get=(token:string)=>realFetch(url,{headers:{
+    authorization:'Bearer '+token,...(onboarding?{'X-Sigilrail-Onboarding':'1'}:{}),
+  }});
+  const replacement='fixture-rotated-parent-key';
+  const router=gateway['router']!;
+  const take=router.takeRateLimit;
+  // Delay only completion of the actual rate decision until the new identity is live.
+  const reads=vi.spyOn(router,'takeRateLimit').mockImplementationOnce(async req=>{
+    const decision=await take(req);
+    await gateway!.reload({...config,auth:{...auth,apiKeys:[{name:'a',key:hashApiKey(replacement)},auth.apiKeys[1]!]}});
+    return decision;
+  });
+  const old=await get(issuer);
+  expect(old.status).toBe(401);
+  expect(await old.json()).toEqual({error:'Unauthorized',message:'Valid API key required'});
+  const fresh=await get(replacement);
+  expect(fresh.status).toBe(200);
+  expect(fresh.headers.get('x-ratelimit-remaining')).toBe('0');
+  const row=(provider:string,id:string)=>({provider,id,modalities:['text'],verification:'operator-configured',
+    ...(onboarding?{catalog:'provider'}:{})});
+  expect(await fresh.json()).toEqual({...(onboarding?{canPrepareKey:true}:{}),
+    models:[row('openai','fixture'),row('openai','not-granted'),row('anthropic','fixture')]});
+  const limited=await get(replacement);
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toEqual({error:'rate-limited',status:'not-dispatched'});
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
 it('issues a real persistent, owner-bound one-time key; permits exact SDK aliases only and enforces the key budget', async ()=>{
   const outbound=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({
     object:'response',status:'completed',usage:{input_tokens:2,output_tokens:1,total_tokens:3},output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Hi'}]}]}));

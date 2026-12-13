@@ -99,7 +99,9 @@ Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not c
   `catalog: "manual"` on those same rows, without a provider request, credential
   source or credential status. For a current authorized issuer, a top-level
   `canPrepareKey: true` enables the [SI Key draft action](universal-model-keys.md#api-and-dashboard).
-  This is a hint, not a grant. The default response and SDK catalog are unchanged.
+  This is a hint, not a grant. Both projections check current Gateway identity
+  and model access again after the single rate-limit decision. The default
+  response shape and SDK catalog are unchanged.
 - `POST /api/v1/ai/inference` accepts exactly `{"provider":"openai","model":"<allowed-id>","input":"<plain text>"}`.
   Substitute an exact provider ID from the table in the same request shape.
   Input is bounded to 8192 UTF-8 bytes and the JSON body to the lower of the gateway limit
