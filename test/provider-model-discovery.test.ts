@@ -150,8 +150,9 @@ const headers = (key = 'model-manager-fixture') => ({authorization:'Bearer ' + k
 describe('Gateway catalog discovery', () => {
   it('pins manager refreshes and cached pages to the saved slot, including late catalog rejections',async ()=>{
     const slot={models:['configured'],clientIds:['key:caller'],credentialSource:'managed-memory' as const};
-    const gw=new Gateway({auth,host:'127.0.0.1',port:0,servers:[],logLevel:'error',modelHub:{
-      credentialManagement:{mode:'memory',managerClientIds:['key:manager']},deepseek:slot,qwen:slot,
+    const gw=new Gateway({
+      auth:{...auth,apiKeys:[...auth.apiKeys!,{name:'manager2',key:'second-manager-fixture'}]},host:'127.0.0.1',port:0,servers:[],logLevel:'error',modelHub:{
+      credentialManagement:{mode:'memory',managerClientIds:['key:manager','key:manager2']},deepseek:slot,qwen:slot,
     }});
     const seen:boolean[]=[];
     let responseCode=200;
@@ -188,6 +189,7 @@ describe('Gateway catalog discovery', () => {
         expect(r.headers.get('cache-control')).toBe('no-store');
         expect(await r.json()).toEqual({error:'discovery-context-changed'});
       };
+      let manualView:string|undefined;
       for (const method of ['GET','POST']) {
         for (const rev of [current,manual,'invalid']) {
           const denied=await read(rev,method,'deepseek','model-caller-fixture');
@@ -197,7 +199,14 @@ describe('Gateway catalog discovery', () => {
         expect((await read(current+','+manual,method)).status).toBe(400);
         await conflict(await read(manual,method));
         await conflict(await read(current,method,'qwen'));
-        expect(await (await read(manual,method,'qwen')).json()).toMatchObject({status:'manual',slotRevisionMatched:true});
+        const local=await read(manual,method,'qwen');
+        expect(local.headers.get('cache-control')).toBe('no-store');
+        const page=await local.json();
+        expect(page).toMatchObject({status:'manual',slotRevisionMatched:true});
+        expect(page.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
+        expect(page.catalogViewId).not.toBe(manual);
+        if (manualView) expect(page.catalogViewId).toBe(manualView);
+        manualView=page.catalogViewId;
       }
       // A replacement while the Gateway is processing the local rate decision
       // must be observed before any supplier traffic.
@@ -232,9 +241,22 @@ describe('Gateway catalog discovery', () => {
       const verified=await response.json();
       expect(verified).toMatchObject({status:'listed',slotRevisionMatched:true,models:[{id:'configured'}]});
       expect(JSON.stringify(verified)).not.toContain(current);
+      expect(verified.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
+      expect(verified.catalogViewId).not.toBe(manualView);
+      const peer=await (await read(current,'GET','deepseek','second-manager-fixture')).json();
+      expect(peer.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
+      expect(peer.catalogViewId).not.toBe(verified.catalogViewId);
+      expect((await (await read(current)).json()).catalogViewId).toBe(verified.catalogViewId);
       await conflict(await read(manual));
-      expect(await (await read(current)).json()).toMatchObject({status:'listed',slotRevisionMatched:true});
+      expect(await (await read(current)).json()).toMatchObject({status:'listed',slotRevisionMatched:true,
+        catalogViewId:verified.catalogViewId});
       expect(seen).toEqual([true,true,true,true]);
+      // A deliberate refresh rotates the view even for byte-identical metadata.
+      const next=await (await read(current,'POST')).json();
+      expect(next.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
+      expect(next.catalogViewId).not.toBe(verified.catalogViewId);
+      expect((await (await read(current)).json()).catalogViewId).toBe(next.catalogViewId);
+      expect(seen).toEqual([true,true,true,true,true]);
     } finally {
       await gw.stop();
       if (fixture.listening) await new Promise<void>(resolve=>{
@@ -289,8 +311,15 @@ describe('Gateway catalog discovery', () => {
       expect(refreshed.status).toBe(200);
       const observed = await refreshed.json();
       expect(observed).not.toHaveProperty('slotRevisionMatched');
-      expect(await (await realFetch(endpoint+'?offset=0&limit=1',{headers:pinned})).json())
-        .toMatchObject({status:'listed',slotRevisionMatched:true,total:2,nextOffset:1});
+      expect(observed).not.toHaveProperty('catalogViewId');
+      const first=await realFetch(endpoint+'?offset=0&limit=1',{headers:pinned});
+      expect(first.headers.get('cache-control')).toBe('no-store');
+      const page=await first.json();
+      expect(page).toMatchObject({status:'listed',slotRevisionMatched:true,total:2,nextOffset:1});
+      expect(page.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
+      const page2=await (await realFetch(endpoint+'?offset=1&limit=1',{headers:pinned})).json();
+      expect(page2.catalogViewId).toBe(page.catalogViewId);
+      expect(await (await realFetch(endpoint,caller)).json()).not.toHaveProperty('catalogViewId');
       expect(observed.expiresInMs).toBeGreaterThan(0);
       expect(observed.expiresInMs).toBeLessThanOrEqual(5000);
       expect(observed).toMatchObject({status:'listed',complete:false,total:2,

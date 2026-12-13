@@ -315,7 +315,11 @@ that slot may use it. A match adds `slotRevisionMatched: true` to a successful
 response, not the revision or secret. An invalid UUID is rejected. A changed
 or removed slot returns `409 discovery-context-changed` without using the
 replacement credential. The Gateway rechecks pending provider results before
-returning them. Unpinned clients retain the original API.
+returning them. A revision-matched manager view of a listed or manual catalog
+also includes a manager-specific, opaque `catalogViewId` for page continuity. This identifier
+changes on a new snapshot, credential revision, Gateway config replacement
+or restart. It is not accepted as a credential, permission or freshness proof.
+Unpinned clients retain the original API.
 
 The check covers the local slot at the time of the read. It cannot retract
 a request already sent or detect later changes in an idle tab. A cached
@@ -377,8 +381,16 @@ for the text playground. Switching accounts does not submit a prompt. Native
 Windows still supports only temporary managed credentials, not durable SI Keys.
 To change deployment settings, contact the operator; a restart is required.
 
-For providers with an issuer, choose up to 16 configured models, then **Continue
-to SI Key**. Discovered-only models cannot be granted here. Provider credential managers
+For providers with an issuer, choose up to 16 configured models. **Selected
+models across pages** shows the aliases you have checked, even after a search
+with no matches. Remove individual aliases or clear the selection without
+contacting the provider. A refresh, expired listing, failed read or change of
+view clears the selection; pages without a view ID cannot retain it between
+reads. Review the remaining aliases, then choose **Continue to SI Key**.
+This makes one authorized, rate-limited GET of the local cached view, not
+another provider request. A changed or unavailable view stops the handoff.
+This local read cannot detect later changes or make issuance atomic with it.
+Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to
 authenticate with a separate Gateway identity permitted to issue keys and call
 those models. The same browser tab carries only the chosen aliases through that

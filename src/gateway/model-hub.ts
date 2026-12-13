@@ -436,6 +436,29 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       connection.apiKeyEnv, hashApiKey(secret), connection.models, connection.clientIds, connection.timeoutMs, connection.discoveryCacheSeconds]));
     return { binding, secret };
   };
+  // Non-authorizing continuity hint for revision-pinned manager pages only.
+  // settings() produces fresh parsed values, so key the weak cache by the
+  // actual Gateway config and the retained snapshot (or raw manual slot).
+  type InventoryView = { provider:ModelProviderId; revision:string; id:string };
+  const inventoryViews = new WeakMap<GatewayConfig,Map<string,WeakMap<object,InventoryView>>>();
+  const inventoryViewId = (req:Request, selected:DiscoverySelection, snapshot?:DiscoverySnapshot) => {
+    const {provider, inventory, expected} = selected;
+    const manager = (req as AuthedRequest).clientId;
+    if (!inventory || !manager || expected === undefined) return undefined;
+    const config = ctx.config();
+    const source = hasModelDiscovery(provider) ? snapshot : config.modelHub?.[provider];
+    if (!source) return undefined;
+    // At most eight authenticated manager identities per configuration.
+    let managers = inventoryViews.get(config);
+    if (!managers) { managers = new Map(); inventoryViews.set(config, managers); }
+    let views = managers.get(manager);
+    if (!views) { views = new WeakMap(); managers.set(manager, views); }
+    const current = views.get(source);
+    if (current?.provider === provider && current.revision === expected) return current.id;
+    const id = randomUUID();
+    views.set(source, {provider, revision:expected, id});
+    return id;
+  };
   const renderDiscovery = (req: Request, res: Response, selected: DiscoverySelection, snapshot?: DiscoverySnapshot) => {
     const { provider, connection, inventory } = selected;
     const dynamic = hasModelDiscovery(provider);
@@ -449,7 +472,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (selected.expected !== undefined) res.vary(revisionHeader);
     res.json({
       provider, status, checkedAt: snapshot?.checkedAt ?? null,
-      ...(selected.expected !== undefined ? { slotRevisionMatched: true } : {}),
+      ...(selected.expected !== undefined ? { slotRevisionMatched: true, catalogViewId: inventoryViewId(req, selected, snapshot) } : {}),
       // Preserve the original OpenAI caller contract.
       ...((provider !== 'openai' || inventory) ? { complete: snapshot?.complete ?? null } : {}),
       models: visible.map(id => ({
