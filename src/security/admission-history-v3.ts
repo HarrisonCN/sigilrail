@@ -35,7 +35,9 @@ function prefix(input: Source) {
     v2Migration: history.migrationDigest, terminal: history.head, catalog: hash(history.physicalCatalog ?? null),
     segmentSize, priorIndex: hash(history.entries) };
   const index = new Map(history.entries.map(entry => [entry.operationKey, entry.receiptDigest]));
-  return { store, migration, index };
+  const first = history.entries[store.migrationFloor.sequence];
+  const genesis = first && { sequence: first.sequence, digest: first.receiptDigest };
+  return { store, migration, index, genesis, rotated: !!history.physicalCatalog };
 }
 
 function transaction<T>(file: string, create: boolean, work: (db: SqliteDatabase) => T) {
@@ -111,6 +113,10 @@ export function stageAdmissionHistoryV3(file: string, source: Source, claims: It
 
 /** Read-only full replay. Only a separately selected exact pin can qualify the resulting in-memory index. */
 export function verifyAdmissionHistoryV3(file: string, source: Source, retained: Pin) {
+  return replay(file, source, retained).lookup;
+}
+
+function replay(file: string, source: Source, retained: Pin) {
   const pin = pinSchema.parse(retained);
   const state = prefix(source);
   const { witnessId, publicKey } = state.store.roots;
@@ -149,6 +155,16 @@ export function verifyAdmissionHistoryV3(file: string, source: Source, retained:
       predecessor = read('manifest', () => manifest(migration, predecessor, segment, sequence, digests));
     }
     if (predecessor !== pin.manifest) throw new Error('V3 manifest pin mismatch');
-    return { sequence, segments: pin.segments, receiptDigest: (operationKey: string) => state.index.get(digestHex.parse(operationKey)) };
+    const lookup = { sequence, segments: pin.segments, receiptDigest: (operationKey: string) => state.index.get(digestHex.parse(operationKey)) };
+    return { lookup, prefix: state.migration, rotated: state.rotated, genesis: state.genesis,
+      migration, lastReceipt: previous, endpoint: { format: 3 as const, sequence, segments: pin.segments, manifest: predecessor } };
   });
+}
+
+/** Recomputed evidence only. A successful replay says nothing about custody, approval or currentness. */
+export function replayUnrotatedAdmissionHistoryV3(file: string, source: Source, retained: unknown) {
+  if (source.store.archivePins !== undefined) throw new Error('V3 custody requires an unrotated V2 source');
+  const { lookup: _, rotated, genesis, ...facts } = replay(file, source, pinSchema.parse(retained));
+  if (rotated || !genesis) throw new Error('V3 custody requires an unrotated V2 receipt prefix');
+  return { ...facts, genesis };
 }
