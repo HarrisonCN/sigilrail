@@ -37,6 +37,16 @@ read the ledger. Tenant-scoped queries never include these non-tenant entries.
 Existing MCP/SDK authorization rules are unchanged. The existing CSV projection
 is unchanged; use JSON for the additional metadata.
 
+When the filtered result contains the caller's own Model Hub observations,
+`GET /api/v1/token-usage/summary` includes `modelHub.siKeys` (non-secret SI
+key IDs only), `modelHub.connections` and `modelHub.surfaces`. Each has
+`rows` (top 25 by observed total tokens, unknowns last) and `omittedGroups`.
+Each row contains `key`, `events`, `lastObservedAt` (Unix milliseconds),
+`complete`, `incomplete`, `unknown` and `totals`. Totals sum only reported
+counts, or remain null if none were reported. The three views overlap:
+do not add them together. These are retained observations, not the live key
+inventory, a complete record of dispatches or an invoice.
+
 Starting both features upgrades an automatic-mode SQLite usage database to
 format 3 before accepting Model Hub observations. Stop all processes sharing
 that local database before upgrading. Existing MCP rows are preserved; older
