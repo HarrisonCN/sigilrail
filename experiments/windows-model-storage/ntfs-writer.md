@@ -72,6 +72,25 @@ streams, WAL/SHM, crash recovery, power loss, other accounts, DPAPI, or
 Gateway storage. A failed check is a qualification failure, never an ACL
 repair or a reason to enable Windows persistence.
 
+## Pre-provisioned commit control (same account only)
+
+After the original rollback checks, the explicit fixture is already initialized,
+closed and has no journal. Two further transactions each start with a new
+user-owned journal made by the existing create-only helper. They commit
+the integer from 1 to 2 and back to 1. Each must preserve the prepared file
+identity and pass native owner and ACL checks on both live files before
+and after COMMIT. A fresh read-only Node process must encounter SQLite BUSY
+while the writer holds its exclusive transaction; after clean close a separate
+reader must see exactly one row with the committed revision. The reader receives
+no expected result; it reports only BUSY or the test integer 1 or 2. The journal must
+be gone and database identity unchanged. No check repairs a journal or retries
+a denied read.
+
+This narrow control does not validate first creation of a store, an interrupted
+or hot journal, access by a different or non-administrator account, independent
+rollback detection, encryption, or native Gateway persistence. It does not
+replace the negative tests of automatic creation. Windows storage remains off.
+
 For the portable SQLite lifecycle control only, run
 `node experiments/windows-model-storage/sqlite-live-journal.mjs`.
 A portable pass is not evidence that Windows ACLs, ownership, or native
