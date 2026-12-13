@@ -68,6 +68,34 @@ failure-safe integration test at the actual provider dispatch point. The
 authorized the supplied tenant-qualified scope. The ledger contains no
 credentials, prompts, completions, or raw provider payloads.
 
+## Current policy for text reservations
+
+The internal `reserveText` path requires a trusted in-process policy reader
+(fourth argument to `ModelBudgetStore.open`). It is **not wired to the Gateway**.
+The reader takes only the server attempt ID. It must independently resolve
+current authorization, actor, limits, tariff and adapter ceilings, returning
+`null` on cancellation, revocation or uncertainty. It must be synchronous and
+bounded, without network, database work or re-entry. Repeating caller-supplied
+terms or trusting an old snapshot would not establish current policy.
+
+Both reservation and the one-shot `markDispatch()` resolve policy under the
+SQLite writer lock. The authenticated row commits to the attempt, reservation
+time, actor (a listed scope), policy revision, ordered scopes and limits, and
+the exact quote including both token ceilings. Equal cost alone is insufficient.
+Each observation must be current, valid for at most 30 seconds and no older
+than the first. Neither a refresh nor a stalled wall clock extends the original
+process-local monotonic deadline. The retained wall-clock floor detects an
+observed regression, not rollback of the whole database or the authority.
+This only protects the local transition. It does not verify the authority,
+provide a live adapter, authorize external dispatch or guarantee a final bill.
+
+The optional `textPolicyV1` commitment is written only on new text holds.
+Older strict readers reject those rows; stop old writers before upgrading.
+Existing text holds remain inspectable. Previously dispatched or pending
+attempts can settle against their original quote without a current policy;
+orphaned reservations stay held. No reader can recover a permit from a row.
+The numeric `reserve` API remains separate and cannot settle text holds.
+
 ## Storage and qualification
 
 Private canonical POSIX path, persistent SQLite rollback journal, authenticated
@@ -87,7 +115,8 @@ authentic file can roll back its budget state under this trust model. The same
 rules apply to two connections sharing the same locally secured SQLite file;
 uncoordinated database copies are not a shared budget.
 
-Tests: `npm test -- test/model-budget-omnigate.test.ts`. They exercise exact
+Tests: `npm test -- test/model-budget-omnigate.test.ts test/model-budget-text-binding.test.ts`.
+They exercise current policy changes, legacy text rows, exact
 arithmetic and pricing, SQLite lock contention and restart, duplicate admission
 and settlement, unknown outcome retention, clock rollback, state authenticity,
 scope isolation and auditable mismatch quarantine. They do not prove a live
