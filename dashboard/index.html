@@ -1154,6 +1154,13 @@ const I18N = {
     "fc-sdk-inference-required": "Enable SDK inference in deployment configuration first.",
     "fc-operator-deployment-only": "Managed by deployment operators; no toggle.",
     "fc-runtime-enforced": "Enforced during execution; no toggle.",
+    cfRestartRequired: 'Restart required',
+    cfRestartHelp: 'For marked settings, update the deployment configuration and restart the Gateway. Apply does not save these settings for the next start.',
+    cfConfirmRestart: 'Some settings require a restart and will not take effect here. The Gateway may reject the entire edit. Submit for live apply?',
+    cfRestartAccepted: 'The Gateway accepted the request. Settings marked for restart are not active.',
+    cfCostRestart: 'No changes applied. To change Model Hub costs, update the deployment configuration and restart the Gateway.',
+    cfRequestFailed: 'Could not confirm the result. Check the running configuration before retrying.',
+    cfCheckDraft: 'The Gateway rejected the request. Use Validate to check the draft.',
     cfConflict: 'The running configuration changed. Your draft was not saved. You can preview non-overlapping General edits, or discard the draft.',
     cfRebase: 'Preview my General edits on current settings',
     cfUnsupported: 'Only General settings can be carried over. Keep a copy of other edits before discarding this draft. Nothing was applied.',
@@ -1367,6 +1374,13 @@ const I18N = {
     "fc-sdk-inference-required": "请先在部署配置中启用 SDK 推理。",
     "fc-operator-deployment-only": "由部署管理员管理，不提供开关。",
     "fc-runtime-enforced": "运行时强制执行，不提供开关。",
+    cfRestartRequired: '需要重启',
+    cfRestartHelp: '请在部署配置中更新标记的设置并重启网关。点击「应用」不会将这些设置保存到启动配置。',
+    cfConfirmRestart: '部分设置需要重启，无法在此生效。网关也可能拒绝整次修改。仍要提交在线变更吗？',
+    cfRestartAccepted: '网关已接受请求。标记为需要重启的设置尚未生效。',
+    cfCostRestart: '本次修改均未生效。若要调整 Model Hub 费用策略，请更新部署配置并重启网关。',
+    cfRequestFailed: '无法确认操作结果。请先核对运行配置，再决定是否重试。',
+    cfCheckDraft: '网关拒绝了请求。请点击「校验」检查草稿。',
     cfConflict: '运行配置已被修改，草稿未保存。你可以保留无冲突的常规设置并预览，也可以放弃草稿。',
     cfRebase: '在最新配置上预览我的常规设置',
     cfUnsupported: '仅支持保留常规设置。放弃草稿前请先记录其他改动，尚未应用任何变更。',
@@ -2058,12 +2072,21 @@ async function loadConfigEditor() {
       if (e.status===412) { renderConfigEditor(); return cfConflict(); }
     }
     renderConfigEditor();
-  } catch (e) { if (request===cf.load) cfShow([esc(e.message)], true); }
+  } catch { if (request===cf.load) cfShow([esc(t('cfRequestFailed'))], true); }
 }
-function cfShow(lines, bad) {
+function cfChanges(changes) {
+  if (!Array.isArray(changes) || changes.some(c => typeof c?.path!=='string' || !['added','changed','removed'].includes(c.change)
+      || (c.restart!==undefined && typeof c.restart!=='boolean'))) throw Error();
+  const restart = changes.some(c => c.restart);
+  const marker = ` <span class="badge warn">${esc(t('cfRestartRequired'))}</span>`;
+  const lines = changes.map(c => `<code>${esc(c.change)}</code> ${esc(c.path)}${c.restart ? marker : ''}`);
+  if (restart) lines.unshift(esc(t('cfRestartHelp')));
+  return {lines, restart};
+}
+function cfShow(lines, bad, restart=false) {
   const box = $('#cfResult');
   box.hidden = false;
-  box.innerHTML = `<div class="badge" style="color:var(--${bad ? 'bad' : 'good'})">${bad ? '✕' : '✓'}</div><ul class="sec-list">${lines.map((l) => `<li>${l}</li>`).join('')}</ul>`;
+  box.innerHTML = `<div class="badge" style="color:var(--${bad ? 'bad' : restart ? 'warn' : 'good'})">${bad ? '✕' : restart ? '!' : '✓'}</div><ul class="sec-list">${lines.map((l) => `<li>${l}</li>`).join('')}</ul>`;
 }
 function cfField(id, label, html) { return `<div class="field"><label for="${id}">${esc(label)}</label>${html}</div>`; }
 function renderConfigEditor() {
@@ -2197,6 +2220,7 @@ document.addEventListener('click', async (e) => {
   if (b.id==='cfApply' && (cf.locked || cf.conflict || (!tag && !window.__MCP_GATEWAY_DEMO__))) return;
   const json = { method: 'POST', redirect:'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cf.cfg) };
   const transaction = {...json,method:'PUT',headers:{...json.headers,...(tag?{'If-Match':tag}:{})}};
+  let costCommit = false;
   try {
     if (b.id === 'cfValidate') {
       const r = await api('/admin/config/validate', json);
@@ -2205,21 +2229,28 @@ document.addEventListener('click', async (e) => {
     }
     const r = tag && !cf.locked && !cf.conflict ? await api('/admin/config?dryRun=true',transaction) : await api('/admin/config/diff', json);
     if(attempt!==cf.load || version!==cf.edit || state.view!=='config') return;
-    const lines = (r.changes || []).map((c) => `<code>${esc(c.change)}</code> ${esc(c.path)}`);
-    if (b.id === 'cfDiff') return cfShow(lines.length ? lines : [esc(t('cfNoChanges'))], false);
+    const {lines, restart} = cfChanges(r.changes);
+    if (b.id === 'cfDiff') return cfShow(lines.length ? lines : [esc(t('cfNoChanges'))], false, restart);
     if (b.id === 'cfApply') {
       if (!lines.length) return cfShow([esc(t('cfNoChanges'))], false);
-      if (!confirm(t('cfConfirm'))) return;
+      if (restart) cfShow(lines, false, true);
+      if (!confirm(t(restart ? 'cfConfirmRestart' : 'cfConfirm'))) return;
+      costCommit = r.changes.some(c => c.path==='costs' && c.restart);
       const done = await api('/admin/config', transaction);
       if(attempt!==cf.load) return;
       if(version!==cf.edit) return cfConflict();
-      cfShow([esc(t(done.applied ? 'cfApplied' : 'cfNoChanges')), ...lines], false);
+      const result = cfChanges(done.changes);
+      if (done.applied !== (done.changes.length>0)) throw Error();
+      const summary = !done.applied ? 'cfNoChanges' : result.restart ? 'cfRestartAccepted' : 'cfApplied';
+      cfShow([esc(t(summary)), ...result.lines], false, result.restart);
       await loadConfigEditor();
     }
   } catch (err) {
     if(attempt!==cf.load) return;
-    if(err.status===412) return cfConflict();
-    cfShow([esc(err.message), ...((err.body && err.body.errors) || []).map(esc)], true);
+    if(err?.status===412) return cfConflict();
+    if(version!==cf.edit || state.view!=='config') return;
+    const costDenied = costCommit && err?.status===409 && err.body?.error?.code==='MODEL_HUB_COST_RESTART_REQUIRED';
+    cfShow([esc(t(costDenied ? 'cfCostRestart' : err?.status===400 ? 'cfCheckDraft' : 'cfRequestFailed'))], true);
   }
 });
 
