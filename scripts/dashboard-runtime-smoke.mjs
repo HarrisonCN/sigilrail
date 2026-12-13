@@ -189,8 +189,28 @@ try {
     assert(await page.locator('#cfApply').isDisabled());
     await page.locator('#cfReadLatest').click();
     await page.waitForFunction(()=>document.querySelector('#cf-log')?.value==='warn' && !document.querySelector('#cfApply').disabled);
-    await page.close();
     console.log('Configuration revision: real browser prevented an intervening live change from being overwritten.');
+    const before=await fetch(configUrl,{headers:requests});
+    assert.equal(before.status,200);
+    assert.ok(before.headers.get('etag'));
+    const raw=page.locator('#cfJson');
+    const draft={...JSON.parse(await raw.inputValue()),health:{intervalMs:60000},logLevel:'error'};
+    await raw.fill(JSON.stringify(draft));
+    await page.locator('#cfUseJson').click();
+    await page.locator('#cfDiff').click();
+    await page.locator('#cfResult li').filter({hasText:'health'}).getByText('Restart required',{exact:true}).waitFor();
+    assert.equal(await page.locator('#cfResult .badge.warn').count(),1);
+    const warning=page.waitForEvent('dialog');
+    const submit=page.locator('#cfApply').click();
+    const confirmation=await warning;
+    try { assert.match(confirmation.message(),/require a restart/); } finally { await confirmation.dismiss(); }
+    await submit;
+    assert.deepEqual(JSON.parse(await raw.inputValue()),draft);
+    const after=await fetch(configUrl,{headers:requests});
+    assert.equal(after.status,200);
+    assert.equal(after.headers.get('etag'),before.headers.get('etag'));
+    await page.close();
+    console.log('Configuration restart: marked only the restart field; declining the warning kept the draft and revision.');
   }
   variant('broken-feature');
   const fail=await newPage();
