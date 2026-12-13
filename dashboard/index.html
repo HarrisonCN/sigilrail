@@ -208,6 +208,9 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .md-list { margin:0; padding:0; list-style:none; max-height:18rem; overflow:auto; }
 .md-list li { padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
 .md-list small { display:block; margin-top:2px; }
+#mdReviewList li { display:flex; align-items:center; gap:8px; justify-content:space-between; }
+#mdReviewList code { min-width:0; overflow-wrap:anywhere; }
+#mdReviewList button { flex-shrink:0; }
 @media (max-width:760px) { .mh-grid { grid-template-columns:minmax(0,1fr); } .mh-form button { min-height:42px; } }
 /* ── Charts ──────────────────────────────────────────── */
 .chart { width: 100%; height: 190px; display: block; overflow: visible; }
@@ -675,6 +678,11 @@ tbody tr:hover { background: var(--surface-2); }
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
         <small id="mdBudgetHint" class="muted" hidden data-i18n="mdBudgetHint">Prices are unknown here; there is no spending cap.</small>
+        <div id="mdReview" hidden>
+          <div class="row"><strong id="mdReviewTitle" data-i18n="mdReviewTitle">Selected models across pages</strong>
+            <button type="button" class="btn sm" id="mdClear" data-i18n="mdClear" disabled>Clear selection</button></div>
+          <ul id="mdReviewList" class="md-list" aria-labelledby="mdReviewTitle"></ul>
+        </div>
         <div class="row"><button id="mdGrant" class="btn primary" type="button" disabled data-i18n="mdGrant">Continue to SI Key</button>
           <span id="mdSelected" class="muted" role="status"></span>
           <button id="mdCallerSignIn" class="btn sm" type="button" hidden data-i18n="mdCallerSignIn">Sign in as model caller</button></div>
@@ -1259,6 +1267,9 @@ const I18N = {
     mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
     mdUnknownCapabilities: 'Capabilities and pricing are unknown.',
+    mdRecheck: 'Checking the saved catalog before sign-in…', mdUnpinned: 'Refresh using an updated Gateway before continuing to SI Key.',
+    mdReviewTitle: 'Selected models across pages', mdClear: 'Clear selection', mdRemove: 'Remove',
+    mdRemoveLabel: 'Remove {model} from selection', mdChanged: 'The catalog changed. Review and select your models again.',
     mdGrant: 'Continue to SI Key', mdSelected: '{n} selected', ukGrantChanged: 'Some selected models are unavailable to this issuer. Review the current model permissions before creating a key.',
     ukHandoffHelp: 'Provider managers cannot call models. Sign in as an authorized SI Key issuer to continue with the selected model aliases.',
     ukUseLocalBase: "Use this loopback Gateway",
@@ -1504,6 +1515,9 @@ const I18N = {
     mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
     mdUnknownCapabilities: '能力和价格未知。',
+    mdRecheck: '正在核对本地目录，确认后再登录…', mdUnpinned: '请使用已更新的网关刷新目录，再继续创建 SI Key。',
+    mdReviewTitle: '各页已选模型', mdClear: '清空选择', mdRemove: '移除',
+    mdRemoveLabel: '从选择中移除 {model}', mdChanged: '目录已更改，请重新核对并选择模型。',
     mdGrant: '继续创建 SI Key', mdSelected: '已选 {n} 项', ukGrantChanged: '当前签发者无法使用部分所选模型。请先核对当前模型权限，再创建密钥。',
     ukHandoffHelp: '供应商凭据管理员不能调用模型。请使用获准签发 SI Key 的网关凭据登录，以继续使用所选模型别名。',
     ukUseLocalBase: "使用当前本机网关地址",
@@ -3054,15 +3068,45 @@ window.addEventListener('pagehide', () => { mhClearCheck(); mhRender(); mcReset(
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
-const md = {op:null,timer:null,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const md = {op:null,timer:null,view:null,changed:false,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
 const mdPageSize = 12;
 const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function mdReset() {
   md.op?.abort(); clearTimeout(md.timer);
-  Object.assign(md,{op:null,timer:null,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
+  Object.assign(md,{op:null,timer:null,view:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
   md.selected.clear();
   $('#mdSearch').value = '';
 }
+function mdCurrent(view,op=null) {
+  return !!view && view === md.view && md.loaded && md.op === op && mc.visible && !mc.status && !mc.op &&
+    !$('#mcSecret').value && view.slot === mc.slots.get($('#mcProvider').value) &&
+    view.slot.configured && (view.until === null || performance.now() < view.until);
+}
+function mdReview(view, blocked) {
+  const aliases = blocked || !mdCurrent(view) ? [] : Array.from(md.selected);
+  $('#mdReview').hidden = !aliases.length;
+  $('#mdClear').disabled = !aliases.length;
+  const list = $('#mdReviewList');
+  list.replaceChildren(...aliases.map((id,index) => {
+    const row = document.createElement('li'), model = document.createElement('code');
+    model.textContent = view.slot.provider + '/' + id;
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'btn sm'; remove.textContent = t('mdRemove');
+    remove.setAttribute('aria-label',t('mdRemoveLabel',{model:model.textContent}));
+    remove.addEventListener('click',()=>{
+      if (!remove.isConnected || !mdCurrent(view) || !md.selected.delete(id)) return;
+      mdRender();
+      const buttons = list.querySelectorAll('button');
+      (buttons[Math.min(index,buttons.length-1)] || $('#mdSearch')).focus();
+    });
+    row.append(model,remove);
+    return row;
+  }));
+}
+$('#mdClear').addEventListener('click',()=>{
+  if ($('#mdClear').disabled || !mdCurrent(md.view)) return;
+  md.selected.clear(); mdRender(); $('#mdSearch').focus();
+});
 function mdRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const draft = !!$('#mcSecret').value;
@@ -3081,12 +3125,16 @@ function mdRender() {
   $('#mdBudgetHint').hidden = !blocked;
   $('#mdCallerSignIn').hidden = !blocked || !slot?.configured;
   $('#mdCallerSignIn').disabled = unavailable;
-  $('#mdGrant').disabled = !!blocked || unavailable || !md.loaded || !md.selected.size;
+  const view = md.view;
+  mdReview(view,blocked);
+  $('#mdGrant').disabled = !!blocked || unavailable || !view?.id || !mdCurrent(view) || !md.selected.size;
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
   const message = draft ? 'mdDraft' : mc.status==='mcSlotChanged' ? 'mdSlotChanged' :
     md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
     : slot?.configured ? 'mdSaved' : 'mdReady');
-  $('#mdState').textContent = t(message) + (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '');
+  $('#mdState').textContent = t(message) + (md.loaded && md.changed ? ' ' + t('mdChanged') : '') +
+    (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '') +
+    (!blocked && md.loaded && !view?.id ? ' ' + t('mdUnpinned') : '');
   const rows = md.rows.map(row => {
     const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
     model.textContent = row.id;
@@ -3098,6 +3146,8 @@ function mdRender() {
       choice.checked = md.selected.has(row.id);
       choice.disabled = !!blocked || unavailable || (!choice.checked && md.selected.size >= 16);
       choice.addEventListener('change', () => {
+        if (!choice.isConnected || choice.disabled || !mdCurrent(view)) return;
+        md.changed = false;
         if (choice.checked && md.selected.size < 16) md.selected.add(row.id);
         else if (!choice.checked) md.selected.delete(row.id);
         mdRender();
@@ -3138,6 +3188,7 @@ async function mdLoad(refresh, offset, search) {
     }
     const query = new URLSearchParams({offset:String(offset),limit:String(mdPageSize)});
     if (search) query.set('search',search);
+    const started = performance.now();
     const out = await api(path+'?'+query,request);
     if (md.op !== op || mc.slots.get(slot.provider)?.revision !== slot.revision || $('#mcProvider').value !== slot.provider) return;
     if (op.signal.aborted || out?.provider !== slot.provider || out.slotRevisionMatched !== true ||
@@ -3153,30 +3204,74 @@ async function mdLoad(refresh, offset, search) {
           row.verification !== (out.status==='manual' ? 'operator-configured' : 'listed-by-provider')) throw Error();
       return {id:row.id,configuredForGateway:row.configuredForGateway};
     });
+    // A prior server without a view ID can still render the current page,
+    // but no selection transfers to a different response without proof of continuity.
+    const id = out.catalogViewId;
+    if (id !== undefined && (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))) throw Error();
+    const until = out.status === 'listed' ? started + out.expiresInMs : null;
+    if (until !== null && until <= performance.now()) throw Error();
+    const changed = md.selected.size && (!id || id !== md.view?.id || slot !== md.view?.slot ||
+      (md.view.until !== null && performance.now() >= md.view.until));
+    if (changed || out.status === 'unchecked') md.selected.clear();
+    const view = out.status === 'unchecked' ? null : {id,slot,until};
     const message = out.status === 'manual' ? 'mdManual' : out.status === 'unchecked' ? 'mdUnchecked'
       : out.complete === false ? 'mdPartial' : 'mdListed';
-    Object.assign(md,{rows,message,offset,next:out.nextOffset,loaded:out.status!=='unchecked'});
-    if(out.status==='unchecked') md.selected.clear();
-    if(out.status==='listed') md.timer=setTimeout(()=>{
+    Object.assign(md,{view,rows,message,offset,next:out.nextOffset,loaded:!!view,changed:!!changed});
+    if(until !== null) md.timer=setTimeout(()=>{
+      if (md.view !== view || md.op) return;
       md.selected.clear();
-      Object.assign(md,{rows:[],offset:0,next:null,loaded:false,message:'mdUnchecked'}); mdRender();
-    },out.expiresInMs);
+      Object.assign(md,{view:null,rows:[],offset:0,next:null,loaded:false,message:'mdUnchecked'}); mdRender();
+    },Math.max(0,until-performance.now()));
   } catch (error) {
     if (md.op !== op) return;
-    if (error?.status===409 && error.body?.error==='discovery-context-changed') {
-      mdReset(); mc.status='mcSlotChanged'; mcRender(); return;
-    }
-    md.message = discoveryFailure(error);
+    mdFailure(error);
   } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
 }
 $('#mdRefresh').addEventListener('click',()=> { $('#mdSearch').value=''; mdLoad(true,0,''); });
 $('#mdCallerSignIn').addEventListener('click',()=> {
   if (!$('#mdCallerSignIn').hidden && !$('#mdCallerSignIn').disabled) $('#keyBtn').click();
 });
-$('#mdGrant').addEventListener('click',()=> {
-  const slot = mc.slots.get($('#mcProvider').value);
-  if ($('#mdGrant').disabled || !slot?.configured || $('#mcSecret').value || !getKey()) return;
-  go('universal-keys',true,Array.from(md.selected,id=>slot.provider+'/'+id),true);
+function mdFailure(error) {
+  if ([401,403].includes(error?.status)) {
+    mcReset(); mc.status='mcAccessDenied'; mcRender(); return;
+  }
+  if (error?.status===409 && error.body?.error==='discovery-context-changed') {
+    mdReset(); mc.status='mcSlotChanged'; mcRender(); return;
+  }
+  mdReset(); md.message=discoveryFailure(error); mdRender();
+}
+$('#mdGrant').addEventListener('click',async()=>{
+  const view = md.view;
+  if ($('#mdGrant').disabled || !view?.id || !mdCurrent(view) || !getKey()) return;
+  const {provider,revision} = view.slot;
+  const ids = [...md.selected];
+  if (!ids.length || ids.length>16 || ids.some(id=>!mdModelId.test(id))) return;
+  const op = new AbortController();
+  const timeout = setTimeout(()=>op.abort(),8000);
+  md.op=op; md.message='mdRecheck'; mdRender();
+  try {
+    // Recheck the exact manager view locally; never refresh the supplier here.
+    const out = await api('/ai/models/discovery/'+provider+'?limit=1',{
+      method:'GET',redirect:'error',signal:op.signal,headers:{'X-Sigilrail-Credential-Revision':revision},
+    });
+    if (md.op!==op) return;
+    if (op.signal.aborted || !mdCurrent(view,op) || out?.provider!==provider ||
+        view.slot.provider!==provider || view.slot.revision!==revision ||
+        out.slotRevisionMatched!==true || out.catalogViewId!==view.id ||
+        !Number.isInteger(out.total) || out.total<ids.length || out.total>2048 ||
+        !Array.isArray(out.models) || out.models.length!==1 ||
+        out.status!==(view.until===null?'manual':'listed') ||
+        ids.length!==md.selected.size || !ids.every(id=>md.selected.has(id))) {
+      mdReset(); md.message='mdChanged'; mdRender(); return;
+    }
+    // Aliases only. The issuer must authenticate and independently authorize them.
+    go('universal-keys',true,ids.map(id=>provider+'/'+id),true);
+  } catch (error) {
+    if (md.op===op) mdFailure(error);
+  } finally {
+    clearTimeout(timeout);
+    if (md.op===op) { md.op=null; mdRender(); }
+  }
 });
 $('#mdSearchBtn').addEventListener('click',()=>mdLoad(false,0,$('#mdSearch').value.trim()));
 $('#mdSearch').addEventListener('keydown',event=>{ if(event.key==='Enter'){event.preventDefault(); mdLoad(false,0,$('#mdSearch').value.trim());} });

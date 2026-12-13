@@ -22,7 +22,7 @@ const fixture = createServer((req, res) => {
   if (!operation || req.headers['x-goog-api-key'] !== provider) return res.writeHead(400).end();
   calls.push(operation);
   res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(operation === 'list'
-    ? {models:['gemini-fixture','extra-allowed','discovered-only'].map(id=>({name:'models/'+id}))}
+    ? {models:['gemini-fixture','discovered-only',...Array.from({length:10},(_,i)=>'other-'+i),'extra-allowed'].map(id=>({name:'models/'+id}))}
     : {candidates:[{finishReason:'STOP',content:{parts:[{text:'fixture response'}]}}],
        usageMetadata:{promptTokenCount:2,candidatesTokenCount:4,totalTokenCount:6}}));
 });
@@ -84,16 +84,45 @@ try {
   await page.getByText('Provider catalog access verified. Inference has not been verified.',{exact:true}).waitFor();
   assert.deepEqual(calls,['list']);
   await page.getByText('Gateway adapter: text only. Inference and price not verified.',{exact:true}).first().waitFor();
-  await page.getByText('Capabilities and pricing are unknown.',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Capabilities and pricing are unknown.',{exact:true}).count(),11);
   assert.equal(await page.locator('#mdGeminiPricing a').getAttribute('href'),'https://ai.google.dev/gemini-api/docs/pricing');
   assert.equal(await page.locator('#mdRows li').filter({hasText:'discovered-only'}).locator('input').count(),0);
   assert.equal(await page.locator('#mdGrant').isDisabled(),true);
   await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
+  const review = page.locator('#mdReviewList code');
+  const choices = () => review.allTextContents();
+  assert.deepEqual(await choices(),['gemini/gemini-fixture']);
+  await page.locator('#mdClear').press('Enter');
+  assert.deepEqual(await choices(),[]);
+  assert(await page.locator('#mdGrant').isDisabled());
+  assert(await page.locator('#mdSearch').evaluate(e=>e===document.activeElement));
+  await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
   // An unsaved replacement must also invalidate the previous handoff selection.
   assert(await page.locator('#mdGrant').isEnabled());
+  // Pause only delivery of a genuine local catalog read, then edit the credential draft.
+  await page.evaluate(()=>{
+    const read=Response.prototype.text;
+    Response.prototype.text=async function(){
+      const body=await read.call(this);
+      if (this.url===location.origin+'/api/v1/ai/models/discovery/gemini?limit=1') {
+        Response.prototype.text=read;
+        await new Promise(resolve=>{window.resumeCatalogCheck=resolve;});
+      }
+      return body;
+    };
+  });
+  await page.locator('#mdGrant').click();
+  await page.waitForFunction(()=>typeof window.resumeCatalogCheck==='function');
+  assert(await page.locator('#mdGrant').isDisabled());
   await page.locator('#mcSecret').fill('unsaved-local-fixture-credential');
+  await page.evaluate(async()=>{
+    window.resumeCatalogCheck();
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  });
+  assert.equal(new URL(page.url()).hash,'#models');
   assert(await page.locator('#mdGrant').isDisabled());
   assert.equal(await page.locator('#mdRows li').count(),0);
+  assert.deepEqual(await choices(),[]);
   await page.locator('#mcSecret').clear();
   await page.locator('#mdSearchBtn').click();
   const configured=page.getByRole('checkbox',{name:'gemini-fixture',exact:true});
@@ -101,7 +130,18 @@ try {
   assert.equal(await configured.isChecked(),false);
   await configured.check();
   assert.deepEqual(calls,['list']);
+  // A new Gateway configuration epoch invalidates even an otherwise identical selection.
+  await gateway.reload({...config,logLevel:'warn'});
   await page.locator('#mdGrant').click();
+  await page.locator('#mdState').filter({hasText:'The catalog changed.'}).waitFor();
+  assert.deepEqual(await choices(),[]);
+  assert(await page.locator('#mdGrant').isDisabled());
+  assert.equal(new URL(page.url()).hash,'#models');
+  assert.deepEqual(calls,['list']);
+  await page.locator('#mdSearchBtn').click();
+  await configured.check();
+  await page.locator('#mdGrant').click();
+  await page.locator('#ukHandoffSignIn').waitFor();
   assert.equal(await page.locator('#ukCreate').isDisabled(),true);
   await page.locator('#ukHandoffSignIn').click();
   await signIn(caller);
@@ -112,9 +152,31 @@ try {
   await page.locator('#keyBtn').click();
   await signIn(manager);
   await page.locator('#ukBack').click();
+  assert.deepEqual(await choices(),[]);
   await page.locator('#mdSearchBtn').click();
   await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
+  await page.locator('#mdNext').click();
+  await page.getByRole('checkbox',{name:'extra-allowed',exact:true}).check();
+  const picked=['gemini/gemini-fixture','gemini/extra-allowed'];
+  assert.deepEqual(await choices(),picked);
+  await page.locator('#mdSearch').fill('no-match');
+  await page.locator('#mdSearch').press('Enter');
+  await page.locator('#mdState').filter({hasText:'No matching models.'}).waitFor();
+  assert.deepEqual(await choices(),picked);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  const attempts = outboundAttempts;
+  await page.getByRole('button',{name:'Remove gemini/extra-allowed from selection',exact:true}).press('Enter');
+  assert.deepEqual(await choices(),[picked[0]]);
+  assert(await page.locator('#mdReviewList button').evaluate(e=>e===document.activeElement));
+  assert.deepEqual(calls,['list']);
+  const rechecked=page.waitForResponse(r=>r.request().method()==='GET' &&
+    r.url()===origin+'/api/v1/ai/models/discovery/gemini?limit=1');
   await page.locator('#mdGrant').click();
+  const response=await rechecked;
+  assert.equal(response.status(),200);
+  assert.equal(response.headers()['cache-control'],'no-store');
+  await page.locator('#ukHandoffSignIn').waitFor();
+  assert.equal(outboundAttempts,attempts);
   await page.locator('#ukHandoffSignIn').click();
   await signIn(issuer);
   await page.locator('#ukModels option').last().waitFor({state:'attached'});
