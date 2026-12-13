@@ -57,6 +57,7 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
   const cursors = new Set<string>();
   let cursor = '';
   let entries = 0;
+  let complete = true;
 
   for (let page = 0; page < maxPages; page++) {
     // All follow-up requests use the same compiled URL; a provider cursor is a bounded query value.
@@ -81,9 +82,10 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
     if (provider === 'gemini' && response.status === 400) {
       return { status: 'unavailable', reason: await geminiBadRequest(response) };
     }
-    if (!response.ok) {
+    // For these fixed GET endpoints, accepted or partial HTTP responses do not establish a catalog.
+    if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined);
-      return { status: 'unavailable', reason: rejection(response.status) };
+      return { status: 'unavailable', reason: response.ok ? 'invalid-response' : rejection(response.status) };
     }
     try {
       const body = await readBoundedProviderJson(response);
@@ -99,28 +101,33 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
         if (provider === 'gemini') {
           if (typeof row.name !== 'string' || !row.name.startsWith('models/')) throw Error();
           const name = row.name.slice(7);
+          if (!name.trim()) throw Error();
           id = geminiModelId.test(name) ? name : null;
         } else {
           if (provider === 'anthropic' ? row.type !== 'model' : row.object !== 'model') throw Error();
+          if (typeof row.id !== 'string' || !row.id.trim()) throw Error();
           id = actualTextModel(row.id);
         }
         // Do not echo provider response fields or any ID containing this slot's credential.
-        if (id && !id.includes(secret)) models.add(id);
+        // A nonempty ID outside the preview grammar is not evidence that the catalog was empty.
+        // Propagate the gap across later pages, without publishing the unsupported ID.
+        if (!id) complete = false;
+        else if (!id.includes(secret)) models.add(id);
       }
 
       if (provider === 'anthropic') {
         if (typeof body.has_more !== 'boolean') throw Error();
-        if (!body.has_more) return { status: 'listed', models: [...models], complete: true };
+        if (!body.has_more) return { status: 'listed', models: [...models], complete };
         cursor = actualTextModel(body.last_id) ?? '';
         if (!cursor || !rows.length || !bodySchema(rows.at(-1)) || rows.at(-1)?.id !== cursor) throw Error();
       } else if (provider === 'gemini') {
         if (body.nextPageToken === undefined || body.nextPageToken === '') {
-          return { status: 'listed', models: [...models], complete: true };
+          return { status: 'listed', models: [...models], complete };
         }
         if (typeof body.nextPageToken !== 'string' || !/^[!-~]{1,512}$/.test(body.nextPageToken) || !rows.length) throw Error();
         cursor = body.nextPageToken;
       } else {
-        return { status: 'listed', models: [...models], complete: true };
+        return { status: 'listed', models: [...models], complete };
       }
       if (cursor.includes(secret) || cursors.has(cursor)) throw Error();
       cursors.add(cursor);

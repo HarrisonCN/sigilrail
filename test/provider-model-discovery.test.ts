@@ -39,6 +39,38 @@ describe('fixed vendor model discovery adapters', () => {
     expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty('body');
   });
 
+  it.each([
+    ['openai', {object:'list',data:[{object:'model'}]}],
+    ['anthropic', {data:[{type:'model',id:null}],has_more:false}],
+    ['deepseek', {object:'list',data:[{object:'model',id:123}]}],
+    ['moonshot', {object:'list',data:[{object:'model',id:' '}]}],
+    ['gemini', {models:[{name:'models/'}]}],
+  ] as const)('rejects %s rows without a model identifier instead of verifying an empty catalog', async (provider, body) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(body));
+    expect(await discoverProviderModels(provider, secret, new AbortController().signal, () => false))
+      .toEqual({status:'unavailable',reason:'invalid-response'});
+  });
+
+  it.each([202, 206])('does not verify a catalog on HTTP %i even with a list-shaped response', async status => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({object:'list',data:[]},{status}));
+    expect(await discoverProviderModels('xai',secret,new AbortController().signal,()=>false))
+      .toEqual({status:'unavailable',reason:'invalid-response'});
+  });
+
+  it('carries unsupported IDs forward as a partial result through the last Gemini page', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({models:[{name:'models/unsupported:id'}],nextPageToken:'next'}))
+      .mockResolvedValueOnce(json({models:[{name:'models/gemini-b'}]}));
+    expect(await discoverProviderModels('gemini',secret,new AbortController().signal,()=>true))
+      .toEqual({status:'listed',models:['gemini-b'],complete:false});
+  });
+
+  it('does not turn a nonempty Anthropic catalog into a complete empty list when no IDs are representable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({data:[{type:'model',id:'x'.repeat(129)}],has_more:false}));
+    expect(await discoverProviderModels('anthropic',secret,new AbortController().signal,()=>false))
+      .toEqual({status:'listed',models:[],complete:false});
+  });
+
   it('uses Anthropic cursor with no change to vendor origin, reports partial on outbound budget exhaustion', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(json({data:[{id:'claude-a',type:'model'}],has_more:true,last_id:'claude-a'}))
@@ -108,10 +140,11 @@ describe('Gateway catalog discovery', () => {
     };
     let gateway: Gateway | undefined;
     const seen: Array<{ url: string|undefined; method:string|undefined; auth:string|undefined }> = [];
+    let rows: Array<{object:string; id?:string}> = [ {object:'model',id:'unconfigured-model'}, {object:'model',id:'authorized-model'}, {object:'model',id:secret} ];
     const fixture = createServer((req,res) => {
       seen.push({url:req.url, method:req.method, auth:req.headers.authorization});
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({object:'list',
-        data:[ {object:'model',id:'unconfigured-model'}, {object:'model',id:'authorized-model'}, {object:'model',id:secret} ]}));
+        data:rows}));
     });
     try {
       if (mode === 'encrypted-local') (await EncryptedModelHubCredentials.open(modelHub,true)).clear();
@@ -158,6 +191,21 @@ describe('Gateway catalog discovery', () => {
       const {revision} = await stored.json();
       expect((await save(revision,'rotated-fixture-credential')).status).toBe(200);
       expect(await (await realFetch(endpoint,caller)).json()).toMatchObject({status:'unchecked',models:[]});
+      // A new credential may expose IDs the preview cannot safely represent.
+      // The manager's cached search must not turn a partial result into proof of absence.
+      rows = [{object:'model',id:'authorized-model'}, {object:'model',id:'unsupported/id'}];
+      const partial = await (await realFetch(endpoint,{headers:headers(),method:'POST'})).json();
+      expect(partial).toMatchObject({status:'listed',complete:false,total:1,models:[{id:'authorized-model'}]});
+      expect(JSON.stringify(partial)).not.toContain('unsupported/id');
+      expect(await (await realFetch(endpoint+'?search=unsupported',{headers:headers()})).json())
+        .toMatchObject({status:'listed',complete:false,total:0,models:[]});
+      rows = [{object:'model',id:'authorized-model'}, {object:'model'}];
+      const invalid = await realFetch(endpoint,{headers:headers(),method:'POST'});
+      expect(invalid.status).toBe(502);
+      expect(await invalid.json()).toEqual({error:'provider-discovery-unavailable',reason:'invalid-response'});
+      expect(await (await realFetch(endpoint,{headers:headers()})).json())
+        .toMatchObject({status:'unchecked',complete:null,models:[]});
+      expect(seen.slice(1)).toEqual(Array(2).fill({url:'/models',method:'GET',auth:'Bearer rotated-fixture-credential'}));
     } finally {
       await gateway?.stop();
       if (fixture.listening) await new Promise<void>(resolve => {
