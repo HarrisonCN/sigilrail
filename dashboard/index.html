@@ -637,6 +637,14 @@ tbody tr:hover { background: var(--surface-2); }
         </div>
       </div>
     </div>
+    <aside id="mcAccess" class="card mc-card mh-form" hidden>
+      <h2 data-i18n="mcTitle">Provider keys</h2>
+      <p class="mh-state muted" id="mcAccessReason" role="status"></p>
+      <div class="row">
+        <button id="mcManagerSignIn" class="btn sm" type="button" data-i18n="mcManagerSignIn">Sign in as provider manager</button>
+        <button id="mcRetry" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
+      </div>
+    </aside>
     <div id="mcCard" class="card mc-card" hidden>
       <h2 data-i18n="mcTitle">Provider keys</h2>
       <p id="mcHelp" class="muted" data-i18n="mcHelp">Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.</p>
@@ -661,9 +669,11 @@ tbody tr:hover { background: var(--surface-2); }
         <p id="mdState" class="mh-state muted" role="status" aria-live="polite"></p>
         <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
-        <p class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
+        <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
+        <small id="mdBudgetHint" class="muted" hidden data-i18n="mdBudgetHint">Prices are unknown here; there is no spending cap.</small>
         <div class="row"><button id="mdGrant" class="btn primary" type="button" disabled data-i18n="mdGrant">Continue to SI Key</button>
-          <span id="mdSelected" class="muted" role="status"></span></div>
+          <span id="mdSelected" class="muted" role="status"></span>
+          <button id="mdCallerSignIn" class="btn sm" type="button" hidden data-i18n="mdCallerSignIn">Sign in as model caller</button></div>
         <div class="row">
           <button id="mdPrevious" class="btn sm" type="button" disabled data-i18n="mdPrevious">Previous models</button>
           <button id="mdNext" class="btn sm" type="button" disabled data-i18n="mdNext">More models</button>
@@ -1191,6 +1201,18 @@ const I18N = {
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
     mdTitle: 'Provider model discovery', mdHelp: 'Read provider metadata without running inference. Discovery never changes Gateway permissions.',
+    mcManagerSignIn: 'Sign in as provider manager',
+    mcAccessDenied: 'Use a provider manager Gateway key on the direct local Dashboard. A model caller cannot manage provider keys.',
+    mcNotEnabled: 'Provider key management is unavailable. Ask the operator to provision managed slots and a separate manager identity, then restart the Gateway.',
+    mdCallerSignIn: 'Sign in as model caller',
+    mdBudgetHint: 'Prices are unknown here; there is no spending cap.',
+    mdWindows: 'This Gateway runs on native Windows. Provider keys are temporary and SI Key storage is not supported. Use an authorized Gateway caller for the text playground.',
+    mdDisabled: 'SI Key issuance is not enabled on this Gateway. Use a separate Gateway caller for the text playground, or ask the operator to provision the issuer and restart.',
+    mdNoIssuer: 'No active SI Key issuer matches this provider. Ask the operator to review the issuer and caller permissions, then refresh.',
+    mdManualAction: 'List configured models',
+    mdManualSearch: 'Search configured models',
+    mdManualReady: 'Save a key, then view the manual catalog. This adapter cannot verify the key.',
+    mdManualSaved: 'Key saved. Only a manual catalog is available; this does not verify the key.',
     mdSearch: 'Search model ID', mdRefresh: 'Verify connection and list models', mdFind: 'Search cached catalog',
     mdPrevious: 'Previous models', mdNext: 'More models', mdReady: 'Save a key, then verify the connection and list models.',
     mdSaved: 'Key saved. Provider metadata access has not been verified.', mdLoading: 'Checking model catalog…',
@@ -1254,7 +1276,7 @@ const I18N = {
     ukExpired: "Expired",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
-    mcConfigured: 'A key is set. Its validity has not been tested.',
+    mcConfigured: 'Key saved. Check the catalog status below.',
     mcRefreshNeeded: 'The credential status may have changed. Refresh before making another change.',
     mcReadFailed: 'Unable to load credential status. Refresh to try again.',
     mhNoModel: 'Select a model', mhNoResult: 'The response will appear here.', mhLoading: 'Checking configured models…', mhReady: 'Only models allowed for this Gateway credential are listed.',
@@ -1386,6 +1408,18 @@ const I18N = {
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
     mdTitle: '发现供应商模型', mdHelp: '只读取供应商元数据，不调用推理。发现模型不会改变网关权限。',
+    mcManagerSignIn: '以供应商密钥管理员身份登录',
+    mcAccessDenied: '请在本机直接打开控制台，使用供应商密钥管理员的网关凭据登录。模型调用者不能管理供应商密钥。',
+    mcNotEnabled: '当前无法管理供应商密钥。请联系管理员配置托管密钥槽和独立的管理身份，然后重启网关。',
+    mdCallerSignIn: '以模型调用者身份登录',
+    mdBudgetHint: '此处价格未知，未设置消费上限。',
+    mdWindows: '当前网关运行在原生 Windows 上，供应商密钥仅临时保存，不支持 SI Key 存储。请使用获授权的网关调用者身份进入文本测试区。',
+    mdDisabled: '此网关未启用 SI Key 签发。可切换至独立的网关调用者身份使用文本测试区，或请管理员配置签发服务并重启网关。',
+    mdNoIssuer: '该供应商暂无匹配的有效 SI Key 签发者。请联系管理员核对签发者与模型调用权限，然后刷新。',
+    mdManualAction: '查看已配置的模型',
+    mdManualSearch: '搜索已配置的模型',
+    mdManualReady: '保存密钥后可查看手动目录。此适配器不支持验证密钥。',
+    mdManualSaved: '密钥已保存。此处仅有手动目录，不能据此验证密钥。',
     mdSearch: '搜索模型 ID', mdRefresh: '验证连接并列出模型', mdFind: '搜索缓存目录',
     mdPrevious: '上一页模型', mdNext: '更多模型', mdReady: '先保存供应商密钥，再验证连接并获取模型。',
     mdSaved: '密钥已保存，但尚未验证供应商目录访问权限。', mdLoading: '正在检查模型目录…',
@@ -1449,7 +1483,7 @@ const I18N = {
     ukExpired: "已过期",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
-    mcConfigured: '已设置密钥，但未验证其有效性。',
+    mcConfigured: '密钥已保存，请查看下方目录状态。',
     mcRefreshNeeded: '密钥状态可能已变更，请刷新后再修改。',
     mcReadFailed: '无法加载密钥状态，请刷新后重试。',
     mhNoModel: '请选择模型', mhNoResult: '响应将在这里显示。', mhLoading: '正在检查已配置模型…', mhReady: '仅显示当前网关凭据有权使用的模型。',
@@ -2640,6 +2674,9 @@ function mcRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const editable = mc.visible && !mc.op && !!slot && !mc.status;
   $('#mcCard').hidden = !mc.visible;
+  $('#mcAccess').hidden = mc.visible || !['mcAccessDenied','mcNotEnabled','mcReadFailed'].includes(mc.status);
+  $('#mcManagerSignIn').hidden = mc.status !== 'mcAccessDenied';
+  $('#mcAccessReason').textContent = $('#mcAccess').hidden ? '' : t(mc.status);
   $('#mcHelp').dataset.i18n = mc.encrypted ? 'mcEncryptedHelp' : 'mcHelp';
   $('#mcHelp').textContent = t($('#mcHelp').dataset.i18n);
   $('#mcProvider').disabled = !!mc.op || !mc.slots.size;
@@ -2666,13 +2703,19 @@ async function mcLoad() {
   const timeout = setTimeout(() => op.abort(), 8000);
   mc.op = op; mc.status = 'mcLoading'; mcRender();
   try {
-    const response = await api('/ai/credentials', {redirect:'error', signal:op.signal});
+    const response = await api('/ai/credentials', {redirect:'error', signal:op.signal, headers:{'X-Sigilrail-Onboarding':'1'}});
     if (mc.op !== op) return;
     if (!Array.isArray(response?.credentials) || response.credentials.length < 1 || response.credentials.length > modelHubProviderNames.size) throw Error();
     const slots = new Map();
     for (const value of response.credentials) {
       const row = mcParse(value);
       if (!row || slots.has(row.provider)) throw Error();
+      const hint = value.onboarding;
+      if (hint !== undefined) {
+        if (!['provider','manual'].includes(hint?.catalog) ||
+            !['windows-unsupported','not-enabled','no-matching-issuer','issuer-sign-in'].includes(hint?.siKey)) throw Error();
+        row.onboarding = {catalog:hint.catalog,siKey:hint.siKey};
+      }
       slots.set(row.provider, row);
     }
     if (response.storage !== undefined && response.storage !== 'encrypted-local') throw Error();
@@ -2682,8 +2725,8 @@ async function mcLoad() {
     $('#mcProvider').value = slots.has(selected) ? selected : slots.keys().next().value;
   } catch (error) {
     if (mc.op !== op) return;
-    if ([401,403,404].includes(error?.status)) mc.visible = false;
-    mc.status = 'mcReadFailed';
+    mc.visible = false;
+    mc.status = [401,403].includes(error?.status) ? 'mcAccessDenied' : error?.status === 404 ? 'mcNotEnabled' : 'mcReadFailed';
   } finally {
     clearTimeout(timeout);
     if (mc.op === op) { mc.op = null; mcRender(); }
@@ -2714,7 +2757,7 @@ async function mcMutate(method) {
     const row = mcParse(await pending);
     if (mc.op !== op) return;
     if (!row || row.provider !== slot.provider || row.revision === slot.revision || row.configured !== (method === 'PUT')) throw Error();
-    mc.slots.set(row.provider, row); mc.status = null;
+    mc.slots.set(row.provider, {...row,onboarding:slot.onboarding}); mc.status = null;
   } catch {
     // Includes stale revisions and unknown outcomes. Never replay a mutation.
     if (mc.op === op) mc.status = 'mcRefreshNeeded';
@@ -2726,6 +2769,8 @@ async function mcMutate(method) {
 $('#mcForm').addEventListener('submit', event => { event.preventDefault(); mcMutate('PUT'); });
 $('#mcRemove').addEventListener('click', () => mcMutate('DELETE'));
 $('#mcRefresh').addEventListener('click', mcLoad);
+$('#mcRetry').addEventListener('click', mcLoad);
+$('#mcManagerSignIn').addEventListener('click', () => $('#keyBtn').click());
 $('#mcProvider').addEventListener('change', () => { mdReset(); $('#mcSecret').value = ''; mcRender(); });
 $('#mcSecret').addEventListener('input', mcRender);
 window.addEventListener('pagehide', mcReset);
@@ -2748,9 +2793,20 @@ function mdRender() {
   $('#mdPrevious').disabled = unavailable || !md.offset;
   $('#mdNext').disabled = unavailable || md.next === null;
   $('#mdGeminiPricing').hidden = slot?.provider!=='gemini' || !md.rows.length;
-  $('#mdGrant').disabled = unavailable || !md.loaded || !md.selected.size;
+  const manual = slot?.onboarding?.catalog === 'manual';
+  const blocked = {'windows-unsupported':'mdWindows','not-enabled':'mdDisabled','no-matching-issuer':'mdNoIssuer'}[slot?.onboarding?.siKey];
+  for (const [id,label] of [['mdRefresh',manual?'mdManualAction':'mdRefresh'],
+      ['mdSearchBtn',manual?'mdManualSearch':'mdFind'],['mdGrantHelp',blocked || 'mdGrantHelp']]) {
+    $('#'+id).dataset.i18n = label;
+    $('#'+id).textContent = t(label);
+  }
+  $('#mdBudgetHint').hidden = !blocked;
+  $('#mdCallerSignIn').hidden = !blocked || !slot?.configured;
+  $('#mdCallerSignIn').disabled = unavailable || !!$('#mcSecret').value;
+  $('#mdGrant').disabled = !!blocked || unavailable || !md.loaded || !md.selected.size;
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
-  const message = md.message ?? (slot?.configured ? 'mdSaved' : 'mdReady');
+  const message = md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
+    : slot?.configured ? 'mdSaved' : 'mdReady');
   $('#mdState').textContent = t(message) + (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '');
   const rows = md.rows.map(row => {
     const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
@@ -2761,7 +2817,7 @@ function mdRender() {
       const label = document.createElement('label'), choice = document.createElement('input');
       choice.type = 'checkbox';
       choice.checked = md.selected.has(row.id);
-      choice.disabled = unavailable || (!choice.checked && md.selected.size >= 16);
+      choice.disabled = !!blocked || unavailable || (!choice.checked && md.selected.size >= 16);
       choice.addEventListener('change', () => {
         if (choice.checked && md.selected.size < 16) md.selected.add(row.id);
         else if (!choice.checked) md.selected.delete(row.id);
@@ -2794,7 +2850,7 @@ async function mdLoad(refresh, offset, search) {
   const request = {redirect:'error',signal:op.signal};
   try {
     // POST deliberately has no query or body. Page only through the cached GET projection.
-    if (refresh) await api(path,{...request,method:'POST'});
+    if (refresh && slot.onboarding?.catalog !== 'manual') await api(path,{...request,method:'POST'});
     if (md.op !== op) return;
     const query = new URLSearchParams({offset:String(offset),limit:String(mdPageSize)});
     if (search) query.set('search',search);
@@ -2804,6 +2860,7 @@ async function mdLoad(refresh, offset, search) {
         !Array.isArray(out.models) || out.models.length > mdPageSize ||
         !Number.isInteger(out.total) || out.total < out.models.length || out.total > 2048 ||
         (out.nextOffset !== null && (out.nextOffset !== offset+mdPageSize || out.nextOffset >= out.total))) throw Error();
+    if (slot.onboarding && (slot.onboarding.catalog === 'manual') !== (out.status === 'manual')) throw Error();
     if (out.status === 'listed' && (!Number.isInteger(out.expiresInMs) || out.expiresInMs < 1 || out.expiresInMs > 300000 ||
         typeof out.complete !== 'boolean')) throw Error();
     const rows = out.models.map(row => {
@@ -2829,6 +2886,9 @@ async function mdLoad(refresh, offset, search) {
   } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
 }
 $('#mdRefresh').addEventListener('click',()=> { $('#mdSearch').value=''; mdLoad(true,0,''); });
+$('#mdCallerSignIn').addEventListener('click',()=> {
+  if (!$('#mdCallerSignIn').hidden && !$('#mdCallerSignIn').disabled) $('#keyBtn').click();
+});
 $('#mdGrant').addEventListener('click',()=> {
   const slot = mc.slots.get($('#mcProvider').value);
   if ($('#mdGrant').disabled || !slot?.configured || !getKey()) return;

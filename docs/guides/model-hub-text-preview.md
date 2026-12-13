@@ -172,6 +172,12 @@ if needed. It cannot recall an already submitted request.
 Management endpoints (only available in the opted-in loopback mode):
 
 - `GET /api/v1/ai/credentials`: returns configured slot statuses and opaque revisions.
+  The Dashboard requests `X-Sigilrail-Onboarding: 1` for a per-slot `onboarding`
+  hint. `catalog` is `provider` or `manual`; `siKey` is `issuer-sign-in`,
+  `no-matching-issuer`, `not-enabled`, or `windows-unsupported`. This is a
+  manager-only snapshot, not an issuer list, an entitlement, a store health
+  check or an authorization. Refresh to recheck after an identity change.
+  It does not contact a provider. The response is unchanged without the header.
 - `PUT /api/v1/ai/credentials/:provider`: JSON `{secret, expectedRevision}`. Sets or
   rotates a slot. The response is only `{provider, configured, revision}`.
 - `DELETE /api/v1/ai/credentials/:provider`: JSON `{expectedRevision}`. Removes a
@@ -313,12 +319,21 @@ accounts and paid inference are not used in that validation.
 
 ### From Provider keys to an SI Key
 
-After saving the provider credential, choose **Verify connection and list models**.
-The check reads metadata only; being listed does not establish inference access or
-pricing. Only already configured models have a checkbox; discovered-only models
-cannot become authorized by using this workflow.
+Open **Provider keys** as a credential manager. If prompted, use **Sign in as
+provider manager** with the corresponding Gateway credential, not a provider key.
+After saving, choose **Verify connection and list models**. This reads metadata
+only; being listed does not establish inference access or pricing. Qwen and Z.ai
+instead show **List configured models**: a local read, not credential verification.
 
-Choose up to 16 models, then **Continue to SI Key**. Provider credential managers
+The card checks whether the running Gateway has an SI Key store and an active,
+unrestricted issuer matching the provider’s configured callers. If not, review the
+reason and use **Sign in as model caller** with a separate authorized Gateway key
+for the text playground. Switching accounts does not submit a prompt. Native
+Windows still supports only temporary managed credentials, not durable SI Keys.
+To change deployment settings, contact the operator; a restart is required.
+
+For providers with an issuer, choose up to 16 configured models, then **Continue
+to SI Key**. Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to
 authenticate with a separate Gateway identity permitted to issue keys and call
 those models. The same browser tab carries only the chosen aliases through that
