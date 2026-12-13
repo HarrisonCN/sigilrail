@@ -14,6 +14,7 @@ const manager = key(), caller = key(), provider = key(), manual = key();
 const env = 'SIGILRAIL_PROVIDER_GEMINI_BROWSER', gemini = key();
 process.env[env] = gemini;
 const calls = [], geminiReads = [];
+let activeProvider = provider;
 const fixture = createServer((req, res) => {
   if (req.url === '/gemini') {
     const ok = req.method==='GET' && req.headers['x-goog-api-key']===gemini;
@@ -24,7 +25,7 @@ const fixture = createServer((req, res) => {
       models:['registered-model','not-granted','unsupported:id'].map(id=>({name:'models/'+id})),
     }));
   }
-  const match = req.method === 'GET' && req.url === '/models' && req.headers.authorization === 'Bearer '+provider;
+  const match = req.method === 'GET' && req.url === '/models' && req.headers.authorization === 'Bearer '+activeProvider;
   calls.push(match);
   if (!match) return res.writeHead(400).end();
   res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({
@@ -213,6 +214,51 @@ try {
   assert.deepEqual(calls,[true,true]);
   assert.deepEqual(geminiReads,[true,true,true]);
   assert.equal(inferenceRequests,0);
+  // Two real manager tabs. A saved change elsewhere must not turn a check on
+  // this tab into a request with the replacement credential.
+  const slot = '#mcProvider';
+  for (const tab of [page,peer]) {
+    await tab.locator('#mcCard').waitFor();
+    assert.equal(await tab.locator(slot).inputValue(),'deepseek');
+  }
+  const stale = async (control,method)=>{
+    const [response] = await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/ai/models/discovery/deepseek' &&
+        r.request().method()===method),
+      page.locator(control).click(),
+    ]);
+    assert.equal(response.status(),409);
+    await page.locator('#mcState').filter({hasText:'The saved key changed'}).waitFor();
+    assert.equal(await page.locator('#mdRows li').count(),0);
+    for (const id of ['#mdRefresh','#mcRemove','#mcSecret','#mdGrant']) assert(await page.locator(id).isDisabled());
+    await page.locator('#mcRefresh').click();
+    await page.waitForFunction(()=>!document.querySelector('#mcSecret').disabled);
+    assert.equal(await page.locator(slot).inputValue(),'deepseek');
+  };
+  activeProvider=key();
+  await peer.locator('#mcSecret').fill(activeProvider);
+  await peer.locator('#mcSave').click();
+  await peer.locator('#mcState').filter({hasText:'Key saved'}).waitFor();
+  await stale('#mdRefresh','POST');
+  assert.deepEqual(calls,[true,true]);
+  await page.locator('#mdRefresh').press('Enter');
+  await page.locator('#mdState').filter({hasText:'Provider catalog access verified'}).waitFor();
+  assert.deepEqual(calls,[true,true,true]);
+  await page.locator('#mcSecret').fill(key());
+  assert.match(await page.locator('#mdState').textContent(),/not been saved or verified/);
+  assert.equal(await page.locator('#mdRows li').count(),0);
+  for (const id of ['#mdRefresh','#mdSearch','#mdGrant','#mdCallerSignIn']) assert(await page.locator(id).isDisabled());
+  await page.locator('#mcSecret').clear();
+  await page.locator('#mdSearchBtn').click();
+  await page.getByText('registered-model',{exact:true}).waitFor();
+  await peer.locator('#mcRemove').click();
+  await peer.locator('#mdState').filter({hasText:'Save a key'}).waitFor();
+  await stale('#mdNext','GET');
+  assert(await page.locator('#mdRefresh').isDisabled());
+  assert.match(await page.locator('#mdState').textContent(),/Save a key/);
+  assert.deepEqual(calls,[true,true,true]);
+  assert.equal(inferenceRequests,0);
+  console.log('Manager recovery: two tabs, stale refresh and cached page blocked, deliberate reload and verification, unsaved draft cleared prior observation.');
   await peer.close();
   console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; scoped managed, environment and manual caller checks, stale response discarded, no inference dispatched.`);
 } finally {
