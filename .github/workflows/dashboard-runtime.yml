@@ -68,6 +68,9 @@ jobs:
       - name: Browser Gemini onboarding, issuer separation and encrypted store reopen
         if: matrix.os == 'ubuntu-latest'
         run: node scripts/provider-onboarding-browser-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
+      - name: Browser provider onboarding and durable SI Key lifecycle across Gateway restarts
+        if: matrix.os == 'ubuntu-latest' && matrix.browser == 'chromium'
+        run: node scripts/omnigate/provider-restart-acceptance.mjs .dashboard-browser/node_modules/playwright/index.mjs
       - name: Install private npm tarball and validate the same browser contract
         if: matrix.browser == 'chromium'
         run: |
