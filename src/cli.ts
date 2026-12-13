@@ -12,6 +12,7 @@ import { join } from 'path';
 import { stringify as stringifyYaml } from 'yaml';
 import { loadConfig, generateDefaultConfig, resolveConfigPath } from './config/loader.js';
 import { ConfigWatcher } from './config/watcher.js';
+import { GITOPS_ENFORCED_MESSAGE } from './config/gitops.js';
 import { runPolicyTests } from './policy/tool-policy.js';
 import { diffConfigs, formatDiff, redactDiffDisplay, type ConfigChange } from './config/diff.js';
 import { Gateway } from './gateway/index.js';
@@ -342,6 +343,26 @@ async function adminCall(url: string, key: string | undefined, method: string, p
   return { status: res.status, data };
 }
 
+// Failed apply responses are not trusted display text. A rejection may also be
+// unrelated to the requested changes (e.g. GitOps enforcement before reload).
+function applyFailureReason({ status, data }: Awaited<ReturnType<typeof adminCall>>, dryRun: boolean): string {
+  const error = data?.error;
+  if (!dryRun && status === 409) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'MODEL_HUB_COST_RESTART_REQUIRED') {
+      return 'No changes applied. To change Model Hub costs, update the deployment configuration and restart the Gateway.';
+    }
+    if (error === 'Conflict' && data.message === GITOPS_ENFORCED_MESSAGE) return GITOPS_ENFORCED_MESSAGE;
+  }
+  if (status === 403 && error === 'Forbidden') {
+    const operator = 'The admin API is for operators (unscoped keys)';
+    const disabled = 'Config changes over the API are disabled (controlPlane.configApi: true enables them)';
+    if (data.message === operator) return operator;
+    if (data.message === disabled) return disabled;
+  }
+  if (status === 401 && error === 'Unauthorized') return 'Check the operator credentials.';
+  return 'Could not confirm the result. Check the running configuration before retrying.';
+}
+
 const remoteOptions = (cmd: Command) =>
   cmd
     .option('-c, --config <path>', 'Desired config file')
@@ -389,7 +410,7 @@ remoteOptions(
       `/admin/config${options.dryRun ? '?dryRun=true' : ''}`,
       desired,
     );
-    if (r.status !== 200) throw new Error(`Gateway answered ${r.status}: ${String(r.data.message ?? r.data.error ?? '')}`);
+    if (r.status !== 200) throw new Error(`Gateway answered ${r.status}: ${applyFailureReason(r, !!options.dryRun)}`);
     const report = redactDiffDisplay(r.data);
     if (options.json) console.log(JSON.stringify(report, null, 2));
     else {

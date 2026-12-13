@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { hashApiKey } from '../src/auth/middleware.js';
+import { generateSigningKey } from '../src/config/gitops.js';
 import { validateConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 
@@ -17,16 +19,23 @@ afterEach(async () => {
   dir = undefined;
 });
 
-async function setup(configApi = true) {
+async function setup(configApi = true, profile: 'default' | 'hub' | 'hub-with-gitops' = 'default') {
   const operator = randomBytes(32).toString('hex');
   const scoped = randomBytes(32).toString('hex');
+  const gitops = profile === 'hub-with-gitops' ? {
+    environment: 'local', enforce: true,
+    trustedKeys: [{ id: 'author', name: 'fixture', publicKey: generateSigningKey().publicKey }],
+  } : undefined;
   const base = {
-    version: 13, host: '127.0.0.1', servers: [], logLevel: 'error', controlPlane: { configApi },
+    version: 13, host: '127.0.0.1', servers: [], logLevel: 'error', controlPlane: { configApi, gitops },
     auth: { strategy: 'api-key', apiKeys: [
       { name: 'operator', key: hashApiKey(operator) },
       { name: 'limited', key: hashApiKey(scoped), scope: { tools: ['echo'] } },
     ] },
     features: { genaiOtel: {} },
+    ...(profile !== 'default' ? { modelHub: { openai: {
+      apiKeyEnv: 'SIGILRAIL_PROVIDER_ADMIN_CLI_FIXTURE', models: ['fixture-text'], clientIds: ['key:operator'],
+    } } } : {}),
   };
   const gw = new Gateway({ ...validateConfig(base), port: 0 });
   gateway = gw;
@@ -89,6 +98,7 @@ it('keeps refused schema versions and disabled admin writes fail-closed', async 
   const blocked = await run(operator, 'apply', '-c', save('edit', { ...base, logLevel: 'warn' }));
   expect(blocked.code).toBe(1);
   expect(blocked.err).toContain('403');
+  expect(blocked.err).toContain('Gateway answered 403: Config changes over the API are disabled');
   expect(gw.generation.id).toBe(generation);
 }, 60_000);
 
@@ -121,3 +131,71 @@ it('masks budget reports without replacing or rebinding values on apply', async 
     expect(gw.generation.config.realtimeBudgets?.budgets).toMatchObject(budgets);
   }
 }, 105_000);
+
+it('explains a refused Model Hub cost apply without reporting a partial change', async () => {
+  const { gw, operator, scoped, base, run, save } = await setup(true, 'hub');
+  const generation = gw.generation.id;
+  const file = save('cost-policy', { ...base, costs: { currency: 'USD' }, logLevel: 'warn' });
+  const preview = await run(operator, 'apply', '-c', file, '--dry-run');
+  expect(preview.code).toBe(0);
+  expect(JSON.parse(preview.out)).toMatchObject({
+    applied: false, dryRun: true, changes: [{ path: 'costs', restart: true }, { path: 'logLevel' }],
+  });
+  const blocked = await run(operator, 'apply', '-c', file);
+  expect(blocked.code).toBe(1);
+  expect(blocked.err).toContain('Gateway answered 409: No changes applied. To change Model Hub costs, update the deployment configuration and restart the Gateway.');
+  expect(blocked.out + blocked.err).not.toContain('[object Object]');
+  expect(blocked.out + blocked.err).not.toContain(operator);
+  const denied = await run(scoped, 'apply', '-c', file);
+  expect(denied.code).toBe(1);
+  expect(denied.err).toContain('Gateway answered 403: The admin API is for operators');
+  expect(denied.err).not.toContain('Model Hub costs');
+  expect(gw.generation.id).toBe(generation);
+  expect(gw.generation.config.logLevel).toBe('error');
+  expect(gw.generation.config.costs).toBeUndefined();
+}, 60_000);
+
+it('keeps the existing GitOps 409 diagnostic for a cost edit refused before reload', async () => {
+  const { gw, operator, base, run, save } = await setup(true, 'hub-with-gitops');
+  const generation = gw.generation.id;
+  const file = save('enforced', { ...base, costs: { currency: 'USD' } });
+  const denied = await run(operator, 'apply', '-c', file);
+  expect(denied.code).toBe(1);
+  expect(denied.err).toContain('Gateway answered 409: GitOps enforcement is on');
+  expect(denied.err).not.toContain('Model Hub costs');
+  expect(gw.generation.id).toBe(generation);
+}, 60_000);
+
+it('does not echo unexpected peer errors or infer a restart reason from a mismatched status or code', async () => {
+  const { base, run, save } = await setup();
+  const file = save('plain', { ...base, logLevel: 'warn' });
+  // Isolate response formatting, including unknown and mismatched peer responses.
+  const known = 'MODEL_HUB_COST_RESTART_REQUIRED';
+  let response: { status: number; error: unknown } = { status: 500, error: 'Unexpected request' };
+  const peer = createServer((req, res) => {
+    req.resume();
+    res.writeHead(response.status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: response.error, message: 'opaque reply' }));
+  });
+  await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = peer.address();
+    if (!address || typeof address === 'string') throw Error('Expected local HTTP fixture');
+    const endpoint = 'http://127.0.0.1:' + address.port;
+    const dummy = randomBytes(32).toString('hex');
+    const unknown = 'Could not confirm the result.';
+    for (const [status, error, dryRun, expected] of [
+      [409, { code: 'OTHER', message: 'opaque reply' }, false, unknown],
+      [409, 'Conflict', false, unknown],
+      [500, { code: known }, false, unknown],
+      [409, { code: known }, true, unknown],
+      [401, 'Unauthorized', false, 'Check the operator credentials.'],
+    ] as const) {
+      response = { status, error };
+      const failed = await run(dummy, 'apply', '-c', file, '--url', endpoint, ...(dryRun ? ['--dry-run'] : []));
+      expect(failed.code).toBe(1);
+      expect(failed.err).toContain(`Gateway answered ${status}: ${expected}`);
+      expect(failed.out + failed.err).not.toMatch(/opaque reply|Model Hub costs|\[object Object\]/);
+    }
+  } finally { await new Promise<void>(resolve => peer.close(() => resolve())); }
+}, 60_000);
