@@ -1,7 +1,7 @@
 /** Real Linux PTY, setup CLI, Chromium/Firefox and a fresh Gateway; never print either test credential. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,6 +48,33 @@ async function closeChild(proc) {
   const timer=setTimeout(()=>proc.kill('SIGKILL'),3000).unref();
   await ended;clearTimeout(timer);
 }
+// Linux PTY fixture only. Inspect and read one bounded, private file handle.
+function readInstalledConfig(path) {
+  const {O_RDONLY,O_NOFOLLOW,O_NONBLOCK}=constants;
+  if(typeof process.getuid!=='function'||!O_NOFOLLOW||!O_NONBLOCK) throw Error('Private POSIX file inspection required');
+  const fd=openSync(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+  try {
+    const checkedStat=()=>{
+      const info=fstatSync(fd,{bigint:true});
+      assert(info.isFile()&&info.uid===BigInt(process.getuid())&&info.nlink===1n);
+      assert.equal(info.mode&0o7777n,0o600n);
+      assert(info.size>0n&&info.size<=4096n);
+      return info;
+    };
+    const before=checkedStat();
+    const bytes=Buffer.alloc(Number(before.size)+1);
+    let used=0;
+    while(used<bytes.length) {
+      const n=readSync(fd,bytes,used,bytes.length-used,null);
+      if(!n) break;
+      used+=n;
+    }
+    const after=checkedStat();
+    assert(BigInt(used)===before.size&&after.size===before.size&&
+      after.ctimeNs===before.ctimeNs&&after.mtimeNs===before.mtimeNs);
+    return bytes.toString('utf8',0,used);
+  } finally { closeSync(fd); }
+}
 let browser;
 async function install(profile) {
   const offered=profile!=='basic', preview=profile==='enable';
@@ -92,11 +119,13 @@ async function install(profile) {
   assert.equal(await closed,0);
   assert.equal(await page.locator('#key').count(),0);
   const config=join(data,'gateway.json');
-  assert.equal(lstatSync(config).mode&0o777,0o600);
-  const saved=readFileSync(config,'utf8'), parsed=JSON.parse(saved);
+  const saved=readInstalledConfig(config);
+  assert(!saved.includes(key)&&!saved.includes(code));
+  let parsed;
+  try { parsed=JSON.parse(saved); }
+  catch { throw Error('Invalid local setup configuration'); }
   assert(parsed.auth.apiKeys[0].key.startsWith('sha256:'));
   assert(parsed.auth.apiKeys[0].key===submitted.verifier);
-  assert(!saved.includes(key)&&!saved.includes(code));
   assert.equal(parsed.auth.apiKeys.length,1);
   assert.equal(!!parsed.modelHub,preview);
   const gw=launch(process.execPath,[cli,'start','--config',config,'--port','0','--no-watch']);
