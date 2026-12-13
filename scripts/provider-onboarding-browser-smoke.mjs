@@ -112,8 +112,35 @@ try {
   await page.locator('#ukOnce').waitFor();
   const token = await page.locator('#ukSecret').inputValue();
   assert.match(token,/^sk-si-[A-Za-z0-9_-]{43}$/);
+  // Drafting the next key must not change the grant shown for this secret.
+  const alias = 'gemini/gemini-fixture';
+  await page.locator('#ukModels').selectOption('gemini/extra-allowed');
+  await page.locator('#ukFormat').selectOption('JSON');
+  const template = async () => JSON.parse(await page.locator('#ukExportData').inputValue());
+  assert.deepEqual(await template(),{base_url:origin+'/v1',api_key:'<SIGILRAIL_API_KEY>',model:alias});
+  assert.equal(await page.locator('#ukModelId option').count(),0);
   await page.locator('#ukTest').click();
   await page.waitForFunction(()=>document.querySelector('#ukStatus').textContent.includes('authenticated successfully'));
+  const catalogIds = () => page.locator('#ukModelId option').evaluateAll(rows=>rows.map(row=>row.value));
+  assert.deepEqual(await catalogIds(),[alias]);
+  assert.equal((await template()).model,alias);
+  await page.locator('#langBtn').click();
+  assert.match(await page.locator('#ukExportScope').textContent(),/JSON 和 YAML 使用所选模型 ID/);
+  assert.deepEqual(await catalogIds(),[alias]);
+  await page.locator('#langBtn').click();
+  await page.locator('#ukFormat').selectOption('Model Catalog');
+  assert.deepEqual(await template(),{selected_configured_aliases:[alias]});
+  // Observe only the selected synthetic Model ID, without accessing the system clipboard.
+  await page.evaluate(id=>void Object.defineProperty(navigator,'clipboard',{value:{
+    writeText: async value=>{ if (value!==id) throw Error('unexpected clipboard value'); }
+  }}),alias);
+  await page.locator('#ukCopyModel').click();
+  await page.getByText('Copied to clipboard.',{exact:true}).waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  assert(await page.evaluate(()=>{
+    const bearer = document.querySelector('#ukSecret').value;
+    return ![sessionStorage,localStorage].some(storage=>JSON.stringify({...storage}).includes(bearer));
+  }));
   const sessionHeaders = {authorization:'Bearer '+token,'content-type':'application/json'};
   const models = async () => {
     const response = await nativeFetch(origin+'/v1/models',{headers:sessionHeaders});
@@ -129,9 +156,64 @@ try {
   assert.deepEqual(calls,['list','infer']);
   await page.locator('#ukRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
+  assert.deepEqual(await catalogIds(),[]);
+  assert.deepEqual(await template(),{selected_configured_aliases:[]});
+  // Pause via another authorized client; the same one-time view must forget its last
+  // result on a fresh failed check. Resume to exercise the existing restart assertion.
+  const admin = {authorization:'Bearer '+issuer};
+  const keyList = await nativeFetch(origin+'/api/v1/ai/keys',{headers:admin});
+  assert.equal(keyList.status,200);
+  const {keys} = await keyList.json();
+  assert.equal(keys.length,1);
+  const change = mode=>nativeFetch(origin+'/api/v1/ai/keys/'+keys[0].id+'/'+mode,{headers:admin,method:'POST'});
+  await page.locator('#ukTest').click();
+  await page.locator('#ukModelId').waitFor();
+  assert.equal((await change('pause')).status,204);
+  await page.locator('#ukTest').click();
+  await page.locator('#ukCatalogHint').filter({hasText:'Could not confirm a model for this key'}).waitFor();
+  assert.deepEqual(await catalogIds(),[]);
+  assert.deepEqual(await template(),{selected_configured_aliases:[]});
+  assert.equal((await change('resume')).status,204);
   await page.locator('#ukDone').click();
+  assert.deepEqual(await template(),{selected_configured_aliases:['gemini/extra-allowed']});
   assert.equal(await page.locator('#ukSecret').inputValue(),'');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  // Rotate a second key while its actual catalog response is waiting to render.
+  // Delay only JSON delivery in our test document, not authentication or transport.
+  await page.locator('#ukSelectAll').click();
+  await page.locator('#ukName').fill('Rotation fixture');
+  await page.locator('#ukCreate').click();
+  await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukModels').selectOption(alias);
+  await page.evaluate(()=>{
+    const read = Response.prototype.json;
+    Response.prototype.json = async function(){
+      const body = await read.call(this);
+      if (this.url===location.origin+'/v1/models') {
+        Response.prototype.json = read;
+        await new Promise(resolve=>{ window.resumeCatalog = resolve; });
+      }
+      return body;
+    };
+  });
+  await page.locator('#ukTest').click();
+  await page.waitForFunction(()=>typeof window.resumeCatalog==='function');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('#ukList li').filter({hasText:'Rotation fixture'}).getByRole('button',{name:'Rotate'}).click();
+  await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukTest:enabled').waitFor();
+  await page.evaluate(()=>window.resumeCatalog());
+  assert.deepEqual(await catalogIds(),[]);
+  assert.deepEqual(await template(),{selected_configured_aliases:[alias,'gemini/extra-allowed']});
+  await page.locator('#ukTest').click();
+  await page.locator('#ukModelId').selectOption('gemini/extra-allowed');
+  await page.locator('#ukFormat').selectOption('YAML');
+  assert.match(await page.locator('#ukExportData').inputValue(),/model: "gemini\/extra-allowed"$/);
+  await page.locator('#ukBase').fill(origin+'/invalid');
+  assert.deepEqual(await catalogIds(),[]);
+  assert.match(await page.locator('#ukExportData').inputValue(),/model: "<AUTHORIZED_MODEL_ALIAS>"$/);
+  await page.locator('#ukDone').click();
+  assert.deepEqual(calls,['list','infer']);
   assert.deepEqual(errors,[]);
   await gateway.stop();
   gateway = new Gateway(config);
@@ -140,7 +222,7 @@ try {
   assert.deepEqual(await models(),['gemini/gemini-fixture']);
   assert.equal((await invoke('gemini/gemini-fixture')).status,200);
   assert.deepEqual(calls,['list','infer','infer']);
-  console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; denied unselected alias and recovered both stores on Gateway reopen.`);
+  console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; scoped templates, denied unselected alias, isolated stale reads on rotation and recovered both stores on Gateway reopen.`);
 } finally {
   globalThis.fetch = nativeFetch;
   await browser?.close();
