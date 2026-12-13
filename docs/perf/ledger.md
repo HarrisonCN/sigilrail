@@ -342,3 +342,35 @@ per profile, key issuer disabled by default). Opt-in call costs include two
 bounded authenticated SQLite snapshot reads and the existing Gateway
 rate/admission handling. An enabled/disabled paired runtime comparison with
 matched policy and history is still necessary before production adoption.
+
+## Feature module cost diagnostic, current schema
+
+The [old report](https://github.com/HarrisonCN/sigilrail/actions/runs/49121820461/job/151104632576)
+on `6e5685ad0ee9200c77fb9d7661c062475f469000` passed without a baseline:
+the loader rejected schema v11. This is a measurement repair, not a speedup.
+[Per-round samples](data/module-costs-schema-current.json) use that same build
+and lockfile (SHA-256 `a3b41e5585924180ca18f5a1d3dea68b131f09bfb9f47ba030caa5a8db314f9f`),
+with candidate `scripts/module-costs.mjs` SHA-256
+`07ebbf0fc5134c357784bda35d040f2c30e8e3434e34cb2d7515690ca474203f`.
+The historical 13.8 report is unchanged.
+
+Reproduce with Node 24, `npm ci --ignore-scripts`, `npm run build`,
+`node --test scripts/module-costs.test.mjs`, then
+`node scripts/module-costs.mjs --calls 300 --rounds 3 --json module-costs.json`.
+For a single section add `--module genai-otel`. Each pair uses fresh processes
+in fixed order (empty baseline, then one configured section). Each leg warms
+60 calls and times 300 sequential API-key REST echo calls to a local Streamable
+HTTP fixture. The first unmeasured call verifies hook entry; the original hook
+is restored before timing. A default hook may do little work. No model inference.
+
+The shared Linux x64 host exposed nine logical CPUs (AMD EPYC 9V74, Node
+24.24.0). Of 46 modules, 19 hooks produced three pairs each; 17 modules have
+no declared hook, nine need settings, and `offline` would probe an external
+address. All 34,200 timed calls returned HTTP 200; each leg recorded 300
+upstream calls. Across the 57 baseline legs, median p50 was 1.409 ms
+(sample SD 0.080) and median p99 4.663 ms (SD 1.502; range 3.419–10.309).
+Medians of module legs minus their matched baseline medians, e.g.
+`genai-otel` +0.134 ms p50 / +1.597 ms p99, include client and upstream
+work. Heap growth is GC-sensitive. Physical CPU ownership, concurrent host
+load and scheduling are uncontrolled. This is neither a throughput test nor
+fixed-hardware qualification; negative differences do not establish savings.
