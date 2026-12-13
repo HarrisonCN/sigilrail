@@ -1682,7 +1682,8 @@ async function api(path, opts = {}, includeMetadata = false) {
   let body = null;
   const text = await r.text();
   try { body = text ? JSON.parse(text) : null; } catch { body = { message: text }; }
-  if (r.status === 401) { state.auth = 'needed'; updateLive(); }
+  // A cancelled read can finish decoding after the active account changes.
+  if (r.status === 401 && !opts.signal?.aborted) { state.auth = 'needed'; updateLive(); }
   if (!r.ok && r.status !== 207) throw new HttpError(r.status, body);
   return includeMetadata ? {body, etag:r.headers.get('etag')} : body;
 }

@@ -236,6 +236,26 @@ try {
   await page.locator('#ukUseLocalBase').click();
   await page.locator('#ukTest').click();
   await page.locator('#ukModelId').waitFor();
+  // Omit authentication on two fixture reads to get real Gateway 401s.
+  // Delay only the first body after HTTP completion, across the account switch.
+  await page.route(url=>url.origin===origin && url.pathname==='/api/v1/token-usage/summary' &&
+    url.searchParams.has('siKeyId'),route=>route.continue({headers:{accept:'application/json'}}),{times:2});
+  const usageButton=page.locator('#ukList li').filter({hasText:'Rotation fixture'})
+    .getByRole('button',{name:'Last 24h usage',exact:true});
+  await page.evaluate(()=>{
+    const read=Response.prototype.text;
+    Response.prototype.text=async function(){
+      const body=await read.call(this);
+      if (this.status===401 && this.url.startsWith(location.origin+'/api/v1/token-usage/summary?siKeyId=')) {
+        Response.prototype.text=read;
+        await new Promise(resolve=>{ window.resumeDeniedUsage=resolve; });
+      }
+      return body;
+    };
+  });
+  assert.notEqual(await page.locator('#liveText').textContent(),'Key needed');
+  await usageButton.click();
+  await page.waitForFunction(()=>typeof window.resumeDeniedUsage==='function');
   await remember(peer,caller);
   await page.getByText('Key management is not enabled for this caller.',{exact:true}).waitFor();
   assert(await page.locator('#ukOnce').isHidden());
@@ -244,9 +264,14 @@ try {
   assert.equal(await page.locator('#ukName').inputValue(),'');
   assert.equal(await page.locator('#ukBase').inputValue(),'');
   assert.equal(await page.locator('#ukList li').count(),0);
+  await page.evaluate(()=>window.resumeDeniedUsage());
+  assert.notEqual(await page.locator('#liveText').textContent(),'Key needed');
   await remember(peer,issuer);
   await page.locator('#ukList').getByText('Rotation fixture',{exact:true}).waitFor();
   assert(await page.locator('#ukOnce').isHidden());
+  // An active, uncancelled 401 still requests sign-in.
+  await usageButton.click();
+  await page.waitForFunction(()=>document.querySelector('#liveText').textContent==='Key needed');
   await peer.locator('#keyBtn').click();
   await Promise.all([peer.waitForEvent('load'),peer.locator('#keyClear').click()]);
   await page.locator('#ukList li').first().waitFor({state:'detached'});

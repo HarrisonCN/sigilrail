@@ -78,6 +78,11 @@ unobserved and out-of-scope IDs produce the same empty summary within an
 otherwise authorized query. Rotation assigns a different ID. Filtered
 observations can outlast revocation, within ledger retention.
 
+The Gateway key **name** is the logical principal, not the credential epoch.
+Rotating that credential under the same name preserves access to prior
+observations. Do not reassign names while observations can be retained, and
+never share a usage ledger across unrelated identity namespaces.
+
 Starting both features upgrades an automatic-mode SQLite usage database to
 format 3 before accepting Model Hub observations. Stop all processes sharing
 that local database before upgrading. Existing MCP rows are preserved; older
