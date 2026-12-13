@@ -62,6 +62,15 @@ the app does not infer a public URL from browser origin, Docker internals or
 Host headers. The **Test model catalog** control uses the one-time key for a
 read-only auth check. It makes no provider request or entitlement claim.
 
+While the one-time key is visible, the Export Center uses **that key’s** issued
+aliases, not edits to the next grant. Choose **Use this loopback Gateway** and
+then **Test model catalog**. Select a Model ID from the key’s latest successful
+`GET /v1/models` response and use **Copy Model ID** or the JSON/YAML template.
+This snapshot is not a live authorization. A failed test, refresh after testing
+or Base URL edit discards the tested list. Clear the secret to return the
+templates to the draft selection. Neither the test nor copying an ID calls a
+provider.
+
 ### Authorization and storage
 
 - Activation requires both the stored grant and the issuer's current named
