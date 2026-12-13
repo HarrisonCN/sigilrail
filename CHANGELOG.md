@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extended the opt-in [OMNIGATE SDK text preview](docs/guides/omnigate-phase-ii.md#bounded-dialogue-for-openai-aliases) with bounded OpenAI text history and instructions. Native and other providers remain single-turn.
+
 - Added optional [local browser setup](docs/guides/local-browser-setup.md) for a fresh loopback Gateway on supported POSIX storage. It requires a one-time console code and creates a verifier-only, private configuration without overwriting existing state.
 
 - Feature Control can preview and restore an authenticated retained Prometheus setting as a new revision. Deployment ownership and credential requirements remain enforced.

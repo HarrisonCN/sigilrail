@@ -1,22 +1,57 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
+import type { OpenAiDialogue } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
 
 export type SdkInference = 'chat' | 'responses';
 
-const base = {model:z.string().max(138), stream:z.literal(false).optional()};
-const chat = z.object({...base, messages:z.tuple([z.object({role:z.literal('user'), content:z.string()}).strict()])}).strict();
-const responses = z.object({...base, input:z.string(), store:z.literal(false).optional()}).strict();
+export type SdkInput = Readonly<ModelInference> | OpenAiDialogue;
 
-export function sdkInput(kind: SdkInference, body: unknown): ModelInference | undefined {
+const base = {model:z.string().max(138), stream:z.literal(false).optional()};
+const text = ModelInferenceSchema.shape.input;
+const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
+const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
+const responses = z.object({
+  ...base, store:z.literal(false).optional(), instructions:text.optional(),
+  input:z.union([text, z.array(message.extend({type:z.literal('message').optional()})).min(1).max(16)]),
+}).strict();
+
+/** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
+export function sdkInput(kind: SdkInference, body: unknown): SdkInput | undefined {
   const request = (kind === 'chat' ? chat : responses).safeParse(body);
   if (!request.success) return undefined;
   const [provider, model, ...extra] = request.data.model.split('/');
   if (extra.length) return undefined;
-  const input = 'messages' in request.data ? request.data.messages[0].content : request.data.input;
-  const parsed = ModelInferenceSchema.safeParse({provider, model, input});
-  return parsed.success ? parsed.data : undefined;
+  const data = request.data;
+  const instructions = 'instructions' in data ? data.instructions : undefined;
+  const input = 'messages' in data
+    ? data.messages.length === 1 && data.messages[0]!.role === 'user' ? data.messages[0]!.content : data.messages
+    : data.input;
+  if (typeof input === 'string' && instructions === undefined) {
+    const parsed = ModelInferenceSchema.safeParse({provider, model, input});
+    return parsed.success ? Object.freeze(parsed.data) : undefined;
+  }
+  if (provider !== 'openai' || !model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+
+  // One optional leading system message OR Responses instructions. Only complete
+  // user/assistant pairs followed by the current user request are accepted.
+  let bytes = instructions === undefined ? 0 : Buffer.byteLength(instructions);
+  if (typeof input === 'string') {
+    bytes += Buffer.byteLength(input);
+  } else {
+    const first = input[0]!.role === 'system' ? 1 : 0;
+    if ((first && instructions !== undefined) || (input.length - first) % 2 !== 1) return undefined;
+    for (const [i, item] of input.entries()) {
+      if (i >= first && item.role !== ((i - first) % 2 === 0 ? 'user' : 'assistant')) return undefined;
+      bytes += Buffer.byteLength(item.content);
+    }
+  }
+  if (bytes > 8192) return undefined;
+  return Object.freeze({
+    provider, model, input:typeof input === 'string' ? input : Object.freeze(input.map(item => Object.freeze(item))),
+    ...(instructions === undefined ? {} : {instructions}),
+  });
 }
 
 export function sdkError(res: Response, status: number, code: string, message: string, attemptId?: string): void {
@@ -25,7 +60,7 @@ export function sdkError(res: Response, status: number, code: string, message: s
 }
 
 /** Never expose native provider identifiers, raw errors, hidden reasoning, or unknown usage as zero. */
-export function sdkResult(kind: SdkInference, res: Response, request: ModelInference,
+export function sdkResult(kind: SdkInference, res: Response, request: SdkInput,
   outcome: InferenceResult, secret: string, attemptId: string, timedOut: boolean): void {
   if (outcome.status === 'unknown') return sdkError(res, timedOut ? 504 : 502, 'provider_outcome_unknown',
     'The provider outcome is unknown; do not retry automatically', attemptId);

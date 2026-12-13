@@ -11,13 +11,16 @@ import { Gateway } from '../../dist/gateway/index.js';
 const sdkPath = process.argv[2];
 if (!sdkPath) throw new Error('Provide the separately installed OpenAI JS SDK entry file');
 const {default:OpenAI} = await import(pathToFileURL(sdkPath).href);
+const dialogue = process.argv[3] === '--dialogue';
+if (process.argv.length > (dialogue ? 4 : 3)) throw new Error('Unexpected SDK smoke argument');
 const nativeFetch = globalThis.fetch;
 const requests = [];
 const fixture = createServer(async (req,res) => {
   let chunks = '';
   for await (const chunk of req) chunks += chunk;
   requests.push({url:req.url,key:req.headers.authorization,payload:JSON.parse(chunks)});
-  if (requests.at(-1).payload.input === 'ambiguous') return req.socket.destroy();
+  const body = requests.at(-1).payload;
+  if (body.input === 'ambiguous' || body.instructions === 'ambiguous') return req.socket.destroy();
   res.writeHead(200, {'content-type':'application/json'});
   res.end(JSON.stringify({object:'response', status:'completed',model:'fixture',
     output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'fixture answer'}]}],
@@ -42,11 +45,16 @@ try {
   const client = new OpenAI({apiKey:key,baseURL,fetch:nativeFetch});
   const model = 'openai/fixture';
   assert.equal((await client.models.list()).data[0].id,model);
-  const c = await client.chat.completions.create({model,messages:[{role:'user',content:'hi'}]});
+  const instructions = 'Use a short answer.';
+  const turns = [{role:'user',content:'A'}, {role:'assistant',content:'B'}, {role:'user',content:'C'}];
+  const messages = dialogue ? [{role:'system',content:instructions},...turns] : [{role:'user',content:'hi'}];
+  const c = await client.chat.completions.create({model,messages});
   assert.equal(c.choices[0].message.content,'fixture answer');
   assert.equal(c.usage.total_tokens,5);
-  assert.equal((await client.responses.create({model,input:'hi'})).output_text,'fixture answer');
-  await assert.rejects(client.responses.create({model,input:'ambiguous'}), e => e.status===502 && e.code==='provider_outcome_unknown');
+  const response = dialogue ? {model,input:turns,instructions} : {model,input:'hi'};
+  assert.equal((await client.responses.create(response)).output_text,'fixture answer');
+  const ambiguous = dialogue ? {input:turns,instructions:'ambiguous'} : {input:'ambiguous'};
+  await assert.rejects(client.responses.create({model,...ambiguous}), e => e.status===502 && e.code==='provider_outcome_unknown');
   assert.equal(requests.length,3,'JS SDK unexpectedly retried');
   const loopbackEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(http|https|all|no)_proxy$/i.test(name)));
   const py = spawn('python3',['-c',`
@@ -55,24 +63,37 @@ from openai import OpenAI
 c = OpenAI(base_url=os.environ["SDK_BASE"], api_key=os.environ["SDK_KEY"])
 m = "openai/fixture"
 assert c.models.list().data[0].id == m
-r = c.chat.completions.create(model=m, messages=[{"role":"user","content":"hi"}])
+dialogue = os.environ["SDK_DIALOGUE"] == "1"
+instructions = "Use a short answer."
+turns = [{"role":"user","content":"A"}, {"role":"assistant","content":"B"}, {"role":"user","content":"C"}]
+messages = [{"role":"system","content":instructions}, *turns] if dialogue else [{"role":"user","content":"hi"}]
+r = c.chat.completions.create(model=m, messages=messages)
 assert r.choices[0].message.content == "fixture answer"
 assert r.usage.total_tokens == 5
-assert c.responses.create(model=m, input="hi").output_text == "fixture answer"
+response = {"input":turns, "instructions":instructions} if dialogue else {"input":"hi"}
+assert c.responses.create(model=m, **response).output_text == "fixture answer"
 try:
-    c.responses.create(model=m, input="ambiguous")
+    ambiguous = {"input":turns, "instructions":"ambiguous"} if dialogue else {"input":"ambiguous"}
+    c.responses.create(model=m, **ambiguous)
 except openai.APIStatusError as e:
     assert e.status_code == 502 and e.code == "provider_outcome_unknown"
 else:
     raise AssertionError("ambiguous response unexpectedly succeeded")
 print("OpenAI Python SDK", openai.__version__)
-`],{env:{...loopbackEnv,SDK_BASE:baseURL,SDK_KEY:key},stdio:'inherit'});
+`],{env:{...loopbackEnv,SDK_BASE:baseURL,SDK_KEY:key,SDK_DIALOGUE:dialogue?"1":"0"},stdio:'inherit'});
   await new Promise((resolve,reject)=>{
     py.on('error',reject); py.on('exit',code=>code===0 ? resolve() : reject(new Error('Python SDK failed: '+code)));
   });
   assert.equal(requests.length,6,'Python SDK unexpectedly retried');
   assert(requests.every(r=>r.key==='Bearer '+process.env[envName] && r.payload.model==='fixture' && r.payload.store===false));
-  console.log('Both SDKs: list, Chat, Responses and ambiguous outcome; 6 actual fixture requests, no retry.');
+  const settings = {model:'fixture',max_output_tokens:1024,store:false};
+  const expected = [
+    {...settings,input:dialogue ? messages : 'hi'},
+    {...settings,input:dialogue ? turns : 'hi',...(dialogue ? {instructions} : {})},
+    {...settings,...ambiguous},
+  ];
+  assert.deepEqual(requests.map(r=>r.payload), [...expected,...expected]);
+  console.log('Both SDKs ('+(dialogue?'OpenAI dialogue':'single turn')+'): list, Chat, Responses and ambiguous outcome; 6 actual fixture requests, no retry.');
 } finally {
   globalThis.fetch = nativeFetch;
   await gateway.stop();

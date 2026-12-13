@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 import { hashApiKey } from '../src/auth/middleware.js';
@@ -246,4 +247,28 @@ it('does not resume expired keys, keys with changed parent credentials, or no-lo
     expect(store.setPaused('key:a',parent,issued.key.id,false,()=>true,31_000)).toBeUndefined();
     expect(store.find(issued.secret,4000)).toBeUndefined();
   } finally { store.clear(); }
+});
+
+it('keeps bounded SDK dialogue on the original SI alias, RPM, usage and revocation path', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'))
+    .mockResolvedValueOnce(Response.json({object:'response',status:'completed',
+      usage:{input_tokens:4,output_tokens:1,total_tokens:5},output:[
+        {type:'message',role:'assistant',content:[{type:'output_text',text:'Hi'}]}]}));
+  const base=await start();
+  const issued=await create(base,{...scope,models:[alias]});
+  expect(issued.status).toBe(201);
+  const {key,apiKey}=z.object({key:z.object({id:z.uuid()}),apiKey:z.string().startsWith('sk-si-')}).parse(await issued.json());
+  const messages=[{role:'system',content:'Short replies'}, {role:'user',content:'Hi'},
+    {role:'assistant',content:'Hey'}, {role:'user',content:'Again'}];
+  const send=(model:string)=>call(base,'/v1/chat/completions',apiKey,'POST',{model,messages});
+  expect((await send('openai/not-granted')).status).toBe(404);
+  expect(outbound).not.toHaveBeenCalled();
+  expect((await send(alias)).status).toBe(200);
+  expect((await send(alias)).status).toBe(429);
+  const after=await (await call(base,'/api/v1/ai/keys',issuer)).json();
+  expect(after).toMatchObject({keys:[{localAttempts:1,observedTokens:5,reportedUsageAttempts:1}]});
+  expect((await call(base,'/api/v1/ai/keys/'+key.id,issuer,'DELETE')).status).toBe(204);
+  expect((await send(alias)).status).toBe(401);
+  expect(outbound).toHaveBeenCalledTimes(1);
+  expect(outbound.mock.calls[0]?.[1]?.headers).toMatchObject({authorization:'Bearer '+secret});
 });
