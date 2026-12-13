@@ -176,6 +176,14 @@ async function run(entry, executablePath) {
     assert.equal((await request(manager, path + '/summary', 200)).modelHub, undefined);
     return events;
   }
+  async function observedUsage(page) {
+    await page.getByRole('button',{name:'Last 24h usage',exact:true}).click();
+    const usage=page.locator('#ukList .uk-usage');
+    await usage.getByText('Observed total',{exact:true}).waitFor();
+    assert.deepEqual(await usage.locator('dd').allTextContents(),['6','2','4','Unknown','Unknown','Unknown']);
+    assert((await usage.textContent()).includes('successful with unconfirmed model: 1'));
+    assert(await usage.evaluate(node=>node.scrollWidth<=node.clientWidth));
+  }
   async function grantId() {
     const {keys} = await request(issuer, '/api/v1/ai/keys', 200);
     assert.equal(keys.length, 1);
@@ -227,16 +235,39 @@ async function run(entry, executablePath) {
     await invoke(original, 401);
     await history([first]);
     const fresh = await open('universal-keys', issuer);
+    await observedUsage(fresh);
     stage = 'resume-and-rotate';
     await fresh.getByRole('button', {name:'Resume',exact:true}).click();
     await fresh.getByRole('button', {name:'Pause',exact:true}).waitFor();
+    assert.equal(await fresh.locator('#ukList .uk-usage').textContent(),'');
     await invoke(original, 200);
+    // Pause delivery after a real authenticated HTTP read. Rotating while it
+    // waits must not show the old observations against the replacement.
+    await fresh.evaluate(()=>{
+      const read=Response.prototype.text;
+      Response.prototype.text=async function(){
+        const body=await read.call(this);
+        if (this.url.startsWith(location.origin+'/api/v1/token-usage/summary?siKeyId=')) {
+          Response.prototype.text=read;
+          await new Promise(resolve=>{ window.resumeUsage=resolve; });
+        }
+        return body;
+      };
+    });
+    await fresh.getByRole('button',{name:'Last 24h usage',exact:true}).click();
+    await fresh.waitForFunction(()=>typeof window.resumeUsage==='function');
     await fresh.getByRole('button', {name:'Rotate',exact:true}).click();
     const replacement = await issued(fresh);
     const second = await grantId();
     assert(original !== replacement && first !== second);
     await invoke(original, 401);
+    await fresh.getByRole('button',{name:'Last 24h usage',exact:true}).click();
+    await fresh.getByText(/^No retained attempts for this issuance/).waitFor();
+    await fresh.evaluate(()=>window.resumeUsage());
+    assert.match(await fresh.locator('#ukList .uk-usage').textContent(),/^No retained attempts for this issuance/);
+    await fresh.getByRole('button',{name:'Last 24h usage',exact:true}).click();
     await invoke(replacement, 200);
+    await observedUsage(fresh);
     stage = 'revoke';
     await fresh.getByRole('button', {name:'Revoke',exact:true}).click();
     await fresh.waitForFunction(() => document.querySelector('#ukList').textContent.includes('No keys yet'));
@@ -249,6 +280,10 @@ async function run(entry, executablePath) {
     await invoke(original, 401);
     await invoke(replacement, 401);
     const events = await history([first, first, second]);
+    const scope='/api/v1/token-usage/summary?siKeyId=';
+    assert.equal((await request(issuer,scope+first,200)).events,2);
+    assert.equal((await request(issuer,scope+second,200)).events,1);
+    assert.equal((await request(manager,scope+first,200)).events,0);
     await stop();
     stage = 'privacy-and-dispatch-counts';
     assert.equal(pageErrors, 0);

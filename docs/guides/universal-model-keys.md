@@ -97,6 +97,12 @@ provider.
   token samples. It counts missing usage separately, does not include pending
   calls in those totals, and resets at restart. There is no cost calculation or
   persistent Token Intelligence ledger settlement.
+- **Last 24h usage** reads [Token Intelligence](token-intelligence.md) on
+  demand as the signed-in issuer, not with the delegated secret. The time
+  window is a filter, not a retention guarantee. Only retained attempts for
+  that issuance count; rotating starts a separate history for the new ID.
+  SQLite observations can survive a restart, in-memory ones cannot.
+  Filtered counts can be incomplete or unavailable and are not an invoice.
 
 ### Integration evidence
 

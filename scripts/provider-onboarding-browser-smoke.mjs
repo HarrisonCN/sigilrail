@@ -157,6 +157,11 @@ try {
   assert.deepEqual(calls,['list','infer']);
   await page.locator('#ukRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
+  // This gateway has only process-local counters. Do not substitute them for history.
+  await page.getByRole('button',{name:'Last 24h usage',exact:true}).click();
+  await page.locator('#ukList').getByText('Token Intelligence is not available on this gateway.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#ukList .uk-usage dd').count(),0);
+  await page.getByRole('button',{name:'Last 24h usage',exact:true}).click();
   assert.deepEqual(await catalogIds(),[]);
   assert.deepEqual(await template(),{selected_configured_aliases:[]});
   // Pause via another authorized client; the same one-time view must forget its last

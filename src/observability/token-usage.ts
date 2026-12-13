@@ -59,7 +59,7 @@ function completeness(c: Counts, terminal: boolean): TokenUsageEvent['completene
 }
 
 export interface TokenFilters {
-  tenant?: string; modelHubIdentity?: string; since: number; until: number; agent?: string; provider?: string; model?: string; session?: string;
+  tenant?: string; modelHubIdentity?: string; siKeyId?: string; since: number; until: number; agent?: string; provider?: string; model?: string; session?: string;
 }
 export interface ModelHubUsageObservation {
   attemptId: string; gatewayIdentity: string; siKeyId?: string;
@@ -67,7 +67,7 @@ export interface ModelHubUsageObservation {
   invocationSurface: 'native'|'sdk'|'si-key';
   durationMs: number; status: TokenUsageEvent['status']; counts?: Counts;
 }
-const observationId = z.uuid();
+export const observationId = z.uuid();
 const unknownCounts = cleanCounts({});
 const modelHubLedgerVersion = 3;
 
@@ -256,6 +256,8 @@ export class TokenUsageLedger {
     ).map(v=>JSON.parse(String(v.metadata)) as TokenUsageEvent) : [...this.memory.values()].map(v=>v.event);
     return rows.filter(e=>e.timestamp>=since && e.timestamp<q.until && (q.tenant===undefined||e.tenantId===q.tenant)
       && (e.source!=='model-hub' || (q.tenant===undefined && !!q.modelHubIdentity && e.gatewayIdentity===q.modelHubIdentity))
+      && (q.siKeyId===undefined || (e.source==='model-hub' && e.tenantId===null &&
+        e.agentId===q.modelHubIdentity && e.invocationSurface==='si-key' && e.siKeyId===q.siKeyId))
       && (!q.agent||e.agentId===q.agent) && (!q.provider||e.provider===q.provider)
       && (!q.model||e.actualModel===q.model) && (!q.session||e.sessionId===q.session))
       .sort((a,b)=>b.timestamp-a.timestamp || (a.eventId>b.eventId?-1:a.eventId<b.eventId?1:0));

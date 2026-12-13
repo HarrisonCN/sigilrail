@@ -106,6 +106,18 @@ it('records each real dispatch once for native, SDK and SI Key, with private att
   expect(await (await read(bearer,'/summary?tenant=alpha')).json()).not.toHaveProperty('modelHub');
   expect(await (await read(bearer,'/summary',{origin:'https://remote-client.invalid'})).json()).not.toHaveProperty('modelHub');
   expect((await read(apiKey,'/summary')).status).toBe(401);
+  const scope='/summary?siKeyId='+key.id;
+  const listed=await (await call('/api/v1/ai/keys',bearer)).json();
+  expect(listed.keys.map((k:{id:string})=>k.id)).toEqual([key.id]);
+  const scoped=await read(bearer,scope);
+  expect(scoped.headers.get('cache-control')).toContain('no-store');
+  expect(await scoped.json()).toMatchObject({events:1,totals:{totalTokens:14},modelHub:{
+    siKeys:{rows:[{key:key.id,events:1,incomplete:1}]},textUsageCoverage:{notSuccessful:1},
+  }});
+  expect(await (await read(other,scope)).json()).toMatchObject({events:0,totals:{totalTokens:null}});
+  expect((await read(apiKey,scope)).status).toBe(401);
+  for(const query of ['/summary?siKeyId=not-a-uuid',scope+'&siKeyId='+key.id,
+      '/models?siKeyId='+key.id,'?siKeyId='+key.id]) expect((await read(bearer,query)).status).toBe(400);
   expect(effect).toBe(4);
   await gw!.stop(); gw=undefined;
   const db=new (loadSqlite()!.DatabaseSync)(usageFile,{readOnly:true});

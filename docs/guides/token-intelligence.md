@@ -68,6 +68,16 @@ These are count diagnostics for the same filtered, owner-only observations.
 They do not verify a provider tariff, certify a billable model or ceiling,
 create a quote, reserve funds, change limits or settle spend.
 
+Use `GET /api/v1/token-usage/summary?siKeyId=<issuance-UUID>` to narrow the
+same scoped observations to one SI key before grouping, even when it is
+outside the top 25. This summary-only filter accepts a non-secret UUID
+from the issuer's key inventory, **never** an API key. It uses the original
+named Gateway identity and direct-local read boundary. The filter neither
+checks the current grant inventory nor reports process-wide drops. Absent,
+unobserved and out-of-scope IDs produce the same empty summary within an
+otherwise authorized query. Rotation assigns a different ID. Filtered
+observations can outlast revocation, within ledger retention.
+
 Starting both features upgrades an automatic-mode SQLite usage database to
 format 3 before accepting Model Hub observations. Stop all processes sharing
 that local database before upgrading. Existing MCP rows are preserved; older

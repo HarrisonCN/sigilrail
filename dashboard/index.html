@@ -1267,7 +1267,10 @@ const I18N = {
     ukOnce: "Copy your key now",
     ukRisk: "This secret cannot be retrieved again. Do not share it. A copy can remain in your system clipboard.",
     ukCopyKey: "Copy secret",
-    ukReveal: 'Show or hide', ukObserved: 'Observed tokens: {n} · missing usage: {u}',
+    ukReveal: 'Show or hide', ukObserved: 'Observed tokens: {n} · missing usage: {u} (this process)',
+    ukUsage: 'Last 24h usage', ukUsageLabel: 'Retained attempts: {n} · incomplete or unknown: {u} · successful with unconfirmed model: {m}',
+    ukUsageLimit: 'This issuance only. Retained samples can be incomplete. Cache and reasoning are subsets, not extra tokens. Not a bill.',
+    ukUsageNone: 'No retained attempts for this issuance in the last 24 hours. Usage is unknown, not zero.',
     ukTest: "Test model catalog",
     ukCatalogHint: "To copy a Model ID, choose this loopback Gateway in Export Center, then test the catalog. This does not run inference.",
     ukModelId: "Model ID from this key’s last catalog test", ukCopyModel: "Copy Model ID",
@@ -1495,7 +1498,10 @@ const I18N = {
     ukOnce: "现在复制密钥",
     ukRisk: "完整密钥无法再次读取。不要分享；系统剪贴板可能保留副本。",
     ukCopyKey: "复制密钥",
-    ukReveal: '显示或隐藏', ukObserved: '观测 Token：{n} · 缺少用量：{u}',
+    ukReveal: '显示或隐藏', ukObserved: '本进程观测 Token：{n} · 缺少用量：{u}',
+    ukUsage: '查看近 24 小时用量', ukUsageLabel: '已保留 {n} 次调用 · 用量不全或未知 {u} 次 · 成功但模型未确认 {m} 次',
+    ukUsageLimit: '仅统计本次签发，记录可能不完整。缓存及推理已包含在输入或输出中，请勿重复相加。非账单。',
+    ukUsageNone: '本次签发近 24 小时没有保留的调用记录，用量未知，不能按零计算。',
     ukTest: "测试模型目录",
     ukCatalogHint: "要复制模型 ID，请先在导出中心选择当前回环网关，再测试模型目录。测试不会发起推理。",
     ukModelId: "最近一次目录测试返回的模型 ID", ukCopyModel: "复制模型 ID",
@@ -3068,7 +3074,7 @@ $('#mdPrevious').addEventListener('click',()=>mdLoad(false,Math.max(0,md.offset-
 $('#mdNext').addEventListener('click',()=>{ if(md.next!==null) mdLoad(false,md.next,md.search); });
 
 // ─── Universal model keys (local preview) ─────────────────────────────────────
-const uk = {ready:false,op:null,handoff:[],models:[],keys:[],secret:null,issued:null,copy:null,timer:null,status:'ukUnavailable'};
+const uk = {ready:false,op:null,usage:null,handoff:[],models:[],keys:[],secret:null,issued:null,copy:null,timer:null,status:'ukUnavailable'};
 const ukAlias = /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ukId = /^[a-f0-9-]{36}$/;
 const ukHandoffStorage = 'mcp-gateway.si-key-handoff.v1';
@@ -3131,7 +3137,59 @@ function ukStorageChanged(event) {
   $('#ukForm').reset();
   if (state.view==='universal-keys' && getKey()) ukLoad();
 }
+function ukCloseUsage() {
+  const prior = uk.usage;
+  if (!prior) return;
+  uk.usage = null;
+  prior.request.abort();
+  prior.button.setAttribute('aria-expanded','false');
+  prior.panel.hidden = true;
+  prior.panel.replaceChildren();
+}
+async function ukShowUsage(key,button,panel) {
+  if (state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__ || !uk.ready ||
+      uk.op || !uk.keys.includes(key) || !panel.isConnected) return;
+  const collapse = uk.usage?.button===button;
+  ukCloseUsage();
+  if (collapse) return;
+  const request = new AbortController();
+  const active = {request,button,panel};
+  uk.usage = active;
+  const current = () => uk.usage===active && state.view==='universal-keys' &&
+    uk.ready && !uk.op && uk.keys.includes(key) && panel.isConnected;
+  button.setAttribute('aria-expanded','true');
+  panel.hidden = false;
+  panel.textContent = t('tiLoading');
+  const timer = setTimeout(()=>request.abort(),8000);
+  try {
+    // The Gateway supplies the last-24h window and scopes by authenticated
+    // issuer. Use only its non-secret grant UUID, never the one-time token.
+    const d = await api('/token-usage/summary?siKeyId='+encodeURIComponent(key.id),
+      {signal:request.signal,redirect:'error'});
+    if (!current()) return;
+    if (request.signal.aborted || d?.coverage!=='bounded-observed-only' || !Number.isSafeInteger(d.events)) throw Error();
+    if (d.events===0 && !d.modelHub) { panel.textContent=t('ukUsageNone'); return; }
+    const group=d.modelHub?.siKeys, row=group?.rows?.[0], unconfirmed=d.modelHub?.textUsageCoverage?.modelUnconfirmed;
+    if (d.events<1 || !Array.isArray(group?.rows) || group.rows.length!==1 || group.omittedGroups!==0 ||
+        row?.key!==key.id || row.events!==d.events || !row.totals ||
+        ![row.unknown,row.incomplete,unconfirmed].every(n=>Number.isSafeInteger(n) && n>=0 && n<=d.events)) throw Error();
+    const counts=document.createElement('p'), metrics=document.createElement('div'), note=document.createElement('p');
+    counts.textContent=t('ukUsageLabel',{n:tiValue(d.events),u:tiValue(row.unknown+row.incomplete),m:tiValue(unconfirmed)});
+    metrics.className='ti-metrics';
+    for (const [field,label] of tiMetric) {
+      if (['rate','estimatedCost','cachedInputTokens'].includes(field)) continue;
+      const item=document.createElement('dl'), name=document.createElement('dt'), value=document.createElement('dd');
+      item.className='ti-metric'; name.textContent=t(label); value.textContent=tiValue(row.totals[field]);
+      item.append(name,value); metrics.append(item);
+    }
+    note.className='muted'; note.textContent=t('ukUsageLimit');
+    panel.replaceChildren(counts,metrics,note);
+  } catch (e) {
+    if (current()) panel.textContent=t(e.status===404 ? 'tiDisabled' : [401,403].includes(e.status) ? 'tiRestricted' : 'tiError');
+  } finally { clearTimeout(timer); }
+}
 function ukRender() {
+  ukCloseUsage();
   const panel = $('#ukList');
   const current = new Set(Array.from($('#ukModels').selectedOptions, e => e.value));
   $('#ukModels').replaceChildren(...uk.models.map(model => new Option(model,model,false,current.has(model))));
@@ -3165,7 +3223,15 @@ function ukRender() {
       button.textContent=t('uk'+mode); button.disabled=locked || (mode!=='Revoke' && key.expiresAt<=Date.now());
       button.addEventListener('click',()=>ukMutate(mode,key)); actions.append(button);
     }
-    card.append(label,details,meta,observed,actions); row.append(card); panel.append(row);
+    const button=document.createElement('button'), history=document.createElement('div');
+    button.type='button'; button.className='btn sm'; button.textContent=t('ukUsage'); button.disabled=locked;
+    button.setAttribute('aria-expanded','false');
+    history.id='uk-usage-'+panel.childElementCount;
+    button.setAttribute('aria-controls',history.id);
+    history.className='uk-usage'; history.hidden=true; history.setAttribute('role','status');
+    button.addEventListener('click',()=>ukShowUsage(key,button,history));
+    actions.append(button);
+    card.append(label,details,meta,observed,actions,history); row.append(card); panel.append(row);
   }
   ukExport();
 }
