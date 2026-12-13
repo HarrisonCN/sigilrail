@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { sdkInput } from '../src/gateway/omnigate-inference.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 import type { GatewayConfig } from '../src/utils/types.js';
@@ -110,4 +111,156 @@ it('shares the existing outbound budget with native preview calls', async () => 
   expect((await post(url,'/api/v1/ai/inference',{provider:'openai',model:'fixture-model',input:'Hello'})).status).toBe(200);
   expect((await post(url,'/v1/responses',{model:chat.model,input:'Hello'})).status).toBe(429);
   expect(outward).toHaveBeenCalledTimes(6);
+});
+
+const system = {role:'system', content:'Use a short answer.'};
+const turns = [{role:'user', content:'First'}, {role:'assistant', content:'Hi'}, {role:'user', content:'Next'}];
+
+it('preserves ordered OpenAI text roles and instructions, without implicitly enabling storage or extra fields', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockImplementation(async () =>
+    Response.json({object:'response',status:'completed',output,usage}));
+  const url = await start();
+  const model = chat.model;
+  const messages = [system,...turns];
+  const items = turns.map(item => ({...item,type:'message'}));
+  const result = await post(url,'/v1/chat/completions',{model,messages,stream:false});
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({model,usage:{total_tokens:6},choices:[{message:{content:'Hi [REDACTED]'}}]});
+  for (const body of [{model,instructions:system.content,input:items,store:false},
+    {model,instructions:system.content,input:'Hello'}, {model,input:messages}]) {
+    const response = await post(url,'/v1/responses',body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({status:'completed',model,usage});
+  }
+  const limits = {model:'fixture-model', max_output_tokens:64, store:false};
+  expect(outward.mock.calls.map(([endpoint, options]) => {
+    expect(endpoint).toBe('https://api.openai.com/v1/responses');
+    expect(options).toMatchObject({redirect:'manual',headers:{authorization:'Bearer '+credential}});
+    return JSON.parse(String(options?.body));
+  })).toEqual([
+    {...limits,input:messages}, {...limits,input:items,instructions:system.content},
+    {...limits,input:'Hello',instructions:system.content}, {...limits,input:messages},
+  ]);
+});
+
+it('bounds all text in UTF-8 bytes together, including prior answers and instructions', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockImplementation(async () =>
+    Response.json({object:'response',status:'completed',output}));
+  const url = await start();
+  const model = chat.model;
+  const messages = [{role:'system',content:'界'.repeat(2727)}, ...turns.map(item=>({...item}))]; // 8181 + 5 + 2 + 4
+  expect((await post(url,'/v1/chat/completions',{model,messages})).status).toBe(200);
+  messages[1]!.content += 'a';
+  expect((await post(url,'/v1/chat/completions',{model,messages})).status).toBe(400);
+  const input = '😊'.repeat(2047);
+  expect((await post(url,'/v1/responses',{model,input,instructions:'1234'})).status).toBe(200);
+  expect((await post(url,'/v1/responses',{model,input,instructions:'12345'})).status).toBe(400);
+  const longest = [system,...Array.from({length:15},(_,i)=>({role:i%2 ? 'assistant' : 'user',content:String(i)}))];
+  expect((await post(url,'/v1/responses',{model,input:longest})).status).toBe(200);
+  expect((await post(url,'/v1/responses',{model,input:[...longest,...turns.slice(1)]})).status).toBe(400);
+  expect(outward).toHaveBeenCalledTimes(3);
+});
+
+it('rejects invalid dialogue, storage, unsupported adapters and unauthorized aliases before dispatch', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
+  const model = chat.model;
+  const url = await start();
+  for (const messages of [[],[system],turns.slice(0,2),turns.slice(1),[system,system,...turns],
+    [...turns,system,...turns],[{role:'developer',content:'hello'},...turns],
+    [{role:'tool',content:'hello'},...turns],[{role:'user',content:'   '}],
+    [{role:'user',content:[{type:'input_text',text:'Hi'}]}],
+    [{role:'user',content:'Hi',name:'other'}],[{role:'user',content:'Hi',type:'message'}]]) {
+    expect((await post(url,'/v1/chat/completions',{model,messages})).status).toBe(400);
+  }
+  for (const fields of [{input:[system,...turns],instructions:'Hi'},{input:turns,store:true},
+    {input:turns,stream:true},{input:turns,previous_response_id:'ref'},{input:turns,tools:[]},
+    {input:turns,instructions:'  '},{input:[{type:'other',role:'user',content:'hi'}]}]) {
+    expect((await post(url,'/v1/responses',{model,...fields})).status).toBe(400);
+  }
+  for (const alias of ['anthropic/fixture-private','gemini/unknown','xai/x','openai/not/valid','openai/']) {
+    expect((await post(url,'/v1/responses',{model:alias,input:turns})).status).toBe(400);
+  }
+  expect((await post(url,'/api/v1/ai/inference',{provider:'openai',model:'fixture-model',input:turns})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model:'openai/other',input:turns})).status).toBe(404);
+  expect((await post(url,'/v1/responses',{model,input:turns},{authorization:'Bearer wrong'})).status).toBe(401);
+  expect(outward).not.toHaveBeenCalled();
+});
+
+it('never retries an uncertain dialogue and leaves absent usage unknown', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'))
+    .mockRejectedValueOnce(new Error('connection lost'))
+    .mockResolvedValueOnce(Response.json({object:'response',status:'completed',output}));
+  const url = await start();
+  const body = {model:chat.model,input:turns};
+  const lost = await post(url,'/v1/responses',body);
+  expect(lost.status).toBe(502);
+  expect(lost.headers.get('x-should-retry')).toBe('false');
+  expect(await lost.json()).toMatchObject({error:{code:'provider_outcome_unknown'}});
+  expect(outward).toHaveBeenCalledTimes(1);
+  const response = await post(url,'/v1/responses',body);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({usage:null});
+  expect(outward).toHaveBeenCalledTimes(2);
+});
+
+it('propagates client disconnect to one in-flight dialogue without retry', async () => {
+  const client = new AbortController();
+  const outward = vi.spyOn(globalThis,'fetch').mockImplementation(async (_target, init) => {
+    const signal = init!.signal!;
+    return new Promise<Response>((_resolve,reject) => {
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+      client.abort();
+    });
+  });
+  const url = await start();
+  await expect(local(url+'/v1/responses',{method:'POST',signal:client.signal,
+    headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+    body:JSON.stringify({model:chat.model,input:turns})})).rejects.toMatchObject({name:'AbortError'});
+  await vi.waitFor(()=>expect(outward.mock.calls[0]?.[1]?.signal?.aborted).toBe(true));
+  expect(outward).toHaveBeenCalledTimes(1);
+});
+
+it('takes a detached immutable snapshot before asynchronous credentials or admission checks', () => {
+  const submitted = turns.map(item=>({...item}));
+  const request = sdkInput('responses',{model:chat.model,input:submitted});
+  expect(request).toMatchObject({provider:'openai',model:'fixture-model',input:turns});
+  submitted[0]!.content = 'changed';
+  expect(request?.input).toEqual(turns);
+  expect(Object.isFrozen(request)).toBe(true);
+  expect(Object.isFrozen(request!.input)).toBe(true);
+  expect(Array.isArray(request!.input) && request!.input.every(item=>Object.isFrozen(item))).toBe(true);
+});
+
+it('never folds a conversation into single-turn text for another configured provider', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'))
+    .mockResolvedValueOnce(Response.json({type:'message',role:'assistant',content:[{type:'text',text:'Hi'}],stop_reason:'end_turn'}));
+  const model = 'anthropic/fixture-private';
+  vi.stubEnv('SIGILRAIL_PROVIDER_OMNIGATE_PRIVATE',credential);
+  const url = await start({modelHub:{...hub,anthropic:{...hub.anthropic!,clientIds:['key:inference']}}});
+  expect((await post(url,'/v1/chat/completions',{model,messages:turns})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:'Hi',instructions:system.content})).status).toBe(400);
+  expect((await post(url,'/v1/chat/completions',{...chat,model})).status).toBe(200);
+  expect(outward).toHaveBeenCalledTimes(1);
+  expect(outward.mock.calls[0]![0]).toBe('https://api.anthropic.com/v1/messages');
+  expect(JSON.parse(String(outward.mock.calls[0]![1]!.body))).toEqual({
+    model:'fixture-private',max_tokens:1024,messages:chat.messages,
+  });
+});
+
+it('records one usage event per dialogue, not one per item, without prompt or response bodies', async () => {
+  const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected')).mockResolvedValueOnce(Response.json({
+    object:'response',status:'completed',model:'fixture-model',output,usage,
+  }));
+  const url = await start({tokenIntelligence:{enabled:true}});
+  const history = turns.map(item => ({...item,content:'fixture-private-'+item.content}));
+  const body = {model:chat.model,input:history,instructions:system.content};
+  expect((await post(url,'/v1/responses',body)).status).toBe(200);
+  const events = await local(url+'/api/v1/token-usage',{headers:{authorization:'Bearer '+key}});
+  expect(events.status).toBe(200);
+  const data = await events.json();
+  expect(data).toMatchObject({events:[{gatewayIdentity:'key:inference',invocationSurface:'sdk',totalTokens:6,cost:null}]});
+  for (const omitted of [system.content, ...history.map(item=>item.content), credential, key, 'Hi [REDACTED]']) {
+    expect(JSON.stringify(data)).not.toContain(omitted);
+  }
+  expect(outward).toHaveBeenCalledTimes(1);
 });

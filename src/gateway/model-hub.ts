@@ -16,7 +16,7 @@ import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
 import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
-import type { SdkInference } from './omnigate-inference.js';
+import type { SdkInference, SdkInput } from './omnigate-inference.js';
 
 interface ModelHubContext {
   config(): GatewayConfig;
@@ -289,13 +289,21 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     ctx.authenticate, managerAccess, updateCredential);
   router.delete('/credentials/:provider', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
     ctx.authenticate, managerAccess, updateCredential);
+  // The SDK route binds its frozen, validated projection to this request only.
+  // Never infer that privilege from a body supplied on the native preview route.
+  const sdkRequests = new WeakMap<Request, SdkInput>();
+  const inference = (req:Request) => {
+    const bound = sdkRequests.get(req);
+    if (bound) return req.body === bound ? bound : undefined;
+    return ModelInferenceSchema.safeParse(req.body).data;
+  };
   const resolveKey: RequestHandler = async (req, res, next) => {
     const config = settings();
     if (!config) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
     if (Object.keys(req.query).length) return void res.status(400).json({ error: 'inference-query-not-supported', status: 'not-dispatched' });
-    const parsed = ModelInferenceSchema.safeParse(req.body);
-    if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
-    const { provider, model } = parsed.data;
+    const request = inference(req);
+    if (!request) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
+    const { provider, model } = request;
     const connection = config[provider];
     if (!connection || !canUseModel(req, provider, model, connection.clientIds) || !connection.models.includes(model)) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
@@ -555,9 +563,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const key = credentials.get(res);
     credentials.delete(res);
     if (res.destroyed) return;
-    const parsed = ModelInferenceSchema.safeParse(req.body);
-    if (!parsed.success) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
-    const { provider, model } = parsed.data;
+    const request = inference(req);
+    if (!request || !!sdk !== sdkRequests.has(req)) {
+      return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
+    }
+    const { provider, model } = request;
     const config = settings();
     if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
     const current = config?.[provider];
@@ -602,10 +612,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     res.once('close', onClose);
     const signal = AbortSignal.any([disconnect.signal, timeout]);
     const began = ctx.tokenUsage ? performance.now() : 0;
-    const outcome = await textAdapters[provider].run(parsed.data, secret, {
-      maxOutputTokens: current.maxOutputTokens ?? 1024,
-      signal,
-    }).finally(() => {
+    const options = { maxOutputTokens: current.maxOutputTokens ?? 1024, signal };
+    const outcome = await (request.provider === 'openai'
+      ? textAdapters.openai.run(request, secret, options)
+      : textAdapters[provider].run(request, secret, options)).finally(() => {
       res.off('close', onClose);
       active--;
       if (usage) usage.active--;
@@ -641,7 +651,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
       source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status + (grant ? ' (key '+grant.id+')' : '') });
     if (res.destroyed) return;
-    if (sdk) return sdkHandlers!.sdkResult(sdk, res, parsed.data, outcome, secret, attemptId, timeout.aborted);
+    if (sdk) return sdkHandlers!.sdkResult(sdk, res, request, outcome, secret, attemptId, timeout.aborted);
     if (outcome.status === 'unknown') return void res.status(timeout.aborted ? 504 : 502)
       .json({ error: 'provider-outcome-unknown', provider, attemptId, status: 'unknown' });
     if (outcome.status === 'failed') return void res.status(502)
@@ -764,11 +774,12 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       const input = sdkInput(kind, req.body);
       // Every unsupported option is rejected before resolving credentials or submitting upstream.
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
-        'Only one non-streaming user text input and an exact model alias are supported');
+        'Expected supported non-streaming text and an exact model alias');
       const connection = settings()?.[input.provider];
       if (!connection || !canUseModel(req,input.provider,input.model,connection.clientIds) || !connection.models.includes(input.model)) {
         return sdkError(res, 404, 'model_not_found', 'Model alias not found');
       }
+      sdkRequests.set(req,input);
       req.body = input;
       next();
     };

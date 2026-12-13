@@ -3,15 +3,27 @@ import type { ModelInference } from './model-hub-config.js';
 import { bodySchema, exchangeText, type InferenceResult } from './text-transport.js';
 
 const endpoint = 'https://api.openai.com/v1/responses';
+// Only the checked OpenAI SDK projection can send these additional fields.
+// Instructions and historical messages are client text, not Gateway policy.
+export type OpenAiDialogue = Readonly<{
+  provider: 'openai';
+  model: string;
+  input: string | readonly Readonly<{role:'user' | 'assistant' | 'system'; content:string; type?:'message'}>[];
+  instructions?: string;
+}>;
+
 /** Fixed, single-destination, non-streaming OpenAI text adapter. Never replays a request. */
-export async function runOpenAiText(args: ModelInference, secret: string, options: {
+export async function runOpenAiText(args: ModelInference | OpenAiDialogue, secret: string, options: {
   maxOutputTokens: number;
   signal: AbortSignal;
 }): Promise<InferenceResult> {
   return exchangeText({
     endpoint,
     headers: { authorization: `Bearer ${secret}` },
-    payload: { model: args.model, input: args.input, max_output_tokens: options.maxOutputTokens, store: false },
+    payload: {
+      model: args.model, input: args.input, max_output_tokens: options.maxOutputTokens, store: false,
+      ...('instructions' in args ? { instructions: args.instructions } : {}),
+    },
   }, options.signal, out => decodeResponsesText(args.model, out));
 }
 
