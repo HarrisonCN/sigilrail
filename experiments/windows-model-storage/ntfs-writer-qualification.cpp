@@ -31,15 +31,21 @@ enum class Object { Directory, Sentinel, Database, Journal };
 bool private_handle(HANDLE handle, PSID expected, Object kind) {
   const bool directory = kind == Object::Directory;
   const bool sqlite = kind == Object::Database || kind == Object::Journal;
+  // Test diagnostics use fixed classes only: never print a SID, ACL or path.
+  const auto reject = [sqlite, kind](const char* reason) {
+    if (sqlite) std::fprintf(stderr, "SQLite %s check failed: %s\n",
+                            kind == Object::Database ? "database" : "journal", reason);
+    return false;
+  };
   BY_HANDLE_FILE_INFORMATION info{};
   if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK ||
       !GetFileInformationByHandle(handle, &info) ||
       (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
       ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory ||
-      (!directory && (info.nNumberOfLinks != 1 || info.nFileSizeHigh))) return false;
+      (!directory && (info.nNumberOfLinks != 1 || info.nFileSizeHigh))) return reject("metadata");
   if (kind == Object::Sentinel && info.nFileSizeLow != 0) return false;
   if (sqlite && (info.nFileSizeLow < 4096 ||
-      info.nFileSizeLow > (kind == Object::Database ? 131072u : 262144u))) return false;
+      info.nFileSizeLow > (kind == Object::Database ? 131072u : 262144u))) return reject("size");
 
   PSID owner = nullptr;
   PACL dacl = nullptr;
@@ -51,18 +57,20 @@ bool private_handle(HANDLE handle, PSID expected, Object kind) {
       !security.value || !IsValidSecurityDescriptor(security.value) ||
       !GetSecurityDescriptorControl(security.value, &control, &revision) ||
       !(control & SE_DACL_PRESENT) || (!sqlite && !(control & SE_DACL_PROTECTED)) ||
-      !owner || !IsValidSid(owner) || !EqualSid(owner, expected) ||
-      !dacl || !IsValidAcl(dacl) || dacl->AceCount != 1) return false;
+      !owner || !IsValidSid(owner) || !dacl || !IsValidAcl(dacl)) return reject("security");
+  if (!EqualSid(owner, expected)) return reject(IsWellKnownSid(owner, WinBuiltinAdministratorsSid) ? "group-owner" : "owner");
+  if (dacl->AceCount != 1) return reject("grant-count");
 
   void* entry = nullptr;
-  if (!GetAce(dacl, 0, &entry) || !entry) return false;
+  if (!GetAce(dacl, 0, &entry) || !entry) return reject("grant");
   const auto* header = static_cast<ACE_HEADER*>(entry);
   const auto flags = static_cast<BYTE>(directory ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0);
   if (header->AceType != ACCESS_ALLOWED_ACE_TYPE ||
       (header->AceFlags != flags && !(sqlite && header->AceFlags == INHERITED_ACE)) ||
-      static_cast<size_t>(header->AceSize) != offsetof(ACCESS_ALLOWED_ACE, SidStart) + GetLengthSid(expected)) return false;
+      static_cast<size_t>(header->AceSize) != offsetof(ACCESS_ALLOWED_ACE, SidStart) + GetLengthSid(expected)) return reject("grant");
   auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(entry);
-  return ace->Mask == FILE_ALL_ACCESS && IsValidSid(&ace->SidStart) && EqualSid(&ace->SidStart, expected);
+  if (ace->Mask != FILE_ALL_ACCESS || !IsValidSid(&ace->SidStart) || !EqualSid(&ace->SidStart, expected)) return reject("rights");
+  return true;
 }
 
 bool new_object_acl(PSID user, bool directory, Descriptor& result) {

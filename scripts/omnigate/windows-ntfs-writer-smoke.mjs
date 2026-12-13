@@ -14,12 +14,15 @@ const executable = process.argv[2];
 assert.ok(executable && isAbsolute(executable), 'pass the freshly built native helper by absolute path');
 const options = { timeout: 10_000, maxBuffer: 8_192, windowsHide: true, encoding: 'utf8' };
 
-function call(cwd, mode, accepted) {
+function call(cwd, mode, accepted, expectedFailure) {
   const result = spawnSync(executable, [mode], { ...options, cwd });
   assert.ifError(result.error);
-  assert.equal(result.status, accepted ? 0 : 1, mode);
+  const stderr = result.stderr.trim().replaceAll('\r\n', '\n');
+  const label = stderr.match(/^SQLite (database|journal) check failed: [a-z-]+(?=\n)/)?.[0];
+  assert.equal(result.status, accepted ? 0 : 1, label ?? mode);
   assert.equal(result.stdout, '');
-  assert.equal(result.stderr.trim(), accepted ? '' : 'Windows writer qualification unavailable');
+  const reason = expectedFailure ? 'SQLite ' + expectedFailure + '\n' : '';
+  assert.equal(stderr, accepted ? '' : reason + 'Windows writer qualification unavailable');
 }
 
 function extraReadGrant(target) {
@@ -109,13 +112,13 @@ console.log('NTFS experiment: owner-only ACLs, lock contention, exit recovery an
 const journalRoot = mkdtempSync(join(tmpdir(), 'sigilrail-live-journal-'));
 try {
   call(journalRoot, 'init', true);
-  call(journalRoot, 'inspect-db', false);
+  call(journalRoot, 'inspect-db', false, 'database check failed: metadata');
   await compete(journalRoot, () => {
     qualifyJournal(join(journalRoot, 'model-store'), journal => {
       call(journalRoot, 'inspect-live', true);
       extraReadGrant(journal);
       call(journalRoot, 'inspect-db', true);
-      call(journalRoot, 'inspect-live', false);
+      call(journalRoot, 'inspect-live', false, 'journal check failed: grant-count');
       // The same live file must pass again once only our test grant is gone.
       const tool = join(process.env.SystemRoot, 'System32', 'icacls.exe');
       const restored = spawnSync(tool, [journal, '/remove:g', '*S-1-5-32-544'], options);
@@ -126,9 +129,9 @@ try {
   });
   call(journalRoot, 'probe', true);
   call(journalRoot, 'inspect-db', true);
-  call(journalRoot, 'inspect-live', false); // no journal remains after close
+  call(journalRoot, 'inspect-live', false, 'journal check failed: metadata'); // no journal remains after close
   extraReadGrant(join(journalRoot, 'model-store', 'fixture.sqlite'));
-  call(journalRoot, 'inspect-db', false);
+  call(journalRoot, 'inspect-db', false, 'database check failed: grant-count');
 } finally {
   rmSync(journalRoot, { force: true, recursive: true, maxRetries: 3 });
 }
