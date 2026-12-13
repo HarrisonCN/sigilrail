@@ -1,4 +1,4 @@
-import { summarizeTokens, tokenFields, tokenLabel, type TokenFilters, type TokenUsageEvent } from '../observability/token-usage.js';
+import { observationId, summarizeTokens, tokenFields, tokenLabel, type TokenFilters, type TokenUsageEvent } from '../observability/token-usage.js';
 /**
  * Gateway HTTP API
  * Exposes REST endpoints for tool invocation, server management, and monitoring
@@ -1205,6 +1205,7 @@ export function createApiRouter(
   const tokenFilters = (req:Request, scope:{tenant?:string}):TokenFilters|undefined => {
     const now=Date.now();
     const keys=['since','until','agent','provider','model','session','tenant','cursor','limit','format'];
+    if (req.path==='/token-usage/summary') keys.push('siKeyId');
     if (Object.entries(req.query).some(([k,v])=>!keys.includes(k)||typeof v!=='string')) return undefined;
     const time=(key:string, fallback:number) => {
       const raw=req.query[key];
@@ -1222,7 +1223,17 @@ export function createApiRouter(
       (host==='127.0.0.1:'+port || (port===80 && host==='127.0.0.1')) &&
       (origin===undefined || origin===new URL('http://'+host).origin) &&
       (site===undefined || site==='same-origin' || site==='none');
-    return {tenant:scope.tenant,modelHubIdentity:localModelHubRead ? (req as AuthedRequest).clientId : undefined,
+    const siKeyId=req.query.siKeyId as string|undefined;
+    let modelHubIdentity=localModelHubRead ? (req as AuthedRequest).clientId : undefined;
+    if (siKeyId!==undefined) {
+      if (!observationId.safeParse(siKeyId).success) return undefined;
+      // Match the named issuer identity used by Model Hub. No key-store lookup:
+      // a well-formed ID outside this scope is just an empty observation set.
+      const name=scopeOf(req)?.name;
+      if (!name || modelHubIdentity!=='key:'+name ||
+          normalizeApiKeys(current.auth?.apiKeys).filter(entry=>entry.name===name).length!==1) modelHubIdentity=undefined;
+    }
+    return {tenant:scope.tenant,modelHubIdentity,siKeyId,
       since,until,agent:req.query.agent as string|undefined,provider:req.query.provider as string|undefined,model:req.query.model as string|undefined,session:req.query.session as string|undefined};
   };
   const tokenSubjects=['summary','agents','models','sessions','timeseries'] as const;
@@ -1239,7 +1250,7 @@ export function createApiRouter(
       if(req.query.cursor!==undefined||req.query.limit!==undefined||req.query.format==='csv') return void res.status(400).json({error:'Use the token-usage events endpoint for pagination or CSV'});
       const s=summarizeTokens(rows,q);
       if(route==='/summary') res.json({...s,enabled:true,storage:ledger.storage,retentionDays:ledger.config.retentionDays,
-        ...(q.tenant===undefined && isOperator(req) ? {localDropped:ledger.localDropped}: {})});
+        ...(q.siKeyId===undefined && q.tenant===undefined && isOperator(req) ? {localDropped:ledger.localDropped}: {})});
       else res.json({coverage:s.coverage,rows:route==='/timeseries'?s.buckets:s.breakdown[route.slice(1) as 'agents'|'models'|'sessions']});
       return;
     }

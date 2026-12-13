@@ -75,6 +75,19 @@ it('serves retained Model Hub subtotals through the owner-only Gateway scope aft
     const bob=await read('bob');
     expect(JSON.stringify(bob)).not.toContain(siKeyId);
     expect(bob.modelHub.siKeys.rows).toMatchObject([{key:otherKeyId,unknown:1,totals:{totalTokens:null}}]);
+    const bounds='?since='+now+'&until='+(now+10)+'&siKeyId=';
+    const only=await read('alice',bounds+siKeyId);
+    expect(only).toMatchObject({events:3,totals:{totalTokens:28},modelHub:{
+      siKeys:{rows:[{key:siKeyId,events:3}]},surfaces:{rows:[{key:'si-key',events:3}]},
+    }});
+    expect(only).not.toHaveProperty('localDropped');
+    const empty=await read('alice',bounds+randomUUID());
+    expect(empty).toMatchObject({events:0,totals:{totalTokens:null}});
+    expect(empty).not.toHaveProperty('modelHub');
+    expect(await read('alice',bounds+otherKeyId)).toEqual(empty);
+    expect(await read('alice',bounds+siKeyId+'&provider=gemini')).toEqual(empty);
+    expect(await read('alice',bounds+siKeyId+'&tenant=tenant-a')).toEqual(empty);
+    expect(await read('alice',bounds+siKeyId,{origin:'https://remote-client.invalid'})).toEqual(empty);
     expect((await read('alice','?provider=gemini')).modelHub.siKeys.rows).toEqual([]);
     expect((await read('alice','?until='+(now+1))).modelHub.siKeys.rows).toMatchObject([{events:1,lastObservedAt:now}]);
     expect(await read('alice','?tenant=tenant-a')).not.toHaveProperty('modelHub');
@@ -120,7 +133,8 @@ it('caps retained key groups, distinguishes measured zero from unknown, and neve
     const zeroKey=randomUUID();
     ledger.observeModelHub(observation({siKeyId:zeroKey,invocationSurface:'si-key',
       counts:{inputTokens:0,outputTokens:0,totalTokens:0,reasoningTokens:null,cachedInputTokens:null,cacheReadTokens:null,cacheWriteTokens:null}}));
-    ledger.observeModelHub(observation({siKeyId:randomUUID(),invocationSurface:'si-key',status:'cancelled',counts:undefined}));
+    const omittedId=randomUUID();
+    ledger.observeModelHub(observation({siKeyId:omittedId,invocationSurface:'si-key',status:'cancelled',counts:undefined}));
     await new Promise<void>(resolve=>setImmediate(resolve));
     const summary=summarizeTokens(ledger.query(range),range);
     expect(summary.events).toBe(26);
@@ -129,6 +143,12 @@ it('caps retained key groups, distinguishes measured zero from unknown, and neve
       missingInputDetail:24,missingBothDetails:1,notSuccessful:1,
     });
     expect(summary.modelHub?.siKeys.rows).toHaveLength(25);
+    expect(summary.modelHub?.siKeys.rows.some(r=>r.key===omittedId)).toBe(false);
+    const filter={...range,siKeyId:omittedId};
+    expect(summarizeTokens(ledger.query(filter),filter)).toMatchObject({
+      events:1,totals:{totalTokens:null},modelHub:{siKeys:{rows:[{key:omittedId,unknown:1}],omittedGroups:0}},
+    });
+    expect(ledger.query({...filter,modelHubIdentity:undefined})).toEqual([]);
     expect(summary.modelHub?.siKeys.rows.at(-1)).toMatchObject({key:zeroKey,totals:{totalTokens:0}});
     expect(summary.modelHub?.surfaces.rows).toMatchObject([{events:26,complete:25,unknown:1,totals:{totalTokens:336}}]);
   } finally { ledger.close(); }
