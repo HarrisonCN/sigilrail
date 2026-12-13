@@ -1317,6 +1317,22 @@ trustCommand(executionAdmissionCmd.command('verify-v2-catalog <database> <reader
     } catch { console.error(JSON.stringify({ ok: false, problem: 'GenerationApprovalRejected' })); process.exitCode = 1; }
   });
 
+for (const mode of ['issue', 'verify'] as const) {
+  const cmd = trustCommand(executionAdmissionCmd.command(`${mode}-v3-history-checkpoint <profile>`))
+    .description('Replay an offline V3 continuation and check its exact V2 predecessor over the local TLS Anchor reader');
+  if (mode === 'issue') cmd.requiredOption('--signing-key <file>', 'Dedicated private V3 checkpoint signing key');
+  else cmd.requiredOption('--checkpoint <file>', 'Signed offline V3 checkpoint')
+    .requiredOption('--checkpoint-pin <file>', 'Independently retained V3 checkpoint pin');
+  cmd.action(async (profile: string, opts: { signingKey?: string; checkpoint?: string; checkpointPin?: string }) => {
+    try {
+      const { issueHistoryCheckpoint, verifyHistoryCheckpoint } = await import('./security/admission-history-checkpoint.js');
+      const result = mode === 'issue' ? await issueHistoryCheckpoint(profile, opts.signingKey!)
+        : await verifyHistoryCheckpoint(profile, opts.checkpoint!, opts.checkpointPin!);
+      console.log(JSON.stringify({ ok: true, ...result }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'OfflineHistoryCheckpointRefused' })); process.exitCode = 1; }
+  });
+}
+
 // The custodian supplies these files independently of the Admission Writer.
 for (const mode of ['issue', 'stage', 'verify'] as const) {
   const cmd = trustCommand(executionAdmissionCmd.command(`${mode}-v2-checkpoint <reader-profile> <scopes-file> <retained-receipt>`))

@@ -411,6 +411,28 @@ function equalAdmissionRoots(a: ExecutionAdmissionStore['roots'], b: Pin['admiss
   return a.stream === b.stream && a.witnessId === b.witnessId && hash(publicKey(a.publicKey)) === hash(b.publicKey);
 }
 
+/** Custody observation only: the exact verified original prefix, not merely a minimum.
+ * No submission capability or cached observation is accepted or returned. */
+export async function observeExactAdmissionPrefix(file: string, prefix: {
+  admissionRoot: string; v2Migration: string; terminal: ExecutionAdmissionFloor;
+}, migrationFloor: ExecutionAdmissionFloor, genesis: ExecutionAdmissionFloor) {
+  const reader = clientOf(file), { pin } = reader;
+  const exact = executionAdmissionFloorV2.parse(prefix.terminal);
+  if (admissionV1Root(admissionConfig(pin)) !== prefix.admissionRoot || pin.migrationDigest !== prefix.v2Migration ||
+      !floorMatches(pin.migrationFloor, migrationFloor) || !floorMatches(pin.genesis, genesis)) {
+    throw new Error('Unmatched V2 recovery anchor profile');
+  }
+  const started = performance.now();
+  const { payload } = await headAt(reader, exact);
+  if (!floorMatches(payload.floor, exact)) throw new Error('Recovery anchor has advanced beyond the V2 prefix');
+  function requireFresh() {
+    if (performance.now() - started > FRESH_MS || Math.abs(Date.now() - payload.observedAt) > FRESH_MS) {
+      throw new Error('V2 prefix observation expired');
+    }
+  }
+  return { anchorId: pin.anchorId, publicKey: pin.anchorPublicKey, rootDigest: payload.rootDigest, requireFresh };
+}
+
 /** Supplying a previously retained independent floor detects server rollback below that floor. */
 export const fetchExecutionAdmissionRecoveryAnchor = async (file: string, retained?: ExecutionAdmissionFloor) => headAt(clientOf(file), retained);
 export const advanceExecutionAdmissionRecoveryAnchor = async (file: string, expected: ExecutionAdmissionFloor, receipts: unknown[]) =>
