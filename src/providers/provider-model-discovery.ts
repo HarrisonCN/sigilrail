@@ -32,6 +32,24 @@ function rejection(status: number): DiscoveryFailure {
   return 'provider-unavailable';
 }
 
+// A Gemini 400 can also be a malformed request. Only the matching Google
+// ErrorInfo identifies a rejected key; never interpret or return its free text.
+async function geminiBadRequest(response: Response): Promise<DiscoveryFailure> {
+  const unknown = 'provider-unavailable';
+  try {
+    const body = await readBoundedProviderJson(response);
+    if (!bodySchema(body) || !bodySchema(body.error)) return unknown;
+    const { code, status, details } = body.error;
+    if (code !== 400 || status !== 'INVALID_ARGUMENT' || !Array.isArray(details) || details.length > 16) return unknown;
+    const reasons = details.filter(detail => bodySchema(detail) && detail['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo');
+    if (reasons.length !== 1) return unknown;
+    const info = reasons[0];
+    if (info.domain !== 'googleapis.com' || info.reason !== 'API_KEY_INVALID' ||
+        !bodySchema(info.metadata) || info.metadata.service !== 'generativelanguage.googleapis.com') return unknown;
+    return 'authentication-rejected';
+  } catch { return unknown; }
+}
+
 /** Fixed, read-only provider metadata routes. No capabilities, pricing or inference access are inferred. */
 export async function discoverProviderModels(provider: DynamicProvider, secret: string, signal: AbortSignal,
   acquireNextPage: () => boolean): Promise<ProviderDiscoveryResult> {
@@ -60,6 +78,9 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
     try {
       response = await fetch(endpoint.href, { method: 'GET', redirect: 'manual', signal, headers });
     } catch { return {status: 'unavailable', reason: 'transport-unavailable'}; }
+    if (provider === 'gemini' && response.status === 400) {
+      return { status: 'unavailable', reason: await geminiBadRequest(response) };
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       return { status: 'unavailable', reason: rejection(response.status) };
@@ -67,7 +88,8 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
     try {
       const body = await readBoundedProviderJson(response);
       if (!bodySchema(body) || body.error != null) throw Error();
-      const rows = provider === 'gemini' ? (body.models ?? []) : body.data;
+      // An explicit empty catalog is evidence; a missing or null list is not.
+      const rows = provider === 'gemini' ? body.models : body.data;
       if (!Array.isArray(rows) || entries + rows.length > maxEntries) throw Error();
       if (provider !== 'anthropic' && provider !== 'gemini' && body.object !== 'list') throw Error();
       entries += rows.length;
