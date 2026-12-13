@@ -47,6 +47,27 @@ counts, or remain null if none were reported. The three views overlap:
 do not add them together. These are retained observations, not the live key
 inventory, a complete record of dispatches or an invoice.
 
+The same summary exposes `modelHub.textUsageCoverage` before the top-25
+group cutoff. Each retained Model Hub attempt contributes to exactly one
+counter, in order:
+
+1. `notSuccessful`: failed, interrupted, incomplete or unknown outcome.
+   This does **not** mean free. Reported usage remains in the totals.
+2. `modelUnconfirmed`: the requested and reported model IDs cannot be
+   matched exactly, including missing IDs. No alias inference.
+3. `unclassifiedCounts`: incomplete usage, unaccounted total, conflicting
+   cache-read aliases or invalid subsets. Cache reads and writes must fit
+   within input together; reasoning must fit within output.
+4. `missingInputDetail`, `missingOutputDetail` or `missingBothDetails`:
+   the cache read/write or reasoning split is unknown. A flat text estimate
+   would require equal rates for all classes on each affected side.
+5. `allClassesReported`: the normalized counts include all those splits,
+   including any measured zeros.
+
+These are count diagnostics for the same filtered, owner-only observations.
+They do not verify a provider tariff, certify a billable model or ceiling,
+create a quote, reserve funds, change limits or settle spend.
+
 Starting both features upgrades an automatic-mode SQLite usage database to
 format 3 before accepting Model Hub observations. Stop all processes sharing
 that local database before upgrading. Existing MCP rows are preserved; older

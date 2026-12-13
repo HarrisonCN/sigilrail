@@ -54,6 +54,10 @@ it('serves retained Model Hub subtotals through the owner-only Gateway scope aft
     };
     const alice=await read('alice');
     expect(alice).toMatchObject({events:6,totals:{totalTokens:66},estimatedCost:null});
+    expect(alice.modelHub.textUsageCoverage).toEqual({
+      notSuccessful:2,modelUnconfirmed:0,unclassifiedCounts:0,missingInputDetail:3,
+      missingOutputDetail:0,missingBothDetails:0,allClassesReported:0,
+    });
     expect(alice.modelHub.siKeys).toMatchObject({omittedGroups:0,rows:[{
       key:siKeyId,events:3,complete:1,incomplete:1,unknown:1,lastObservedAt:now+2,
       totals:{totalTokens:28,inputTokens:20,outputTokens:8,reasoningTokens:4,cachedInputTokens:6,cacheReadTokens:6,cacheWriteTokens:null},
@@ -82,6 +86,32 @@ it('serves retained Model Hub subtotals through the owner-only Gateway scope aft
   }
 });
 
+it('requires a successful exact-model observation and checks each partition before aggregating',async()=>{
+  const ledger=new TokenUsageLedger({enabled:true},undefined,()=>10,undefined,true);
+  const range={modelHubIdentity:'key:alice',since:0,until:20};
+  const complete={...counts,cacheWriteTokens:0};
+  try {
+    for(const patch of [
+      {actualModel:null},{requestedModel:null},{actualModel:'other-model'},
+      {status:'cancelled' as const},{status:'failed' as const},
+      {counts:undefined},{counts:{...complete,totalTokens:15}},
+      {counts:{...complete,cacheReadTokens:2}},{counts:{...complete,cacheWriteTokens:8}},
+      {counts:{...complete,reasoningTokens:5}},
+      {counts},{counts:{...complete,reasoningTokens:null}},{counts:{...counts,reasoningTokens:null}},
+      {counts:complete},{counts:{inputTokens:0,outputTokens:0,totalTokens:0,reasoningTokens:0,
+        cachedInputTokens:0,cacheReadTokens:0,cacheWriteTokens:0}},
+    ]) ledger.observeModelHub(observation(patch));
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    const summary=summarizeTokens(ledger.query(range),range);
+    expect(summary.events).toBe(15);
+    expect(summary.modelHub?.textUsageCoverage).toEqual({
+      notSuccessful:2,modelUnconfirmed:3,unclassifiedCounts:5,missingInputDetail:1,
+      missingOutputDetail:1,missingBothDetails:1,allClassesReported:2,
+    });
+    expect(summary.estimatedCost).toBeNull();
+  } finally { ledger.close(); }
+});
+
 it('caps retained key groups, distinguishes measured zero from unknown, and never truncates global counts',async()=>{
   const ledger=new TokenUsageLedger({enabled:true},undefined,()=>10,undefined,true);
   const range={modelHubIdentity:'key:alice',since:0,until:20};
@@ -95,6 +125,9 @@ it('caps retained key groups, distinguishes measured zero from unknown, and neve
     const summary=summarizeTokens(ledger.query(range),range);
     expect(summary.events).toBe(26);
     expect(summary.modelHub?.siKeys.omittedGroups).toBe(1);
+    expect(summary.modelHub?.textUsageCoverage).toMatchObject({
+      missingInputDetail:24,missingBothDetails:1,notSuccessful:1,
+    });
     expect(summary.modelHub?.siKeys.rows).toHaveLength(25);
     expect(summary.modelHub?.siKeys.rows.at(-1)).toMatchObject({key:zeroKey,totals:{totalTokens:0}});
     expect(summary.modelHub?.surfaces.rows).toMatchObject([{events:26,complete:25,unknown:1,totals:{totalTokens:336}}]);

@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { modelPrice, type CostsConfig } from '../costs/index.js';
+import { textTokenBreakdown } from '../costs/model-pricing.js';
 import { normalizeTokenUsage } from './token-normalize.js';
 import type { ProxyResponse } from '../utils/types.js';
 
@@ -296,6 +297,15 @@ function topHubGroups(groups: Map<string, HubSubtotal>) {
   return {rows, omittedGroups:groups.size - rows.length};
 }
 
+// Classify each retained observation once, before grouping. Totals alone
+// cannot establish a matching model or recover omitted per-attempt details.
+function textUsageEvidence(e:TokenUsageEvent) {
+  if (e.status!=='success') return 'notSuccessful';
+  if (!e.actualModel || e.actualModel!==e.requestedModel) return 'modelUnconfirmed';
+  if (e.provenance!=='Provider Reported' || e.completeness!=='Complete') return 'unclassifiedCounts';
+  return textTokenBreakdown(e);
+}
+
 export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) {
   const sums = Object.fromEntries(tokenFields.map(k=>[k,null])) as Counts;
   const breakdown = {agents:new Map<string,number|null>(),models:new Map<string,number|null>(),providers:new Map<string,number|null>(),sessions:new Map<string,number|null>()};
@@ -308,10 +318,13 @@ export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) 
   let complete=0, incomplete=0, unknown=0;
   const costs=new Map<string,number>();
   const hub = range.tenant === undefined && range.modelHubIdentity ? {
+    textUsageCoverage:{notSuccessful:0,modelUnconfirmed:0,unclassifiedCounts:0,missingInputDetail:0,
+      missingOutputDetail:0,missingBothDetails:0,allClassesReported:0},
     siKeys:new Map<string,HubSubtotal>(), connections:new Map<string,HubSubtotal>(), surfaces:new Map<string,HubSubtotal>(),
   } : undefined;
   for(const e of events) {
     if (hub && e.source === 'model-hub' && e.gatewayIdentity === range.modelHubIdentity && e.tenantId === null) {
+      hub.textUsageCoverage[textUsageEvidence(e)]++;
       if (e.invocationSurface === 'si-key' && e.siKeyId) addHubObservation(hub.siKeys,e.siKeyId,e);
       if (e.credentialConnection) addHubObservation(hub.connections,e.credentialConnection,e);
       if (e.invocationSurface) addHubObservation(hub.surfaces,e.invocationSurface,e);
@@ -328,6 +341,7 @@ export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) 
   const top=(m:Map<string,number|null>)=>[...m].sort((a,b)=>(b[1]??-1)-(a[1]??-1)||a[0].localeCompare(b[0])).slice(0,25).map(([key,tokens])=>({key,tokens}));
   return {events:events.length,complete,incomplete,unknown,coverage:'bounded-observed-only' as const,totals:sums,
     ...(hub && hub.surfaces.size ? {modelHub:{
+      textUsageCoverage:hub.textUsageCoverage,
       siKeys:topHubGroups(hub.siKeys), connections:topHubGroups(hub.connections), surfaces:topHubGroups(hub.surfaces),
     }} : {}),
     breakdown:{agents:top(breakdown.agents),models:top(breakdown.models),providers:top(breakdown.providers),sessions:top(breakdown.sessions)},
