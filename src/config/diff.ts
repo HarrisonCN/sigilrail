@@ -27,7 +27,19 @@ export function urlHasSecret(raw: string): boolean {
 
 /** Deep copy with secrets replaced by `<redacted>`. */
 export function redactConfig<T>(value: T): T {
+  return maskConfig(value, false);
+}
+
+/** Display only. Never feed this projection to restoreRedacted, validation or apply. */
+export function redactDiffDisplay<T>(value: T): T {
+  return maskConfig(value, true);
+}
+
+function maskConfig<T>(value: T, display: boolean): T {
   const walk = (v: unknown, key?: string): unknown => {
+    // A webhook's path can itself be private. Unlike editable GET → PUT, diff
+    // output needs no placeholder matching across changed identities or lists.
+    if (display && typeof v === 'string' && key && /^(jwtSecret|webhook)$/i.test(key)) return REDACTED;
     if (key !== undefined && SECRET_KEYS.test(key)) {
       if (typeof v === 'string') return REDACTED;
       if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? REDACTED : walk(x)));
@@ -77,8 +89,8 @@ const stable = (v: unknown): string =>
 
 /** Structural diff: one entry per changed top-level section, per server (by id) and per changed server field. */
 export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<GatewayConfig>, opts: { redact?: boolean } = {}): ConfigChange[] {
-  const red = (v: unknown) => (opts.redact === false ? v : redactConfig(v));
-  const rk = (k: string, v: unknown) => (opts.redact === false ? v : (redactConfig({ [k]: v }) as Record<string, unknown>)[k]);
+  const red = (v: unknown) => (opts.redact === false ? v : redactDiffDisplay(v));
+  const rk = (k: string, v: unknown) => (opts.redact === false ? v : (redactDiffDisplay({ [k]: v }) as Record<string, unknown>)[k]);
   const out: ConfigChange[] = [];
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !IGNORED.has(k)).sort();
   for (const k of keys) {

@@ -91,3 +91,33 @@ it('keeps refused schema versions and disabled admin writes fail-closed', async 
   expect(blocked.err).toContain('403');
   expect(gw.generation.id).toBe(generation);
 }, 60_000);
+
+it('masks budget reports without replacing or rebinding values on apply', async () => {
+  const { gw, operator, base, run, save } = await setup();
+  const generation = gw.generation.id;
+  const calendar = { name: 'calendar', period: 'day', limit: 1, webhook: 'https://hooks.invalid/fixture-only-calendar' };
+  const preview = await run(operator, 'apply', '-c', save('calendar', { ...base, costs: { budgets: [calendar] } }), '--dry-run');
+  expect(preview.code).toBe(0);
+  expect(preview.out + preview.err).not.toContain('fixture-only-');
+  expect(JSON.parse(preview.out)).toMatchObject({
+    applied: false, dryRun: true, changes: [{ path: 'costs', after: { budgets: [{ webhook: '<redacted>' }] } }],
+  });
+  expect(gw.generation.id).toBe(generation);
+
+  const budget = (name: string) => ({ name, metric: 'cost', limit: 2, webhook: 'https://hooks.invalid/fixture-only-' + name });
+  const a = budget('first'), b = budget('second');
+  for (const budgets of [[a, b], [b, a]]) {
+    const file = save('limits-' + budgets[0]!.name, {
+      ...base, features: { ...base.features, realtimeBudgets: { budgets } },
+    });
+    const result = await run(operator, 'apply', '-c', file);
+    expect(result.code).toBe(0);
+    expect(result.out + result.err).not.toContain('fixture-only-');
+    expect(JSON.parse(result.out)).toMatchObject({
+      applied: true, changes: [{ path: 'features', after: { realtimeBudgets: {
+        budgets: budgets.map(({ name }) => ({ name, webhook: '<redacted>' })),
+      } } }],
+    });
+    expect(gw.generation.config.realtimeBudgets?.budgets).toMatchObject(budgets);
+  }
+}, 105_000);
