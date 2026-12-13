@@ -1,4 +1,4 @@
-// Real NTFS + separate processes, no Provider credentials, databases, or CLI.
+// Real NTFS + separate processes, disposable fixtures only; no Provider credentials or Gateway.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -7,30 +7,34 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
 
 assert.equal(process.platform, 'win32', 'the writer qualification requires native Windows');
 const executable = process.argv[2];
 assert.ok(executable && isAbsolute(executable), 'pass the freshly built native helper by absolute path');
 const options = { timeout: 10_000, maxBuffer: 8_192, windowsHide: true, encoding: 'utf8' };
 
-function call(cwd, mode, accepted) {
+function call(cwd, mode, accepted, expectedFailure) {
   const result = spawnSync(executable, [mode], { ...options, cwd });
   assert.ifError(result.error);
-  assert.equal(result.status, accepted ? 0 : 1, mode);
+  const stderr = result.stderr.trim().replaceAll('\r\n', '\n');
+  const label = stderr.match(/^SQLite (database|journal) check failed: [a-z-]+(?=\n)/)?.[0];
+  assert.equal(result.status, accepted ? 0 : 1, label ?? mode);
   assert.equal(result.stdout, '');
-  assert.equal(result.stderr.trim(), accepted ? '' : 'Windows writer qualification unavailable');
+  const reason = expectedFailure ? 'SQLite ' + expectedFailure + '\n' : '';
+  assert.equal(stderr, accepted ? '' : reason + 'Windows writer qualification unavailable');
 }
 
 function extraReadGrant(target) {
   // Explicit read access for the local Administrators group on a disposable,
-  // empty test object. A widened ACL is rejected even when still owner-readable.
+  // non-sensitive test object. A widened ACL is rejected even when still owner-readable.
   const tool = join(process.env.SystemRoot, 'System32', 'icacls.exe');
   const result = spawnSync(tool, [target, '/grant', '*S-1-5-32-544:R'], options);
   assert.ifError(result.error);
   assert.equal(result.status, 0, 'could not create widened-ACL test fixture');
 }
 
-async function compete(cwd) {
+async function compete(cwd, whileHeld) {
   const writer = spawn(executable, ['hold'], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = once(writer, 'close');
   try {
@@ -40,6 +44,10 @@ async function compete(cwd) {
     ]);
     assert.equal(ready.toString(), '1');
     call(cwd, 'probe', false);
+    if (whileHeld) {
+      whileHeld();
+      call(cwd, 'probe', false);
+    }
     assert.equal(writer.exitCode, null, 'the original holder must remain live');
   } finally {
     writer.kill('SIGKILL');
@@ -98,3 +106,77 @@ try {
   rmSync(other, { force: true, recursive: true });
 }
 console.log('NTFS experiment: owner-only ACLs, lock contention, exit recovery and path rejection passed.');
+
+// Predict default ownership independently of the inspector's result. The
+// native profile still rejects group ownership, even for an elevated caller.
+function defaultsToUser(root) {
+  const result = spawnSync(executable, ['owner-profile'], { ...options, cwd: root });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout.trim(), /^(user|group)$/);
+  return result.stdout.trim() === 'user';
+}
+
+const automatic = mkdtempSync(join(tmpdir(), 'sigilrail-default-creator-'));
+try {
+  call(automatic, 'init', true);
+  const user = defaultsToUser(automatic);
+  await compete(automatic, () => {
+    qualifyJournal(join(automatic, 'model-store'), () => {
+      call(automatic, 'inspect-db', user, user ? undefined : 'database check failed: group-owner');
+      call(automatic, 'inspect-live', user, user ? undefined : 'database check failed: group-owner');
+    });
+  });
+  console.log(user ? 'NTFS: default database owner verified.' : 'NTFS: group-owned default database rejected.');
+} finally {
+  rmSync(automatic, { force: true, recursive: true, maxRetries: 3 });
+}
+
+// The database has an explicit per-user owner. Only the middle transaction
+// gets a pre-created journal. The other two must observe default VFS behavior.
+const root = mkdtempSync(join(tmpdir(), 'sigilrail-live-journal-'));
+try {
+  call(root, 'init', true);
+  call(root, 'inspect-db', false, 'database check failed: metadata');
+  const user = defaultsToUser(root);
+  let observations = 0;
+  await compete(root, () => {
+    qualifyJournal(join(root, 'model-store'), () => {
+      call(root, 'inspect-db', true);
+      call(root, 'inspect-live', user, user ? undefined : 'journal check failed: group-owner');
+      observations++;
+    }, {
+      createDatabase() {
+        call(root, 'create-db', true);
+        call(root, 'create-db', false);
+      },
+      createJournal() {
+        call(root, 'create-journal', true);
+        call(root, 'create-journal', false);
+      },
+      inspectPrepared(journal) {
+        call(root, 'inspect-live', true);
+        extraReadGrant(journal);
+        call(root, 'inspect-db', true);
+        call(root, 'inspect-live', false, 'journal check failed: grant-count');
+        const tool = join(process.env.SystemRoot, 'System32', 'icacls.exe');
+        const restored = spawnSync(tool, [journal, '/remove:g', '*S-1-5-32-544'], options);
+        assert.ifError(restored.error);
+        assert.equal(restored.status, 0, 'could not undo temporary journal grant');
+        call(root, 'inspect-live', true);
+      },
+    });
+  });
+  assert.equal(observations, 2);
+  call(root, 'probe', true);
+  call(root, 'inspect-db', true);
+  call(root, 'inspect-live', false, 'journal check failed: metadata');
+  extraReadGrant(join(root, 'model-store', 'fixture.sqlite'));
+  call(root, 'inspect-db', false, 'database check failed: grant-count');
+  console.log('NTFS: explicitly owned live database and prepared journal passed ACL controls.');
+  console.log(user ? 'NTFS: SQLite-created and recreated journal owner/ACL checks passed.'
+    : 'NTFS: group-owned SQLite-created and recreated journals rejected; automatic storage unsupported.');
+} finally {
+  rmSync(root, { force: true, recursive: true, maxRetries: 3 });
+}

@@ -27,7 +27,19 @@ export function urlHasSecret(raw: string): boolean {
 
 /** Deep copy with secrets replaced by `<redacted>`. */
 export function redactConfig<T>(value: T): T {
+  return maskConfig(value, false);
+}
+
+/** Display only. Never feed this projection to restoreRedacted, validation or apply. */
+export function redactDiffDisplay<T>(value: T): T {
+  return maskConfig(value, true);
+}
+
+function maskConfig<T>(value: T, display: boolean): T {
   const walk = (v: unknown, key?: string): unknown => {
+    // A webhook's path can itself be private. Unlike editable GET → PUT, diff
+    // output needs no placeholder matching across changed identities or lists.
+    if (display && typeof v === 'string' && key && /^(jwtSecret|webhook)$/i.test(key)) return REDACTED;
     if (key !== undefined && SECRET_KEYS.test(key)) {
       if (typeof v === 'string') return REDACTED;
       if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? REDACTED : walk(x)));
@@ -75,10 +87,15 @@ const IGNORED = new Set(['configDir', 'deprecations']);
 const stable = (v: unknown): string =>
   JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
 
+/* The Model Hub preview has no live handoff between its dispatch controls and tool costs. */
+export function modelHubCostPolicyChanged(before: Partial<GatewayConfig>, after: Partial<GatewayConfig>): boolean {
+  return !!(before.modelHub || after.modelHub) && stable(before.costs) !== stable(after.costs);
+}
+
 /** Structural diff: one entry per changed top-level section, per server (by id) and per changed server field. */
 export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<GatewayConfig>, opts: { redact?: boolean } = {}): ConfigChange[] {
-  const red = (v: unknown) => (opts.redact === false ? v : redactConfig(v));
-  const rk = (k: string, v: unknown) => (opts.redact === false ? v : (redactConfig({ [k]: v }) as Record<string, unknown>)[k]);
+  const red = (v: unknown) => (opts.redact === false ? v : redactDiffDisplay(v));
+  const rk = (k: string, v: unknown) => (opts.redact === false ? v : (redactDiffDisplay({ [k]: v }) as Record<string, unknown>)[k]);
   const out: ConfigChange[] = [];
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !IGNORED.has(k)).sort();
   for (const k of keys) {
@@ -105,7 +122,7 @@ export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<Gatew
     }
     if (stable(a) === stable(b)) continue;
     const ch: ConfigChange = { path: k, change: a === undefined ? 'added' : b === undefined ? 'removed' : 'changed', before: rk(k, a), after: rk(k, b) };
-    if (RESTART_KEYS.has(k)) ch.restart = true;
+    if (RESTART_KEYS.has(k) || (k === 'costs' && modelHubCostPolicyChanged(before, after))) ch.restart = true;
     out.push(ch);
   }
   return out;
