@@ -108,11 +108,10 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
           if (typeof row.id !== 'string' || !row.id.trim()) throw Error();
           id = actualTextModel(row.id);
         }
-        // Do not echo provider response fields or any ID containing this slot's credential.
-        // A nonempty ID outside the preview grammar is not evidence that the catalog was empty.
-        // Propagate the gap across later pages, without publishing the unsupported ID.
-        if (!id) complete = false;
-        else if (!id.includes(secret)) models.add(id);
+        // Omitted IDs always make the inventory partial, even across pages.
+        // Never echo a credential or distinguish redaction from an unsupported ID.
+        if (!id || id.includes(secret)) complete = false;
+        else models.add(id);
       }
 
       if (provider === 'anthropic') {

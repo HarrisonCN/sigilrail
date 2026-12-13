@@ -32,11 +32,33 @@ describe('fixed vendor model discovery adapters', () => {
       {object:'model', id:'listed-v1'},
     ] }));
     expect(await discoverProviderModels(provider, secret, new AbortController().signal, () => false))
-      .toEqual({status:'listed', models:['listed-v1'], complete:true});
+      .toEqual({status:'listed', models:['listed-v1'], complete:false});
     expect(fetch).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({
       method:'GET', redirect:'manual', headers:{authorization:'Bearer '+secret,accept:'application/json'},
     }));
     expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty('body');
+  });
+
+  it('distinguishes an entirely suppressed catalog from a verified empty list without disclosing why', async () => {
+    const reply = vi.spyOn(globalThis, 'fetch');
+    const discover = () => discoverProviderModels('deepseek', secret, new AbortController().signal, () => false);
+    reply.mockResolvedValueOnce(json({object:'list', data:[
+      {object:'model',id:secret}, {object:'model',id:'prefix-'+secret+'-suffix'},
+    ]}));
+    expect(await discover()).toEqual({status:'listed',models:[],complete:false});
+    reply.mockResolvedValueOnce(json({object:'list',data:[]}));
+    expect(await discover()).toEqual({status:'listed',models:[],complete:true});
+    reply.mockResolvedValueOnce(json({object:'list',data:Array(2).fill({object:'model',id:'same-id'})}));
+    expect(await discover()).toEqual({status:'listed',models:['same-id'],complete:true});
+  });
+
+  it('retains the partial signal across a suppressed first Gemini page without exposing the omitted ID', async () => {
+    const reply = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({models:[{name:'models/hidden-'+secret}],nextPageToken:'next'}))
+      .mockResolvedValueOnce(json({models:[{name:'models/gemini-b'}]}));
+    expect(await discoverProviderModels('gemini',secret,new AbortController().signal,()=>true))
+      .toEqual({status:'listed',models:['gemini-b'],complete:false});
+    expect(reply).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -170,7 +192,7 @@ describe('Gateway catalog discovery', () => {
       const observed = await refreshed.json();
       expect(observed.expiresInMs).toBeGreaterThan(0);
       expect(observed.expiresInMs).toBeLessThanOrEqual(5000);
-      expect(observed).toMatchObject({status:'listed',complete:true,total:2,
+      expect(observed).toMatchObject({status:'listed',complete:false,total:2,
         models:[{id:'unconfigured-model',configuredForGateway:false},{id:'authorized-model',configuredForGateway:true}]});
       expect(await (await realFetch(endpoint+'?offset=0&limit=1&search=unconfigured',{headers:headers()})).json())
         .toMatchObject({total:1,nextOffset:null,models:[{id:'unconfigured-model'}]});
@@ -199,13 +221,21 @@ describe('Gateway catalog discovery', () => {
       expect(JSON.stringify(partial)).not.toContain('unsupported/id');
       expect(await (await realFetch(endpoint+'?search=unsupported',{headers:headers()})).json())
         .toMatchObject({status:'listed',complete:false,total:0,models:[]});
+      rows = [{object:'model',id:'prefix-rotated-fixture-credential'}];
+      const withheld = await (await realFetch(endpoint,{headers:headers(),method:'POST'})).json();
+      expect(withheld).toMatchObject({status:'listed',complete:false,total:0,models:[]});
+      expect(withheld).not.toHaveProperty('reason');
+      expect(JSON.stringify(withheld)).not.toContain('rotated-fixture-credential');
+      expect(await (await realFetch(endpoint,{headers:headers()})).json()).toEqual({
+        ...withheld, expiresInMs: expect.any(Number),
+      });
       rows = [{object:'model',id:'authorized-model'}, {object:'model'}];
       const invalid = await realFetch(endpoint,{headers:headers(),method:'POST'});
       expect(invalid.status).toBe(502);
       expect(await invalid.json()).toEqual({error:'provider-discovery-unavailable',reason:'invalid-response'});
       expect(await (await realFetch(endpoint,{headers:headers()})).json())
         .toMatchObject({status:'unchecked',complete:null,models:[]});
-      expect(seen.slice(1)).toEqual(Array(2).fill({url:'/models',method:'GET',auth:'Bearer rotated-fixture-credential'}));
+      expect(seen.slice(1)).toEqual(Array(3).fill({url:'/models',method:'GET',auth:'Bearer rotated-fixture-credential'}));
     } finally {
       await gateway?.stop();
       if (fixture.listening) await new Promise<void>(resolve => {
