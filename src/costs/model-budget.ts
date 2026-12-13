@@ -1,5 +1,5 @@
 /** Durable, bounded local Model Hub budget accounting. Not a provider invoice. */
-import { createHmac, createSecretKey, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, createSecretKey, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
@@ -24,7 +24,10 @@ const rowSchema = z.object({
   mismatch: mismatchReason.nullable(),
   // Opt-in row extension. Legacy strict readers reject rather than settle a bound row by amount.
   textQuoteV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // Absent on legacy text holds. No persisted row can recreate a live permit.
+  textPolicyV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).strict().refine(row => new Set(row.scopes).size===row.scopes.length &&
+  (row.textPolicyV1===undefined || row.textQuoteV1!==undefined) &&
   (row.phase==='mismatch') === (row.mismatch!==null) &&
   ((row.phase==='settled' || row.phase==='overrun') === (row.actual!==null)) &&
   (row.actual===null || (row.phase==='overrun') === (BigInt(row.actual)>BigInt(row.maximum))));
@@ -58,6 +61,20 @@ export type TextBudgetTerms = {
   /** Inclusive upper bounds for all billable tokens; null if either cannot be guaranteed. */
   ceiling:{inputTokens:number; outputTokens:number}|null;
 };
+/** Trusted in-process lookup of an active attempt, not a wire format or a policy verifier.
+ * The owner must use independent, current authorization and adapter state, returning
+ * null on revocation, cancellation or uncertainty. Synchronous, bounded, no I/O or
+ * re-entry: this runs inside both SQLite write transactions. */
+export type ReadTextBudgetPolicy = (attemptId:string) => Readonly<{
+  attemptId:string;
+  actor:string;
+  revision:string;
+  observedAt:number;
+  expiresAt:number;
+  terms:TextBudgetTerms;
+  scopes:readonly ModelBudgetScope[];
+}> | null;
+type TextGuard = {digest:string; reservedAt:number; observedAt:number; expiresAt:number; monotonicEnd:number};
 export type TextBudgetObservation = {
   /** The trusted adapter must correlate one provider observation with this server-created attempt. */
   attemptId:string;
@@ -68,11 +85,22 @@ export type TextBudgetObservation = {
 };
 type Settlement = bigint|null|{mismatch:ModelBudgetMismatch};
 type SettlementResult = 'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'conflict';
-type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'};
+type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'|'policy'};
 export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string};
 const unavailable = () => new Error('Model Budget store unavailable');
 const validAmount = (v: bigint) => typeof v==='bigint' && v>=0n && v<=MAX_MODEL_MONEY;
 const DAY = 86_400_000;
+const permitLifetime = 30_000;
+
+// Scope order is significant: changes refuse rather than inferring equivalent policies.
+function scopeBinding(scopes:readonly ModelBudgetScope[]):string|null {
+  if(!Array.isArray(scopes) || scopes.length<1 || scopes.length>4 ||
+    scopes.some((s:ModelBudgetScope)=>!scopeId.safeParse(s.id).success || !Array.isArray(s.limits) || s.limits.length>4 ||
+      new Set(s.limits.map(l=>l.period)).size!==s.limits.length ||
+      s.limits.some(l=>!periods.includes(l.period) || (l.mode!=='hard' && l.mode!=='soft') || !validAmount(l.maximum))) ||
+    new Set(scopes.map(s=>s.id)).size!==scopes.length || scopes.every(s=>s.limits.length===0)) return null;
+  return JSON.stringify(scopes.map((s:ModelBudgetScope)=>[s.id,s.limits.map(l=>[l.period,l.mode,String(l.maximum)])]));
+}
 
 function startOf(now:number, period:ModelBudgetPeriod):number {
   if(period==='lifetime') return 0;
@@ -103,9 +131,11 @@ function occupied(row:Row):bigint {
 export class ModelBudgetStore {
   #secret: KeyObject | undefined;
   private constructor(private readonly options:Readonly<ModelBudgetStoreOptions>,private readonly db:SqliteDatabase,
-    key:KeyObject,private readonly check:()=>void,private readonly clock:()=>number) {this.#secret=key;}
+    key:KeyObject,private readonly check:()=>void,private readonly clock:()=>number,
+    private readonly readPolicy?:ReadTextBudgetPolicy) {this.#secret=key;}
 
-  static open(input:ModelBudgetStoreOptions, initialize=false, clock:()=>number=Date.now):ModelBudgetStore {
+  static open(input:ModelBudgetStoreOptions, initialize=false, clock:()=>number=Date.now,
+    readPolicy?:ReadTextBudgetPolicy):ModelBudgetStore {
     const {file:pathname,storeId,integrityKeyEnv,currency}=input;
     const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency});
     if(!scopeId.safeParse(options.storeId).success || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(options.integrityKeyEnv) ||
@@ -133,7 +163,7 @@ export class ModelBudgetStore {
       const pageSize=Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
       if(!Number.isSafeInteger(pageSize)||pageSize<512||pageSize>65536) throw unavailable();
       db.exec('PRAGMA max_page_count = '+Math.floor(diskBudget/pageSize));
-      const store=new ModelBudgetStore(options,db,key,check,clock);
+      const store=new ModelBudgetStore(options,db,key,check,clock,readPolicy);
       store.#transaction(() => {
         if(initialize) {
           const body='{"floor":0,"rows":[]}';
@@ -192,13 +222,35 @@ export class ModelBudgetStore {
     return quoteTextPrice(terms.price, {provider:terms.provider, model:terms.model, currency:this.currency}, terms.ceiling, now);
   }
 
+  #active(id:string) {
+    try {return this.readPolicy?.(id) ?? null;}
+    catch {return null;} // Unavailable policy must never become authorization.
+  }
+
+  #binding(id:string, active:ReturnType<ReadTextBudgetPolicy>, now:number, started:number, reservedAt=now) {
+    if(!active || active.attemptId!==id || !scopeId.safeParse(active.actor).success ||
+      !scopeId.safeParse(active.revision).success || !millis.safeParse(active.observedAt).success ||
+      !millis.safeParse(active.expiresAt).success || active.observedAt>now || active.expiresAt<=now ||
+      active.expiresAt-active.observedAt>permitLifetime) return;
+    const scopes=scopeBinding(active.scopes);
+    if(!scopes || !active.scopes.some(s=>s.id===active.actor)) return;
+    const quote=this.#quote(active.terms,now);
+    if(!quote) return;
+    const digest=createHash('sha256').update(JSON.stringify([
+      'sigilrail:model-budget:text-policy:v1',id,reservedAt,active.actor,active.revision,scopes,quote.commitment,
+    ])).digest('hex');
+    const expiresAt=Math.min(active.expiresAt,quote.expiresAt);
+    const guard:TextGuard={digest,reservedAt,observedAt:active.observedAt,expiresAt,monotonicEnd:started+(expiresAt-now)};
+    return {guard,quote,scopes};
+  }
+
   reserve(id:string, maximum:bigint, scopes:readonly ModelBudgetScope[], expiresAt?:number):ModelBudgetReservation {
     if(!validAmount(maximum) || (expiresAt!==undefined && !millis.safeParse(expiresAt).success))
       throw new Error('Invalid model budget reservation');
     return this.#reserve(id,scopes,{maximum,expiresAt});
   }
 
-  /** Quote and reserve in a single transaction, using its current time and the store's currency. */
+  /** Quote and reserve against an independently resolved current text policy. */
   reserveText(id:string, terms:TextBudgetTerms, scopes:readonly ModelBudgetScope[]):TextReservation {
     return this.#reserve(id,scopes,{terms});
   }
@@ -206,22 +258,31 @@ export class ModelBudgetStore {
   #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{maximum:bigint; expiresAt?:number}):ModelBudgetReservation;
   #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{terms:TextBudgetTerms}):TextReservation;
   #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{maximum:bigint; expiresAt?:number}|{terms:TextBudgetTerms}):TextReservation {
-    if(!attemptId.safeParse(id).success || scopes.length<1 || scopes.length>4 ||
-      scopes.some(s=>!scopeId.safeParse(s.id).success || s.limits.length>4 ||
-        new Set(s.limits.map(l=>l.period)).size!==s.limits.length ||
-        s.limits.some(l=>!periods.includes(l.period) || (l.mode!=='hard' && l.mode!=='soft') || !validAmount(l.maximum))) ||
-      new Set(scopes.map(s=>s.id)).size!==scopes.length || scopes.every(s=>s.limits.length===0)) throw new Error('Invalid model budget reservation');
+    const requestedScopes=scopeBinding(scopes);
+    if(!attemptId.safeParse(id).success || !requestedScopes) throw new Error('Invalid model budget reservation');
     return this.#transaction(()=>{
       const s=this.#read();
       if(s.rows.some(r=>r.id===id)) return {kind:'duplicate'};
       if(quarantined(s)) return {kind:'denied',reason:s.rows.some(r=>r.phase==='mismatch')?'mismatch':'overrun'};
       if(s.rows.length>=maxEntries) return {kind:'denied',reason:'capacity'};
+      const started=performance.now();
+      const active='terms' in request ? this.#active(id) : null;
       const now=millis.parse(this.clock());
       if(now<s.floor) throw unavailable();
       const quote='terms' in request ? this.#quote(request.terms,now) : request;
       if(!quote) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
         return {kind:'denied',reason:'unpriced'};
+      }
+      let guard:TextGuard|undefined;
+      if('commitment' in quote) {
+        const current=this.#binding(id,active,now,started);
+        if(!current || current.quote.commitment!==quote.commitment || current.scopes!==requestedScopes ||
+          scopeBinding(scopes)!==requestedScopes || performance.now()>=current.guard.monotonicEnd) {
+          if(now>s.floor) {s.floor=now;this.#write(s);}
+          return {kind:'denied',reason:'policy'};
+        }
+        guard=current.guard;
       }
       const {maximum,expiresAt}=quote;
       if(expiresAt!==undefined && now>=expiresAt) {
@@ -249,16 +310,16 @@ export class ModelBudgetStore {
       }
       s.floor=now;
       s.rows.push({id,at:now,scopes:scopes.map(x=>x.id),maximum:String(maximum),phase:'reserved',actual:null,mismatch:null,
-        ...('commitment' in quote ? {textQuoteV1:quote.commitment} : {})});
+        ...('commitment' in quote ? {textQuoteV1:quote.commitment,textPolicyV1:guard!.digest} : {})});
       this.#write(s);
       let attempted=false;
       return {kind:'admitted',warnings,permit:Object.freeze({
         markDispatch:()=>{
           if(attempted) return false;
           attempted=true;
-          return this.#markDispatch(id,expiresAt);
+          return this.#markDispatch(id,expiresAt,guard);
         },
-        cancelBeforeDispatch:()=>this.#cancelBeforeDispatch(id),
+        cancelBeforeDispatch:()=>this.#cancelBeforeDispatch(id,guard),
       })};
     });
   }
@@ -267,11 +328,23 @@ export class ModelBudgetStore {
    * Commits the point of no refund. Call only on the reservation returned to the original request,
    * immediately before dispatch; duplicate/recovered requests must not enter this method.
    */
-  #markDispatch(id:string,expiresAt?:number):boolean {
+  #markDispatch(id:string,expiresAt?:number,guard?:TextGuard):boolean {
     return this.#transaction(()=>{
-      const s=this.#read(), now=millis.parse(this.clock()), row=s.rows.find(r=>r.id===id);
+      const s=this.#read(), row=s.rows.find(r=>r.id===id);
+      // Resolve by server attempt, not by echoing the original terms. Sample wall
+      // time after the read. A renewal can never extend the original permit.
+      const started=performance.now();
+      const active=guard && row?.phase==='reserved' ? this.#active(id) : null;
+      const now=millis.parse(this.clock());
       if(now<s.floor) throw unavailable();
-      if(row?.phase!=='reserved' || quarantined(s) || now-row.at>30_000 || (expiresAt!==undefined && now>=expiresAt) ||
+      const current=this.#binding(id,active,now,started,row?.at);
+      const matched=guard
+        ? current && row?.at===guard.reservedAt && row.textPolicyV1===guard.digest && current.guard.digest===guard.digest &&
+          row.textQuoteV1===current.quote.commitment && BigInt(row.maximum)===current.quote.maximum &&
+          current.guard.observedAt>=guard.observedAt && now<guard.expiresAt &&
+          performance.now()<Math.min(current.guard.monotonicEnd,guard.monotonicEnd)
+        : row?.textQuoteV1===undefined;
+      if(!matched || row?.phase!=='reserved' || quarantined(s) || now-row.at>permitLifetime || (expiresAt!==undefined && now>=expiresAt) ||
         periods.some(period=>period!=='lifetime' && startOf(row.at,period)!==startOf(now,period))) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
         return false;
@@ -284,10 +357,11 @@ export class ModelBudgetStore {
   }
 
   /** Only a reservation that never committed dispatch can be released without provider usage. */
-  #cancelBeforeDispatch(id:string):boolean {
+  #cancelBeforeDispatch(id:string,guard?:TextGuard):boolean {
     return this.#transaction(()=>{
       const s=this.#read(), row=s.rows.find(r=>r.id===id);
-      if(row?.phase!=='reserved') return false;
+      if(row?.phase!=='reserved' || row.textPolicyV1!==guard?.digest || (guard && row.at!==guard.reservedAt) ||
+        (!guard && row.textQuoteV1!==undefined)) return false;
       row.phase='cancelled';this.#write(s);return true;
     });
   }
