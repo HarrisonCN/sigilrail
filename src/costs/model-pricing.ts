@@ -60,6 +60,25 @@ function compute(parts: ReadonlyArray<readonly [number,bigint]>): bigint | null 
   return cost <= MAX_MODEL_MONEY ? cost : null;
 }
 
+// These are count relationships only. A complete partition says nothing
+// about the applicable schedule, enforceable ceilings or billable outcome.
+function alignedTotals(i:number,o:number,t:number|null,c:number|null,read:number|null) {
+  return t===i+o && c===read;
+}
+function validSubsets(i:number,o:number,c:number|null,w:number|null,r:number|null) {
+  return (c===null || count(c)) && (w===null || count(w)) && (r===null || count(r)) &&
+    (c??0)+(w??0)<=i && (r??0)<=o;
+}
+
+export function textTokenBreakdown(usage:TokenCounts):'unclassifiedCounts' | 'missingInputDetail' |
+  'missingOutputDetail' | 'missingBothDetails' | 'allClassesReported' {
+  const {inputTokens:i,outputTokens:o,totalTokens:t,cachedInputTokens:c,cacheReadTokens:read,
+    cacheWriteTokens:w,reasoningTokens:r}=usage;
+  if (!count(i) || !count(o) || !alignedTotals(i,o,t,c,read) || !validSubsets(i,o,c,w,r)) return 'unclassifiedCounts';
+  if (c===null || w===null) return r===null ? 'missingBothDetails' : 'missingInputDetail';
+  return r===null ? 'missingOutputDetail' : 'allClassesReported';
+}
+
 type Usage = {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -124,10 +143,8 @@ export function quoteTextPrice(price: TextPrice, target: {provider:string; model
     function evaluate(usage: Usage):TextPriceEvaluation {
       const {inputTokens:i, outputTokens:o, cachedInputTokens:c, cacheWriteInputTokens:w, reasoningTokens:r} = usage;
       if (above(i,maxInput) || above(o,maxOutput)) return {kind:'mismatch',reason:'ceiling-exceeded'};
-      if (!count(i) || !count(o) || (c!==null&&!count(c)) ||
-        (w!==null&&!count(w)) || (r!==null&&!count(r))) return {kind:'unknown'};
+      if (!count(i) || !count(o) || !validSubsets(i,o,c,w,r)) return {kind:'unknown'};
       if (((c===null || w===null) && !(input===cached && input===write)) || (r===null && output!==reasoning)) return {kind:'unknown'};
-      if ((c??0)+(w??0)>i || (r??0)>o) return {kind:'unknown'};
       const actual=compute([[i-(c??0)-(w??0),input],[c??0,cached],[w??0,write],[o-(r??0),output],[r??0,reasoning]]);
       return actual===null ? {kind:'mismatch',reason:'ceiling-exceeded'} : {kind:'priced',actual};
     }
@@ -141,7 +158,7 @@ export function quoteTextPrice(price: TextPrice, target: {provider:string; model
           return {kind:'mismatch',reason:'ceiling-exceeded'};
         }
         // cacheRead and cachedInput are aliases in the Model Hub adapters, never additive.
-        if (!count(i) || !count(o) || t!==i+o || c!==read) return {kind:'unknown'};
+        if (!count(i) || !count(o) || !alignedTotals(i,o,t,c,read)) return {kind:'unknown'};
         return evaluate({inputTokens:i, outputTokens:o, cachedInputTokens:c, cacheWriteInputTokens:w, reasoningTokens:r});
       },
     });

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadSqlite } from '../src/monitor/audit.js';
 import { normalizeTokenUsage } from '../src/observability/token-normalize.js';
 import { ModelBudgetStore, type ModelBudgetScope, type TextBudgetObservation, type TextBudgetTerms } from '../src/costs/model-budget.js';
-import { parseModelMoney, quoteTextPrice, type TextPrice } from '../src/costs/model-pricing.js';
+import { parseModelMoney, quoteTextPrice, textTokenBreakdown, type TextPrice } from '../src/costs/model-pricing.js';
 
 // Test-only schedule and ceilings. No current live adapter is asserted to enforce these bounds.
 const start = Date.parse('2026-12-10T12:00Z');
@@ -28,6 +28,24 @@ const held = parseModelMoney('0.01');
 const actual = parseModelMoney('0.00402');
 
 describe('exact local text quote binding',()=>{
+  it('matches the observed breakdown to the class detail required by each flat rate schedule',()=>{
+    for (const flatInput of [false,true]) for (const flatOutput of [false,true]) {
+      const rates={...price.rates};
+      if (flatInput) rates.cachedInput=rates.cacheWriteInput=rates.input;
+      if (flatOutput) rates.reasoningOutput=rates.output;
+      const quote=quoteTextPrice({...price,rates},target,ceiling,start)!;
+      for (const cached of [null,0,100,701]) for (const write of [null,0,200,650])
+        for (const reasoning of [null,0,250,501]) {
+          const observation={...counts,cachedInputTokens:cached,cacheReadTokens:cached,
+            cacheWriteTokens:write,reasoningTokens:reasoning};
+          const evidence=textTokenBreakdown(observation);
+          const supported=evidence==='allClassesReported' || (flatInput && evidence==='missingInputDetail') ||
+            (flatOutput && evidence==='missingOutputDetail') || (flatInput && flatOutput && evidence==='missingBothDetails');
+          expect(quote.evaluateCounts(observation).kind).toBe(supported?'priced':'unknown');
+        }
+    }
+  });
+
   it('uses a stable, value-based commitment and refuses unsupported price components',()=>{
     const quote=quoteTextPrice(price,target,ceiling,start)!;
     expect(quote.maximum).toBe(held);

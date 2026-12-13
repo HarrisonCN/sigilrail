@@ -95,7 +95,18 @@ it('records each real dispatch once for native, SDK and SI Key, with private att
   expect((await (await read(bearer,'?tenant=alpha')).json()).events).toEqual([]);
   expect((await (await read(bearer,'',{origin:'https://not-the-local-gateway.test'})).json()).events).toEqual([]);
   expect((await read(apiKey)).status).toBe(401);
-  expect((await (await read(bearer,'/summary')).json()).totals.totalTokens).toBe(42);
+  const summary=await (await read(bearer,'/summary')).json();
+  expect(summary.totals.totalTokens).toBe(42);
+  expect(summary.modelHub.textUsageCoverage).toEqual({
+    notSuccessful:2,modelUnconfirmed:0,unclassifiedCounts:0,missingInputDetail:1,
+    missingOutputDetail:0,missingBothDetails:0,allClassesReported:0,
+  });
+  expect(summary.estimatedCost).toBeNull();
+  expect((await (await read(other,'/summary')).json()).modelHub.textUsageCoverage.notSuccessful).toBe(1);
+  expect(await (await read(bearer,'/summary?tenant=alpha')).json()).not.toHaveProperty('modelHub');
+  expect(await (await read(bearer,'/summary',{origin:'https://remote-client.invalid'})).json()).not.toHaveProperty('modelHub');
+  expect((await read(apiKey,'/summary')).status).toBe(401);
+  expect(effect).toBe(4);
   await gw!.stop(); gw=undefined;
   const db=new (loadSqlite()!.DatabaseSync)(usageFile,{readOnly:true});
   try {

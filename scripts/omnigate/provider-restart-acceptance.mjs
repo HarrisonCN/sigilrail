@@ -168,6 +168,12 @@ async function run(entry, executablePath) {
       assert.deepEqual([e.cost,e.currency], [null,null]);
     }
     assert.deepEqual((await request(manager, path, 200)).events, []);
+    // This fixture reports token counts but no modelVersion. The SDK alias
+    // must not stand in for the provider's actual model after a restart.
+    const summary = await request(issuer, path + '/summary', 200);
+    assert.equal(summary.modelHub.textUsageCoverage.modelUnconfirmed, ids.length);
+    assert.equal(summary.estimatedCost, null);
+    assert.equal((await request(manager, path + '/summary', 200)).modelHub, undefined);
     return events;
   }
   async function grantId() {

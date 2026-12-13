@@ -92,6 +92,8 @@ describe('Token Intelligence',()=>{
     expect((await submit('alpha-test','beta',sdk)).status).toBe(403);
     expect((await submit('ops-test','alpha',sdk)).status).toBe(403);
     expect((await submit('alpha-test','alpha',{...sdk,agentId:'key:bob'})).status).toBe(400);
+    expect((await submit('alpha-test','alpha',{...sdk,source:'model-hub'})).status).toBe(400);
+    expect((await submit('alpha-test','alpha',{...sdk,provenance:'Provider Reported'})).status).toBe(400);
     expect((await submit('alpha-test','alpha',{...sdk,prompt:secret})).status).toBe(400);
     expect((await submit('alpha-test','alpha',sdk)).status).toBe(201);
     expect((await submit('alpha-test','alpha',sdk)).status).toBe(200);
@@ -103,6 +105,8 @@ describe('Token Intelligence',()=>{
     const sum=await (await read('alpha-test')).json();
     expect(sum).toMatchObject({events:2,totals:{totalTokens:28},provenance:['Agent Reported']});
     expect(sum).not.toHaveProperty('localDropped');
+    expect(sum).not.toHaveProperty('modelHub');
+    expect(await (await read('ops-test')).json()).not.toHaveProperty('modelHub');
     const page=await (await read('alpha-test','/token-usage?limit=1')).json();
     expect(page.events[0]).toMatchObject({agentId:'key:alice',tenantId:'alpha'});
     expect((await (await read('alpha-test','/token-usage?limit=1&cursor='+page.nextCursor)).json()).nextCursor).toBeNull();
