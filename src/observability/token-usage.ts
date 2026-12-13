@@ -268,6 +268,34 @@ export class TokenUsageLedger {
   }
 }
 
+// Read-side only. Each grouping is a projection of the same observations,
+// never a set of additional charges. Keep a missing count distinct from zero.
+type HubSubtotal = {
+  key: string; events: number; complete: number; incomplete: number; unknown: number;
+  lastObservedAt: number; totals: Counts;
+};
+function addHubObservation(groups: Map<string, HubSubtotal>, key: string, event: TokenUsageEvent) {
+  let group = groups.get(key);
+  if (!group) {
+    group = {key, events:0, complete:0, incomplete:0, unknown:0, lastObservedAt:event.timestamp, totals:{...unknownCounts}};
+    groups.set(key,group);
+  }
+  group.events++;
+  group.lastObservedAt = Math.max(group.lastObservedAt,event.timestamp);
+  if (event.completeness === 'Complete') group.complete++;
+  else if (event.completeness === 'Incomplete') group.incomplete++;
+  else group.unknown++;
+  for (const field of tokenFields) {
+    const value = event[field];
+    if (value !== null) group.totals[field] = (group.totals[field] ?? 0) + value;
+  }
+}
+function topHubGroups(groups: Map<string, HubSubtotal>) {
+  const rows = [...groups.values()].sort((a,b) =>
+    (b.totals.totalTokens ?? -1) - (a.totals.totalTokens ?? -1) || a.key.localeCompare(b.key)).slice(0,25);
+  return {rows, omittedGroups:groups.size - rows.length};
+}
+
 export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) {
   const sums = Object.fromEntries(tokenFields.map(k=>[k,null])) as Counts;
   const breakdown = {agents:new Map<string,number|null>(),models:new Map<string,number|null>(),providers:new Map<string,number|null>(),sessions:new Map<string,number|null>()};
@@ -279,7 +307,15 @@ export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) 
   const provenance=new Set<string>();
   let complete=0, incomplete=0, unknown=0;
   const costs=new Map<string,number>();
+  const hub = range.tenant === undefined && range.modelHubIdentity ? {
+    siKeys:new Map<string,HubSubtotal>(), connections:new Map<string,HubSubtotal>(), surfaces:new Map<string,HubSubtotal>(),
+  } : undefined;
   for(const e of events) {
+    if (hub && e.source === 'model-hub' && e.gatewayIdentity === range.modelHubIdentity && e.tenantId === null) {
+      if (e.invocationSurface === 'si-key' && e.siKeyId) addHubObservation(hub.siKeys,e.siKeyId,e);
+      if (e.credentialConnection) addHubObservation(hub.connections,e.credentialConnection,e);
+      if (e.invocationSurface) addHubObservation(hub.surfaces,e.invocationSurface,e);
+    }
     for(const k of tokenFields) sums[k]=add(sums[k],e[k]);
     tally(breakdown.agents,e.agentId,e.totalTokens); tally(breakdown.models,e.actualModel??'(unknown)',e.totalTokens);
     tally(breakdown.providers,e.provider,e.totalTokens); tally(breakdown.sessions,e.sessionId??'(unknown)',e.totalTokens);
@@ -291,6 +327,9 @@ export function summarizeTokens(events: TokenUsageEvent[], range: TokenFilters) 
   }
   const top=(m:Map<string,number|null>)=>[...m].sort((a,b)=>(b[1]??-1)-(a[1]??-1)||a[0].localeCompare(b[0])).slice(0,25).map(([key,tokens])=>({key,tokens}));
   return {events:events.length,complete,incomplete,unknown,coverage:'bounded-observed-only' as const,totals:sums,
+    ...(hub && hub.surfaces.size ? {modelHub:{
+      siKeys:topHubGroups(hub.siKeys), connections:topHubGroups(hub.connections), surfaces:topHubGroups(hub.surfaces),
+    }} : {}),
     breakdown:{agents:top(breakdown.agents),models:top(breakdown.models),providers:top(breakdown.providers),sessions:top(breakdown.sessions)},
     buckets:[...points].sort((a,b)=>a[0]-b[0]).map(([start,tokens])=>({start,tokens})),
     estimatedCost:costs.size===1?[...costs.values()][0]!:null,currency:costs.size===1?[...costs.keys()][0]!:null,provenance:[...provenance].sort()};
