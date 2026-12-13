@@ -321,16 +321,24 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         : [];
     });
   };
-  router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
+  const canManageKeys = (req:Request) => {
+    const issuers = settings()?.universalKeys?.issuerClientIds;
+    return !!ctx.keys && !!issuers && canUse(req,issuers) &&
+      !req.get('Authorization')?.match(/^Bearer[ ]+sk-si-/i) && !req.get('x-api-key')?.startsWith('sk-si-');
+  };
+  // Read once against the caller's budget, then recheck current authority for
+  // both projections. The optional header selects response fields only.
+  router.get('/models', enabled, ctx.authenticate, access, rate, ctx.authenticate, access, (req, res) => {
     const models = catalog(req);
     if (!models.length) return void res.status(403).json({ error: 'model-access-denied' });
     res.vary('X-Sigilrail-Onboarding');
-    // Advertise the adapter's public catalog mode only on authorized rows.
-    // No credential lookup, connection details, inventory or SDK change.
+    // The issuer hint only describes this caller. The key routes independently
+    // check current authority and exact aliases, including at the actual write.
     if (req.get('X-Sigilrail-Onboarding') === '1') {
-      return void res.json({ models: models.map(row => ({ ...row,
-        catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual',
-      })) });
+      return void res.json({
+        ...(canManageKeys(req) ? { canPrepareKey: true } : {}),
+        models: models.map(row => ({ ...row, catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual' })),
+      });
     }
     res.json({ models });
   });
@@ -625,8 +633,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const grantSchema = module.keyGrant.extend({ttlSeconds:z.number().int().min(60).max(86_400)}).strict();
     const idSchema = z.uuid();
     const manage: RequestHandler = (req,res,next) => {
-      if (!settings()?.universalKeys || !canUse(req,settings()!.universalKeys!.issuerClientIds) ||
-          req.get('Authorization')?.match(/^Bearer[ ]+sk-si-/i) || req.get('x-api-key')?.startsWith('sk-si-')) {
+      if (!canManageKeys(req)) {
         return void res.status(403).json({error:'model-key-management-denied'});
       }
       if (Object.keys(req.query).length) return void res.status(400).json({error:'invalid-model-key-request'});
