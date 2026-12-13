@@ -14,6 +14,8 @@
 namespace {
 constexpr wchar_t kDir[] = L"model-store";
 constexpr wchar_t kLock[] = L"model-store\\writer.lock";
+constexpr wchar_t kDb[] = L"model-store\\fixture.sqlite";
+constexpr wchar_t kJournal[] = L"model-store\\fixture.sqlite-journal";
 constexpr DWORD kDirFlags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
 
 struct Handle {
@@ -27,7 +29,7 @@ struct Descriptor {
 
 // Directory and sentinel still require protected, explicit DACLs. SQLite's
 // own children may inherit only the same single account's full-control ACE.
-enum class Object { Directory, Sentinel, Database, Journal };
+enum class Object { Directory, EmptyFile, Database, Journal };
 bool private_handle(HANDLE handle, PSID expected, Object kind) {
   const bool directory = kind == Object::Directory;
   const bool sqlite = kind == Object::Database || kind == Object::Journal;
@@ -43,7 +45,7 @@ bool private_handle(HANDLE handle, PSID expected, Object kind) {
       (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
       ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory ||
       (!directory && (info.nNumberOfLinks != 1 || info.nFileSizeHigh))) return reject("metadata");
-  if (kind == Object::Sentinel && info.nFileSizeLow != 0) return false;
+  if (kind == Object::EmptyFile && info.nFileSizeLow != 0) return false;
   if (sqlite && (info.nFileSizeLow < 4096 ||
       info.nFileSizeLow > (kind == Object::Database ? 131072u : 262144u))) return reject("size");
 
@@ -86,7 +88,8 @@ bool new_object_acl(PSID user, bool directory, Descriptor& result) {
 bool run(std::string_view mode) {
   const bool create = mode == "init";
   const bool inspect = mode == "inspect-db" || mode == "inspect-live";
-  if (!create && !inspect && mode != "probe" && mode != "hold") return false;
+  const bool provision = mode == "create-db" || mode == "create-journal";
+  if (!create && !inspect && !provision && mode != "owner-profile" && mode != "probe" && mode != "hold") return false;
   // Only the driver selects the trusted working directory. No caller-supplied
   // file or relative path. Parent replacement and hostile ancestors are out of scope.
   Handle parent{CreateFileW(L".", FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -117,16 +120,39 @@ bool run(std::string_view mode) {
                                nullptr, OPEN_EXISTING, kDirFlags, nullptr)};
   if (!private_handle(directory.value, user, Object::Directory)) return false;
 
+  if (mode == "owner-profile") {
+    // Classify the expected creator *before* opening any SQLite files. Never
+    // change privileges, token ownership or the permissions of existing data.
+    alignas(TOKEN_OWNER) std::array<BYTE, sizeof(TOKEN_OWNER) + SECURITY_MAX_SID_SIZE> profile{};
+    if (!GetTokenInformation(token.value, TokenOwner, profile.data(),
+                             static_cast<DWORD>(profile.size()), &used)) return false;
+    const auto owner = reinterpret_cast<TOKEN_OWNER*>(profile.data())->Owner;
+    if (!owner || !IsValidSid(owner)) return false;
+    if (EqualSid(owner, user)) return std::puts("user") >= 0;
+    if (IsWellKnownSid(owner, WinBuiltinAdministratorsSid)) return std::puts("group") >= 0;
+    return false;
+  }
+
+  if (provision) {
+    // Positive control only. Never take ownership of an existing fixture.
+    Descriptor file_acl;
+    if (!new_object_acl(user, false, file_acl)) return false;
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), file_acl.value, FALSE};
+    Handle file{CreateFileW(mode == "create-db" ? kDb : kJournal, GENERIC_READ | GENERIC_WRITE, 0,
+                            &attributes, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    return private_handle(file.value, user, Object::EmptyFile);
+  }
+
   if (inspect) {
     // Metadata-only observer. The driver holds a distinct sentinel process;
     // these handles never confer writer ownership or authorize a transaction.
     constexpr DWORD access = FILE_READ_ATTRIBUTES | READ_CONTROL;
     constexpr DWORD shared = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    Handle db{CreateFileW(L"model-store\\fixture.sqlite", access, shared, nullptr,
+    Handle db{CreateFileW(kDb, access, shared, nullptr,
                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
     if (!private_handle(db.value, user, Object::Database)) return false;
     if (mode == "inspect-db") return true;
-    Handle journal{CreateFileW(L"model-store\\fixture.sqlite-journal", access, shared, nullptr,
+    Handle journal{CreateFileW(kJournal, access, shared, nullptr,
                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
     return private_handle(journal.value, user, Object::Journal);
   }
@@ -138,7 +164,7 @@ bool run(std::string_view mode) {
   // Recovery never recreates or removes the sentinel, even if a writer died.
   Handle lock{CreateFileW(kLock, GENERIC_READ | GENERIC_WRITE, 0, create ? &attributes : nullptr,
                           create ? CREATE_NEW : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-  if (!private_handle(lock.value, user, Object::Sentinel)) return false;
+  if (!private_handle(lock.value, user, Object::EmptyFile)) return false;
   if (mode == "hold") {
     const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD written = 0;

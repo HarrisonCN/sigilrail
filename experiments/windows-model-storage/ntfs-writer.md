@@ -29,18 +29,37 @@ The Gateway must continue to reject unsupported native Windows stores.
 
 ## Live SQLite rollback journal (isolated qualification)
 
-The same Windows-only smoke entry point also runs a separate, one-integer
-SQLite fixture under a private directory. While the sentinel helper is alive,
+The same Windows-only smoke entry point also runs two one-integer SQLite
+fixtures in isolated private directories. While the sentinel helper is alive,
 Node 24 stages a change using 4096-byte pages, a 32-page database limit,
 DELETE journaling, EXCLUSIVE locking and synchronous EXTRA. A read-only native
 observer must open the real database and nonempty rollback journal by fixed
 name. Each must be a non-reparse disk file with one link, bounded size, the
 current user as owner and a single full-control ACE for that user. SQLite
 children can inherit this grant from the verified directory. The explicit,
-protected directory and sentinel requirements are unchanged. A group owner
-on an elevated host is not silently accepted.
+protected directory and sentinel requirements are unchanged.
 
-In a temporary fixture containing no secrets, a read grant to the local
+The process token's default owner is classified before opening either fixture.
+The first checks the database created with Node's normal file API. The second
+uses a database created with explicit account ownership and checks three
+separate open/write/rollback/close cycles on that same database:
+
+1. SQLite creates its journal normally.
+2. The helper creates an empty, explicitly user-owned journal with
+   `CREATE_NEW` before reopening. SQLite must populate this same file,
+   checked by volume, file ID and creation time, not silently replace it.
+3. After the preceding close removes the journal, SQLite creates a new one
+   without helper provisioning.
+
+Where the token's default owner is the Administrators group, **each default
+creation must be rejected specifically for group ownership**. The pre-created
+positive control must still pass. This is a negative qualification of the
+automatic path on such hosts, not evidence that native persistence is safe.
+Where the default owner is the account, all three checks must pass. Any
+other profile, mismatch or ambiguous result fails the test. The probe never
+changes the account, process token or ownership of existing files.
+
+In the pre-created control containing no secrets, a read grant to the local
 Administrators group on the live journal must cause rejection while the
 database still passes. Removing that test grant must restore the positive
 result on the live file. The driver rolls back, confirms the old integer,
