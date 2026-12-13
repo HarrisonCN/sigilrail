@@ -621,6 +621,8 @@ tbody tr:hover { background: var(--surface-2); }
           <label><span data-i18n="mhModel">Configured model</span><select id="mhModel" class="input" required disabled></select></label>
           <div class="row"><button id="mhCheck" class="btn sm" type="button" disabled aria-describedby="mhCheckState" data-i18n="mhCheck">Check selected model</button>
             <small id="mhCheckState" class="muted" role="status" aria-live="polite"></small></div>
+          <div class="row"><button id="mhPrepare" class="btn sm" type="button" disabled aria-describedby="mhPrepareHint" data-i18n="mhPrepare">Prepare SI Key for model</button>
+            <small id="mhPrepareHint" class="muted"></small></div>
           <label><span data-i18n="mhPrompt">Prompt</span><textarea id="mhPrompt" class="input" autocomplete="off" spellcheck="false" maxlength="8192" required disabled aria-describedby="mhInputHelp mhInputCount"></textarea></label>
           <div class="row"><small id="mhInputHelp" class="muted" data-i18n="mhInputHelp">The selected provider receives your prompt; do not enter credentials.</small><small id="mhInputCount" class="muted mono"></small></div>
           <div class="row"><button id="mhSubmit" class="btn primary" type="submit" disabled data-i18n="mhSubmit">Send to provider</button><button id="mhStop" class="btn ghost" type="button" hidden data-i18n="mhStop">Stop waiting</button></div>
@@ -1221,6 +1223,9 @@ const I18N = {
     tabModels: 'Model Hub', mhTitle: 'AI Model Hub', mhIntro: 'Run one text request against an operator-configured model.',
     mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
+    mhPrepare: 'Prepare SI Key for model',
+    mhPrepareHint: 'Review this model and set limits before creating a key. No prompt is sent.',
+    mhPrepareDenied: 'Requires an authorized issuer on a Gateway with SI Keys enabled.',
     mhCheck: 'Check selected model', mhCheckManual: 'Check local listing',
     mhCheckHelp: 'Reads provider metadata using the shared request allowance. Your prompt is not sent.',
     mhCheckLocal: 'Manual catalog only. This cannot verify the credential or contact the provider.',
@@ -1459,6 +1464,9 @@ const I18N = {
     tabModels: '模型', mhTitle: 'AI 模型中心', mhIntro: '向运维人员配置的模型发送单轮文本请求。',
     mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
+    mhPrepare: '为所选模型准备 SI Key',
+    mhPrepareHint: '下一步核对模型、设置限制，再确认创建密钥。不会发送提示词。',
+    mhPrepareDenied: '需要网关已启用 SI Key，并以获授权的签发者身份登录。',
     mhCheck: '检查所选模型', mhCheckManual: '核对本地目录',
     mhCheckHelp: '仅读取供应商目录，计入共享请求限额，不发送提示词。',
     mhCheckLocal: '仅核对手动配置的目录，不联系供应商，也无法验证密钥。',
@@ -2742,6 +2750,11 @@ const modelHubProviderNames = new Map([
   ['xai', 'xAI / Grok'], ['deepseek', 'DeepSeek'], ['moonshot', 'Moonshot / Kimi'],
   ['qwen', 'Alibaba Cloud / Qwen'], ['zai', 'Z.ai / GLM'],
 ]);
+function mhConfiguredModel(m) {
+  return modelHubProviderNames.has(m?.provider) && m.verification === 'operator-configured' &&
+    Array.isArray(m.modalities) && m.modalities.includes('text') &&
+    typeof m.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(m.id);
+}
 function discoveryFailure(error) {
   const reasons = {'authentication-rejected':'mdAuth','permission-rejected':'mdPermission',
     'payment-required':'mdPayment','rate-limited':'mdRate','transport-unavailable':'mdNetwork',
@@ -2760,6 +2773,8 @@ function mhRender() {
   const size = mhEncoder.encode($('#mhPrompt').value).byteLength;
   const available = !!mh.models.length && !mh.listCall && !mh.request;
   const selection = mh.models.find(entry => entry.key === $('#mhModel').value);
+  $('#mhPrepare').disabled = !available || !!mh.check || !selection?.prepare;
+  mhText('#mhPrepareHint',selection ? t(selection.prepare ? 'mhPrepareHint' : 'mhPrepareDenied') : '');
   const local = selection?.catalog === 'manual';
   $('#mhCheck').disabled = !available || !!mh.check || (!local && selection?.catalog !== 'provider');
   mhText('#mhCheck',t(local ? 'mhCheckManual' : 'mhCheck'));
@@ -2814,11 +2829,9 @@ async function mhLoad() {
     if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
     const catalog = new Map();
     for (const m of body.models.slice(0, modelHubProviderNames.size * 16)) {
-      if (!modelHubProviderNames.has(m?.provider) || m.verification !== 'operator-configured' ||
-          !Array.isArray(m.modalities) || !m.modalities.includes('text') ||
-          typeof m.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(m.id)) continue;
+      if (!mhConfiguredModel(m)) continue;
       const key = m.provider + '/' + m.id;
-      catalog.set(key, {key, catalog:m.catalog, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
+      catalog.set(key, {key, prepare:body.canPrepareKey===true, catalog:m.catalog, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
     }
     mh.models = [...catalog.values()];
     mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
@@ -3359,13 +3372,17 @@ async function ukLoad(requestedModels = []) {
   const timer = setTimeout(()=>op.abort(),8000);
   try {
     const keys = await api('/ai/keys',{redirect:'error',signal:op.signal});
-    if (uk.op!==op) return;
-    const models = await api('/ai/models',{redirect:'error',signal:op.signal});
-    if (uk.op!==op) return;
-    if (!Array.isArray(models?.models) || models.models.length>128) throw Error();
+    if (uk.op!==op || state.view!=='universal-keys') return;
+    if (op.signal.aborted) throw Error();
+    const models = await api('/ai/models',{redirect:'error',signal:op.signal,
+      ...(requestedModels.length ? {headers:{'X-Sigilrail-Onboarding':'1'}} : {})});
+    if (uk.op!==op || state.view!=='universal-keys') return;
+    if (op.signal.aborted || !Array.isArray(models?.models) || models.models.length>128) throw Error();
+    if (requestedModels.length && (models.canPrepareKey!==true || !models.models.every(mhConfiguredModel))) throw Error();
     uk.models = models.models.map(m=>m?.provider+'/'+m?.id).filter(m=>ukAlias.test(m));
     uk.keys = ukReadRows(keys);
     const allowed = new Set(uk.models);
+    if (requestedModels.length && allowed.size!==uk.models.length) throw Error();
     // Prefill only when the entire selection is still authorized. The mint route independently
     // enforces the issuer's current model grants; no permissions are persisted by this handoff.
     const unavailableSelection = requestedModels.some(model=>!allowed.has(model));
@@ -3413,6 +3430,14 @@ async function ukMutate(mode,key) {
 }
 $('#ukForm').addEventListener('submit',e=>{ e.preventDefault(); ukMutate('Create'); });
 $('#ukSelectAll').addEventListener('click',()=>{ for (const option of $('#ukModels').options) option.selected=true; ukExport(); });
+$('#mhPrepare').addEventListener('click',()=>{
+  const selected = mh.models.find(entry=>entry.key===$('#mhModel').value);
+  if (state.view!=='models' || !selected?.prepare || mh.listCall || mh.request || mh.check ||
+      uk.issued || uk.op || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  // Same document, no issuer sign-in handoff. Carry only the exact proposed alias.
+  $('#ukForm').reset();
+  go('universal-keys',true,[selected.key]);
+});
 $('#ukOpen').addEventListener('click',()=>go('universal-keys'));
 $('#ukBack').addEventListener('click',()=>go('models'));
 $('#ukDone').addEventListener('click',ukClear);

@@ -81,6 +81,23 @@ it('projects only per-slot next steps to the manager, excluding absent, restrict
   expect((await get(issuer)).status).toBe(403);
   expect((await get(other)).status).toBe(403);
   expect((await create(base,scope,manager)).status).toBe(403);
+  const offered = (token:string) => realFetch(base+'/api/v1/ai/models',{
+    headers:{authorization:'Bearer '+token,'X-Sigilrail-Onboarding':'1'},
+  });
+  const eligible = await offered(issuer);
+  expect(eligible.headers.get('cache-control')).toBe('no-store');
+  expect(await eligible.json()).toEqual({canPrepareKey:true,models:['openai','anthropic','zai'].map(provider=>({
+    provider,id:'fixture',modalities:['text'],verification:'operator-configured',catalog:provider==='zai'?'manual':'provider',
+  }))});
+  for (const token of [issuer,other]) {
+    expect(await (await call(base,'/api/v1/ai/models',token)).json()).not.toHaveProperty('canPrepareKey');
+  }
+  expect((await offered(manager)).status).toBe(403);
+  expect(await (await offered(other)).json()).toEqual({models:[{
+    provider:'qwen',id:'fixture',modalities:['text'],verification:'operator-configured',catalog:'manual',
+  }]});
+  expect((await create(base,{...scope,models:['qwen/fixture']},other)).status).toBe(403);
+  expect(await (await call(base,'/api/v1/ai/keys',issuer)).json()).toEqual({keys:[]});
   expect(outbound).not.toHaveBeenCalled();
 });
 
@@ -101,6 +118,9 @@ it('issues a real persistent, owner-bound one-time key; permits exact SDK aliase
   expect((await create(base,scope,other)).status).toBe(403);
   expect((await create(base,scope,apiKey)).status).toBe(401);
   expect((await call(base,'/api/v1/ai/models',apiKey)).status).toBe(401);
+  expect((await realFetch(base+'/api/v1/ai/models',{
+    headers:{authorization:'Bearer '+apiKey,'X-Sigilrail-Onboarding':'1'},
+  })).status).toBe(401);
   expect((await call(base,'/v1/models/'+encodeURIComponent('openai/not-granted'),apiKey)).status).toBe(404);
   expect((await call(base,'/v1/responses',apiKey,'POST',{model:'openai/not-granted',input:'hi'})).status).toBe(404);
   expect((await call(base,'/api/v1/ai/keys/'+key.id,other,'DELETE')).status).toBe(404);

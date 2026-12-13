@@ -97,7 +97,9 @@ Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not c
 - `GET /api/v1/ai/models` lists the configured IDs with provider, text modality and `operator-configured` status.
   With `X-Sigilrail-Onboarding: 1` the caller also gets `catalog: "provider"` or
   `catalog: "manual"` on those same rows, without a provider request, credential
-  source or credential status. The default response and SDK catalog are unchanged.
+  source or credential status. For a current authorized issuer, a top-level
+  `canPrepareKey: true` enables the [SI Key draft action](universal-model-keys.md#api-and-dashboard).
+  This is a hint, not a grant. The default response and SDK catalog are unchanged.
 - `POST /api/v1/ai/inference` accepts exactly `{"provider":"openai","model":"<allowed-id>","input":"<plain text>"}`.
   Substitute an exact provider ID from the table in the same request shape.
   Input is bounded to 8192 UTF-8 bytes and the JSON body to the lower of the gateway limit
@@ -302,7 +304,7 @@ in **Model Hub → Text playground**. Selecting a model does not contact a provi
 
 - **Check selected model** explicitly refreshes provider metadata for the chosen
   provider, using the existing request budget. Both environment and managed
-  credentials work without revealing which one is configured. The Dashboard
+  credentials work without adding a credential-source field to the catalog. The Dashboard
   compares only the exact authorized ID, never sends your prompt, and shows the
   time of that check. A missing match, especially in a partial list or an OpenAI
   listing without a completeness flag, is not proof of unavailability.

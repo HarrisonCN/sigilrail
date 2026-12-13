@@ -47,7 +47,9 @@ try {
   (await EncryptedModelHubCredentials.open(modelHub,true)).clear();
   UniversalModelKeys.open(universalKeys,true).clear();
   await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+  let outboundAttempts = 0;
   globalThis.fetch = (input, options) => {
+    outboundAttempts++;
     const url = new URL(String(input));
     assert.equal(url.origin,'https://generativelanguage.googleapis.com','unexpected network target');
     assert.match(url.pathname,/^\/v1beta\/models(?:\/gemini-fixture:generateContent)?$/);
@@ -281,14 +283,128 @@ try {
   assert.deepEqual(calls,['list','infer']);
   assert.deepEqual(errors,[]);
   await gateway.stop();
-  gateway = new Gateway(config);
+  // A second authorized provider deliberately shares the bare ID. No provider
+  // request is needed to prepare, create or inspect a grant.
+  const second = 'openai/gemini-fixture';
+  const env = 'SIGILRAIL_PROVIDER_GRANT_BROWSER';
+  process.env[env] = key();
+  gateway = new Gateway({...config,modelHub:{...modelHub,
+    openai:{apiKeyEnv:env,models:['gemini-fixture'],clientIds:['key:issuer','key:caller']}}});
   await gateway.start();
   origin = 'http://127.0.0.1:'+gateway.address().port;
   assert.deepEqual(await models(),['gemini/gemini-fixture']);
   assert.equal((await invoke('gemini/gemini-fixture')).status,200);
   assert.deepEqual(calls,['list','infer','infer']);
+  const selection=page.locator('#mhModel'), prepare=page.locator('#mhPrepare');
+  const grants=page.locator('#ukModels');
+  const selected=()=>grants.evaluate(e=>Array.from(e.selectedOptions,o=>o.value));
+  const writes=[];
+  const priorAttempts = outboundAttempts;
+  page.on('request',req=>{
+    if (new URL(req.url()).pathname==='/api/v1/ai/keys' && req.method()==='POST') writes.push(req.postDataJSON().models);
+  });
+  await page.goto(origin+'/dashboard#models');
+  await remember(page,caller);
+  await selection.selectOption(second);
+  assert(await prepare.isDisabled());
+  assert.match(await page.locator('#mhPrepareHint').textContent(),/Requires an authorized issuer/);
+  await page.locator('#ukOpen').click();
+  await page.getByText('Key management is not enabled for this caller.',{exact:true}).waitFor();
+  assert.deepEqual(await selected(),[]);
+  assert(await page.locator('#ukCreate').isDisabled());
+  await page.locator('#ukBack').click();
+  await remember(page,issuer);
+
+  const holdDraft = async model => {
+    await selection.selectOption(model);
+    await page.evaluate(()=>{
+      delete window.resumeGrant;
+      const read=Response.prototype.text;
+      Response.prototype.text=async function(){
+        const body=await read.call(this);
+        if (this.url===location.origin+'/api/v1/ai/models') {
+          Response.prototype.text=read;
+          await new Promise(resolve=>{ window.resumeGrant=resolve; });
+        }
+        return body;
+      };
+    });
+    await prepare.click();
+    await page.waitForFunction(()=>typeof window.resumeGrant==='function');
+    assert(await grants.isDisabled());
+  };
+
+  // A role change while the fresh catalog is decoding must discard the draft.
+  await holdDraft(second);
+  const account=await context.newPage();
+  await account.goto(origin+'/dashboard#models');
+  const denied=page.waitForResponse(r=>r.url()===origin+'/api/v1/ai/keys' && r.status()===403);
+  await remember(account,caller);
+  await denied;
+  await page.evaluate(()=>window.resumeGrant());
+  assert.deepEqual(await selected(),[]);
+  assert(await page.locator('#ukCreate').isDisabled());
+  await remember(account,issuer);
+  await page.locator('#ukModels:enabled').waitFor();
+  assert.deepEqual(await selected(),[]);
+  await account.close();
+  await page.locator('#ukBack').click();
+
+  // Release this read only after leaving the form and issuing a different key.
+  await holdDraft(alias);
+  await page.locator('#ukBack').click();
+  await selection.selectOption(second);
+  await page.locator('#mhPrompt').fill('local draft, not a model request');
+  await prepare.press('Enter');
+  await page.locator('#ukModels:enabled').waitFor();
+  assert.deepEqual(await selected(),[second]);
+  assert(await page.locator('#ukHandoff').isHidden());
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('mcp-gateway.si-key-handoff.v1')),null);
+  assert.deepEqual(writes,[]);
+  await page.locator('#ukName').fill('Prepared key');
+  await page.locator('#ukRpm').fill('3');
+  await page.locator('#ukCreate').click();
+  await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukModels:enabled').waitFor();
+  assert.deepEqual(writes,[[second]]);
+  await grants.selectOption('gemini/extra-allowed');
+  await page.locator('#ukUseLocalBase').click();
+  await page.locator('#ukTest').click();
+  await page.locator('#ukModelId').waitFor();
+  assert.deepEqual(await catalogIds(),[second]);
+  await page.evaluate(()=>window.resumeGrant());
+  assert.deepEqual(await selected(),['gemini/extra-allowed']);
+  assert.deepEqual(await catalogIds(),[second]);
+  assert(await page.locator('#ukOnce').isVisible());
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+
+  // Return with the same selection, but restart without that provider. Never
+  // preselect the identically named Gemini model or carry over stale limits.
+  await page.locator('#ukBack').click();
+  await selection.selectOption(second);
+  await page.locator('#mhPrepare:enabled').waitFor();
+  const port = gateway.address().port;
+  await gateway.stop();
+  gateway = new Gateway({...config,port});
+  await gateway.start();
+  await prepare.click();
+  await page.locator('#ukStatus').filter({hasText:'Some selected models are unavailable'}).waitFor();
+  assert.deepEqual(await selected(),[]);
+  assert.equal(await grants.locator('option').count(),2);
+  assert(await grants.evaluate(e=>e.validity.valueMissing));
+  assert.equal(await page.locator('#ukName').inputValue(),'');
+  assert.equal(await page.locator('#ukRpm').inputValue(),'2');
+  assert(await page.locator('#ukOnce').isHidden());
+  assert.deepEqual(await catalogIds(),[]);
+  assert.deepEqual(writes,[[second]]);
+  assert.deepEqual(calls,['list','infer','infer']);
+  assert.deepEqual(errors,[]);
+  assert.equal(outboundAttempts,priorAttempts);
+  assert.deepEqual(await models(),[alias]);
+  console.log('SI Key preparation: caller denied, deliberate exact-model issue, late read discarded, removed alias not replaced after restart; no extra inference.');
   console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; scoped templates, denied unselected alias, isolated stale reads on rotation and recovered both stores on Gateway reopen.`);
 } finally {
+  delete process.env.SIGILRAIL_PROVIDER_GRANT_BROWSER;
   globalThis.fetch = nativeFetch;
   await browser?.close();
   await gateway?.stop();

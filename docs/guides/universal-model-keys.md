@@ -40,6 +40,19 @@ the retention decision is made; removing the option does not delete files.
 
 ## API and Dashboard
 
+Already signed in with an issuer's Gateway key? In **Model Hub → Text playground**,
+choose a configured model and press **Prepare SI Key for model**. The Dashboard
+opens a fresh draft, rechecks issuer access and selects only that exact
+`provider/model` alias if still allowed. If the selection is no longer available,
+nothing is preselected, even if another provider has the same model ID. Check
+the limits and press **Create API key** to issue it.
+
+Preparation passes no prompt, requires no provider request or sign-in handoff,
+and never creates a key by itself. A catalog match is not required and is not
+evidence of permission. The Gateway checks the issuer and model grants again
+when creating the key. A model caller without issuance permission cannot
+use this action.
+
 In **Model Hub → Universal API Keys**, choose model aliases, expiry, RPM and
 concurrency, optionally give it a name and a note, then create the key. Notes are not secret storage. It is returned only on creation or rotation.
 The page keeps this key in temporary view state for at most 60 seconds, clears it
