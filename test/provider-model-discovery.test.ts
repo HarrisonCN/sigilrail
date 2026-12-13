@@ -148,6 +148,102 @@ const auth: GatewayConfig['auth'] = {
 const headers = (key = 'model-manager-fixture') => ({authorization:'Bearer ' + key, 'content-type':'application/json'});
 
 describe('Gateway catalog discovery', () => {
+  it('pins manager refreshes and cached pages to the saved slot, including late catalog rejections',async ()=>{
+    const slot={models:['configured'],clientIds:['key:caller'],credentialSource:'managed-memory' as const};
+    const gw=new Gateway({auth,host:'127.0.0.1',port:0,servers:[],logLevel:'error',modelHub:{
+      credentialManagement:{mode:'memory',managerClientIds:['key:manager']},deepseek:slot,qwen:slot,
+    }});
+    const seen:boolean[]=[];
+    let responseCode=200;
+    let onRead:()=>Promise<void> = async()=>{};
+    const fixture=createServer((req,res)=>{
+      seen.push(req.method==='GET' && req.headers.authorization==='Bearer '+secret &&
+        req.headers['x-sigilrail-credential-revision']===undefined);
+      onRead().then(()=>res.writeHead(responseCode,{'content-type':'application/json'}).end(JSON.stringify({
+        object:'list',data:[{object:'model',id:'configured'}],
+      })),()=>res.writeHead(500).end());
+    });
+    try {
+      await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+      vi.spyOn(globalThis,'fetch').mockImplementation((target,options)=>{
+        if (target!=='https://api.deepseek.com/models') throw Error('Unexpected provider request');
+        return realFetch('http://127.0.0.1:'+(fixture.address() as AddressInfo).port+'/models',options);
+      });
+      await gw.start();
+      const base='http://127.0.0.1:'+gw.address()!.port+'/api/v1/ai';
+      const {credentials}=await (await realFetch(base+'/credentials',{headers:headers()})).json();
+      const save=async (provider:string,expectedRevision:string)=>{
+        const result=await realFetch(base+'/credentials/'+provider,{method:'PUT',headers:headers(),
+          body:JSON.stringify({expectedRevision,secret})});
+        expect(result.status).toBe(200);
+        return (await result.json()).revision as string;
+      };
+      const revision=(provider:string)=>credentials.find((c:{provider:string})=>c.provider===provider).revision as string;
+      let current=await save('deepseek',revision('deepseek'));
+      const manual=await save('qwen',revision('qwen'));
+      const read=(expected:string,method='GET',provider='deepseek',actor?:string)=>
+        realFetch(base+'/models/discovery/'+provider,{method,headers:{...headers(actor),'X-Sigilrail-Credential-Revision':expected}});
+      const conflict=async (r:Response)=>{
+        expect(r.status).toBe(409);
+        expect(r.headers.get('cache-control')).toBe('no-store');
+        expect(await r.json()).toEqual({error:'discovery-context-changed'});
+      };
+      for (const method of ['GET','POST']) {
+        for (const rev of [current,manual,'invalid']) {
+          const denied=await read(rev,method,'deepseek','model-caller-fixture');
+          expect(denied.status).toBe(403);
+          expect(await denied.json()).toEqual({error:'model-discovery-denied'});
+        }
+        expect((await read(current+','+manual,method)).status).toBe(400);
+        await conflict(await read(manual,method));
+        await conflict(await read(current,method,'qwen'));
+        expect(await (await read(manual,method,'qwen')).json()).toMatchObject({status:'manual',slotRevisionMatched:true});
+      }
+      // A replacement while the Gateway is processing the local rate decision
+      // must be observed before any supplier traffic.
+      const router=gw['router']!;
+      const take=router.takeRateLimit;
+      vi.spyOn(router,'takeRateLimit').mockImplementationOnce(async req=>{
+        const decision=await take(req);
+        current=await save('deepseek',current);
+        return decision;
+      });
+      await conflict(await read(current,'POST'));
+      expect(seen).toHaveLength(0);
+      // The fixture completes its reply after another authenticated write. Even
+      // replacing with the same material must invalidate the old observation.
+      onRead=async()=>{ current=await save('deepseek',current); };
+      for (const status of [200,401]) {
+        responseCode=status;
+        const prior=current;
+        await conflict(await read(prior,'POST'));
+        expect(current).not.toBe(prior);
+        await conflict(await read(prior,'POST'));
+        expect(await (await read(current)).json()).toMatchObject({status:'unchecked',models:[]});
+      }
+      expect(seen).toHaveLength(2);
+      onRead=async()=>{};
+      const rejected=await read(current,'POST');
+      expect(rejected.status).toBe(502);
+      expect(await rejected.json()).toEqual({error:'provider-discovery-unavailable',reason:'authentication-rejected'});
+      responseCode=200;
+      const response=await read(current,'POST');
+      expect(response.headers.get('vary')).toMatch(/X-Sigilrail-Credential-Revision/i);
+      const verified=await response.json();
+      expect(verified).toMatchObject({status:'listed',slotRevisionMatched:true,models:[{id:'configured'}]});
+      expect(JSON.stringify(verified)).not.toContain(current);
+      await conflict(await read(manual));
+      expect(await (await read(current)).json()).toMatchObject({status:'listed',slotRevisionMatched:true});
+      expect(seen).toEqual([true,true,true,true]);
+    } finally {
+      await gw.stop();
+      if (fixture.listening) await new Promise<void>(resolve=>{
+        fixture.closeAllConnections();
+        fixture.close(()=>resolve());
+      });
+    }
+  });
+
   it.each(['memory','encrypted-local'] as const)('scopes %s managed catalog separately from model call authorization', async mode => {
     const dir = mkdtempSync(join(tmpdir(),'sigil-discovery-'));
     const keyRef = 'SIGILRAIL_MODEL_VAULT_DISCOVERY_TEST';
@@ -187,9 +283,14 @@ describe('Gateway catalog discovery', () => {
       });
       const stored = await save(credential.revision,secret);
       expect(stored.status).toBe(200);
+      const {revision} = await stored.json();
+      const pinned = {...headers(),'X-Sigilrail-Credential-Revision':revision};
       const refreshed = await realFetch(endpoint,{headers:headers(),method:'POST'});
       expect(refreshed.status).toBe(200);
       const observed = await refreshed.json();
+      expect(observed).not.toHaveProperty('slotRevisionMatched');
+      expect(await (await realFetch(endpoint+'?offset=0&limit=1',{headers:pinned})).json())
+        .toMatchObject({status:'listed',slotRevisionMatched:true,total:2,nextOffset:1});
       expect(observed.expiresInMs).toBeGreaterThan(0);
       expect(observed.expiresInMs).toBeLessThanOrEqual(5000);
       expect(observed).toMatchObject({status:'listed',complete:false,total:2,
@@ -210,8 +311,12 @@ describe('Gateway catalog discovery', () => {
       expect(await (await realFetch(base+'/models/discovery/qwen',{...caller,method:'POST'})).json())
         .toMatchObject({status:'manual',complete:null,models:[{id:'authorized-model',verification:'operator-configured'}]});
       expect(seen).toEqual([{url:'/models',method:'GET',auth:'Bearer '+secret}]);
-      const {revision} = await stored.json();
       expect((await save(revision,'rotated-fixture-credential')).status).toBe(200);
+      for (const method of ['GET','POST']) {
+        const stale=await realFetch(endpoint,{method,headers:pinned});
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toEqual({error:'discovery-context-changed'});
+      }
       expect(await (await realFetch(endpoint,caller)).json()).toMatchObject({status:'unchecked',models:[]});
       // A new credential may expose IDs the preview cannot safely represent.
       // The manager's cached search must not turn a partial result into proof of absence.

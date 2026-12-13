@@ -6,7 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
-import { discoverProviderModels, hasModelDiscovery } from '../providers/provider-model-discovery.js';
+import { discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -382,7 +382,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   type DiscoverySnapshot = { binding: string; expiresAt: number; checkedAt: string; models: string[]; complete: boolean };
   const discovery = new Map<ModelProviderId, DiscoverySnapshot>();
   let refreshing = false;
-  const discoveryDrafts = new WeakMap<Response, DiscoverySnapshot>();
+  type CatalogRejection = DiscoveryFailure | 'deadline-exceeded';
+  const discoveryDrafts = new WeakMap<Response, DiscoverySnapshot | {binding:string; rejection:CatalogRejection}>();
+  const revisionHeader = 'x-sigilrail-credential-revision';
   const discoveryPage = z.object({
     search: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional(),
     offset: z.string().regex(/^(0|[1-9][0-9]{0,3})$/).optional().transform(value => value ? Number(value) : 0),
@@ -397,12 +399,16 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const inventory = !!connection.credentialSource && !!ctx.managedCredentials &&
       canUse(req, current?.credentialManagement?.managerClientIds ?? []);
     if (!inventory && !canUse(req, connection.clientIds)) return undefined;
-    return { provider: provider.data, connection, inventory };
+    const expected = req.get(revisionHeader);
+    if (expected !== undefined && !inventory) return undefined;
+    return { provider: provider.data, connection, inventory, expected };
   };
   const discoverAccess: RequestHandler = (req, res, next) => {
     const selected = discoveryConnection(req);
     if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
-    if ((req.method === 'GET' && selected.inventory
+    if ((selected.expected !== undefined && (req.headersDistinct[revisionHeader]?.length !== 1 ||
+        selected.expected.length !== 36 || !expectedRevision.safeParse(selected.expected).success)) ||
+      (req.method === 'GET' && selected.inventory
       ? !discoveryPage.safeParse(req.query).success : Object.keys(req.query).length !== 0) ||
       req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length'] !== '0')) {
       return void res.status(400).json({ error: 'invalid-discovery-request' });
@@ -413,6 +419,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   const discoveryContext = (selection: DiscoverySelection) => {
     const { provider, connection } = selection;
     const record = connection.credentialSource ? ctx.managedCredentials?.read(provider) : undefined;
+    // Match the exact slot snapshot supplying the request, never a separate status read.
+    if (selection.expected !== undefined && record?.revision !== selection.expected) return undefined;
     const secret = connection.credentialSource ? record?.secret
       : connection.apiKeyEnv ? process.env[connection.apiKeyEnv] : undefined;
     if (!secret || !providerSecretPattern.test(secret)) return undefined;
@@ -430,8 +438,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const matched = page?.search
       ? ids.filter(id => id.toLowerCase().includes(page.search!.toLowerCase())) : ids;
     const visible = page ? matched.slice(page.offset, page.offset + page.limit) : matched;
+    if (selected.expected !== undefined) res.vary(revisionHeader);
     res.json({
       provider, status, checkedAt: snapshot?.checkedAt ?? null,
+      ...(selected.expected !== undefined ? { slotRevisionMatched: true } : {}),
       // Preserve the original OpenAI caller contract.
       ...((provider !== 'openai' || inventory) ? { complete: snapshot?.complete ?? null } : {}),
       models: visible.map(id => ({
@@ -443,6 +453,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     });
   };
   const discoveryPath = '/models/discovery/:provider';
+  const changedSlot = (res:Response) => { res.status(409).json({error:'discovery-context-changed'}); };
+  const failedDiscovery = (res:Response, reason:CatalogRejection, legacy=false) => {
+    res.status(reason === 'deadline-exceeded' ? 504 : 502)
+      .json({ error:'provider-discovery-unavailable', ...(!legacy ? {reason} : {}) });
+  };
   router.get(discoveryPath, enabled, ctx.authenticate, discoverAccess, rate, ctx.authenticate, discoverAccess,
     (req, res) => {
       const selected = discoveryConnection(req);
@@ -450,6 +465,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       let current;
       try { current = discoveryContext(selected); }
       catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
+      if (selected.expected !== undefined && !current) return changedSlot(res);
       const cached = discovery.get(selected.provider);
       const snapshot = cached && cached.binding === current?.binding && cached.expiresAt > performance.now()
         ? cached : undefined;
@@ -461,10 +477,14 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (res.destroyed) return;
       const selected = discoveryConnection(req);
       if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
-      if (!hasModelDiscovery(selected.provider)) return renderDiscovery(req, res, selected);
+      const {provider} = selected;
+      const dynamic = hasModelDiscovery(provider);
+      if (!dynamic && selected.expected === undefined) return renderDiscovery(req, res, selected);
       let current;
       try { current = discoveryContext(selected); }
       catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
+      if (selected.expected !== undefined && !current) return changedSlot(res);
+      if (!dynamic) return renderDiscovery(req, res, selected);
       if (!current) return void res.status(503).json({ error: 'provider-credential-unavailable' });
       if (refreshing || !acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity' });
       refreshing = true;
@@ -485,7 +505,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       const binding = current.binding;
       const owner = (req as AuthedRequest).clientId;
       const verifier = owner ? issuerVerifier(owner) : undefined;
-      const result = await discoverProviderModels(selected.provider, current.secret, signal, () => {
+      const result = await discoverProviderModels(provider, current.secret, signal, () => {
         const updated = discoveryConnection(req);
         if (!updated || signal.aborted || !owner || !verifier || issuerVerifier(owner) !== verifier ||
           discoveryContext(updated)?.binding !== binding) return false;
@@ -498,9 +518,13 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (res.destroyed) return;
       if (result.status !== 'listed' || timeout.aborted) {
         const reason = timeout.aborted ? 'deadline-exceeded' : result.status === 'unavailable' ? result.reason : 'provider-unavailable';
-        const legacy = selected.provider === 'openai' && !selected.connection.credentialSource;
-        return void res.status(timeout.aborted ? 504 : 502)
-          .json({ error: 'provider-discovery-unavailable', ...(!legacy ? { reason } : {}) });
+        if (selected.expected === undefined) {
+          return failedDiscovery(res,reason,selected.provider === 'openai' && !selected.connection.credentialSource);
+        }
+        // Recheck negative observations too: a rejection for a superseded key
+        // is not a diagnosis of the replacement.
+        discoveryDrafts.set(res,{binding,rejection:reason});
+        return next();
       }
       discoveryDrafts.set(res, { models: selected.connection.credentialSource ? result.models
         : result.models.filter(id => selected.connection.models.includes(id)), complete: result.complete, binding,
@@ -514,9 +538,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (!selected) return void res.status(403).json({ error: 'model-discovery-denied' });
       try {
         if (!snapshot || snapshot.binding !== discoveryContext(selected)?.binding) {
-          return void res.status(409).json({ error: 'discovery-context-changed' });
+          return changedSlot(res);
         }
       } catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
+      if ('rejection' in snapshot) return failedDiscovery(res,snapshot.rejection);
       discovery.set(selected.provider, snapshot);
       emitOpsEvent({ kind: 'audit', severity: 'info', source: 'model-hub',
         subject: selected.provider, detail: 'Provider metadata catalog refreshed' });

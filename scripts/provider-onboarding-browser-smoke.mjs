@@ -89,6 +89,18 @@ try {
   assert.equal(await page.locator('#mdRows li').filter({hasText:'discovered-only'}).locator('input').count(),0);
   assert.equal(await page.locator('#mdGrant').isDisabled(),true);
   await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
+  // An unsaved replacement must also invalidate the previous handoff selection.
+  assert(await page.locator('#mdGrant').isEnabled());
+  await page.locator('#mcSecret').fill('unsaved-local-fixture-credential');
+  assert(await page.locator('#mdGrant').isDisabled());
+  assert.equal(await page.locator('#mdRows li').count(),0);
+  await page.locator('#mcSecret').clear();
+  await page.locator('#mdSearchBtn').click();
+  const configured=page.getByRole('checkbox',{name:'gemini-fixture',exact:true});
+  await configured.waitFor();
+  assert.equal(await configured.isChecked(),false);
+  await configured.check();
+  assert.deepEqual(calls,['list']);
   await page.locator('#mdGrant').click();
   assert.equal(await page.locator('#ukCreate').isDisabled(),true);
   await page.locator('#ukHandoffSignIn').click();

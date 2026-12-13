@@ -299,6 +299,29 @@ the bounded inventory and which IDs are configured, and may query
 to delegated SI Keys. **Provider keys** manages only managed slots. The fixed
 eight-provider registry still has one configured slot per provider.
 
+### Verify a saved credential after a change
+
+In **Provider keys**, typing a replacement clears the previous catalog and
+model selections. Save the new credential or clear the input before looking
+up models. If another manager has replaced or removed the key, use **Refresh**
+in the Provider keys section to reload the selected slot. Check the saved
+status, then explicitly verify it again. A rejection applies to the credential
+checked; saving a replacement never automatically tests it or retries a request.
+
+For managed slots the Dashboard supplies the opaque revision from the
+credential status in a single `X-Sigilrail-Credential-Revision` header on both
+discovery methods, including cached pages. Only the authorized manager of
+that slot may use it. A match adds `slotRevisionMatched: true` to a successful
+response, not the revision or secret. An invalid UUID is rejected. A changed
+or removed slot returns `409 discovery-context-changed` without using the
+replacement credential. The Gateway rechecks pending provider results before
+returning them. Unpinned clients retain the original API.
+
+The check covers the local slot at the time of the read. It cannot retract
+a request already sent or detect later changes in an idle tab. A cached
+observation is not live provider health, a distributed lease, or a grant.
+Manual catalogs remain local listings, not verification of the credential.
+
 ### Check a selected model before sending a prompt
 
 Sign in with the authorized **caller** Gateway key and select a configured model

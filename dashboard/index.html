@@ -1321,6 +1321,10 @@ const I18N = {
     ukExpired: "Expired",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
+    mcDraft: 'Unsaved key. Save or clear this input before checking the catalog.',
+    mdDraft: 'The new key has not been saved or verified.',
+    mcSlotChanged: 'The saved key changed. Refresh Provider keys to reload this slot.',
+    mdSlotChanged: 'Previous catalog cleared. Refresh the key status before checking again.',
     mcConfigured: 'Key saved. Check the catalog status below.',
     mcRefreshNeeded: 'The credential status may have changed. Refresh before making another change.',
     mcReadFailed: 'Unable to load credential status. Refresh to try again.',
@@ -1562,6 +1566,10 @@ const I18N = {
     ukExpired: "已过期",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
+    mcDraft: '密钥尚未保存。请先保存或清空输入，再查看目录。',
+    mdDraft: '新密钥尚未保存或验证。',
+    mcSlotChanged: '已保存的密钥已变更，请点击供应商密钥区域的「刷新」读取最新状态。',
+    mdSlotChanged: '已清除原目录。请刷新密钥状态，再重新核对目录。',
     mcConfigured: '密钥已保存，请查看下方目录状态。',
     mcRefreshNeeded: '密钥状态可能已变更，请刷新后再修改。',
     mcReadFailed: '无法加载密钥状态，请刷新后重试。',
@@ -2950,9 +2958,9 @@ function mcRender() {
   $('#mcSave').disabled = !editable || !mcKeyPattern.test($('#mcSecret').value);
   $('#mcRemove').disabled = !editable || !slot?.configured;
   $('#mcRefresh').disabled = !!mc.op;
-  const message = mc.status ?? (slot?.configured ? 'mcConfigured' : 'mcEmpty');
+  const message = mc.status ?? ($('#mcSecret').value ? 'mcDraft' : slot?.configured ? 'mcConfigured' : 'mcEmpty');
   $('#mcState').textContent = t(message);
-  $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed'].includes(message) ? 'warning' : 'info';
+  $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed','mcSlotChanged'].includes(message) ? 'warning' : 'info';
   mdRender();
 }
 function mcReset() {
@@ -3038,7 +3046,10 @@ $('#mcRefresh').addEventListener('click', mcLoad);
 $('#mcRetry').addEventListener('click', mcLoad);
 $('#mcManagerSignIn').addEventListener('click', () => $('#keyBtn').click());
 $('#mcProvider').addEventListener('change', () => { mdReset(); $('#mcSecret').value = ''; mcRender(); });
-$('#mcSecret').addEventListener('input', mcRender);
+$('#mcSecret').addEventListener('input', () => {
+  if ($('#mcSecret').value) mdReset();
+  mcRender();
+});
 window.addEventListener('pagehide', () => { mhClearCheck(); mhRender(); mcReset(); });
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
 
@@ -3054,7 +3065,8 @@ function mdReset() {
 }
 function mdRender() {
   const slot = mc.slots.get($('#mcProvider').value);
-  const unavailable = !mc.visible || !slot?.configured || !!mc.status || !!mc.op || !!md.op;
+  const draft = !!$('#mcSecret').value;
+  const unavailable = draft || !mc.visible || !slot?.configured || !!mc.status || !!mc.op || !!md.op;
   for (const id of ['mdRefresh','mdSearchBtn','mdSearch']) $('#'+id).disabled = unavailable;
   $('#mdPrevious').disabled = unavailable || !md.offset;
   $('#mdNext').disabled = unavailable || md.next === null;
@@ -3068,10 +3080,11 @@ function mdRender() {
   }
   $('#mdBudgetHint').hidden = !blocked;
   $('#mdCallerSignIn').hidden = !blocked || !slot?.configured;
-  $('#mdCallerSignIn').disabled = unavailable || !!$('#mcSecret').value;
+  $('#mdCallerSignIn').disabled = unavailable;
   $('#mdGrant').disabled = !!blocked || unavailable || !md.loaded || !md.selected.size;
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
-  const message = md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
+  const message = draft ? 'mdDraft' : mc.status==='mcSlotChanged' ? 'mdSlotChanged' :
+    md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
     : slot?.configured ? 'mdSaved' : 'mdReady');
   $('#mdState').textContent = t(message) + (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '');
   const rows = md.rows.map(row => {
@@ -3104,7 +3117,8 @@ function mdRender() {
 }
 async function mdLoad(refresh, offset, search) {
   const slot = mc.slots.get($('#mcProvider').value);
-  if (!mc.visible || !slot?.configured || mc.status || mc.op || md.op || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  if (!mc.visible || !slot?.configured || mc.status || mc.op || md.op || $('#mcSecret').value ||
+      window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
   if (search && !/^[A-Za-z0-9._:-]{1,128}$/.test(search)) { md.message = 'mdSearchInvalid'; mdRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(()=>op.abort(),8000);
@@ -3113,16 +3127,21 @@ async function mdLoad(refresh, offset, search) {
   Object.assign(md,{op,timer:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search});
   mdRender();
   const path = '/ai/models/discovery/' + slot.provider;
-  const request = {redirect:'error',signal:op.signal};
+  const request = {redirect:'error',signal:op.signal,headers:{'X-Sigilrail-Credential-Revision':slot.revision}};
   try {
-    // POST deliberately has no query or body. Page only through the cached GET projection.
-    if (refresh && slot.onboarding?.catalog !== 'manual') await api(path,{...request,method:'POST'});
-    if (md.op !== op) return;
+    // Bind both the metadata refresh and every cached page to the saved slot.
+    if (refresh && slot.onboarding?.catalog !== 'manual') {
+      const result = await api(path,{...request,method:'POST'});
+      if (md.op !== op) return;
+      if (op.signal.aborted || result?.provider !== slot.provider || result.status !== 'listed' ||
+          result.slotRevisionMatched !== true) throw Error();
+    }
     const query = new URLSearchParams({offset:String(offset),limit:String(mdPageSize)});
     if (search) query.set('search',search);
     const out = await api(path+'?'+query,request);
     if (md.op !== op || mc.slots.get(slot.provider)?.revision !== slot.revision || $('#mcProvider').value !== slot.provider) return;
-    if (out?.provider !== slot.provider || !['listed','manual','unchecked'].includes(out.status) ||
+    if (op.signal.aborted || out?.provider !== slot.provider || out.slotRevisionMatched !== true ||
+        !['listed','manual','unchecked'].includes(out.status) ||
         !Array.isArray(out.models) || out.models.length > mdPageSize ||
         !Number.isInteger(out.total) || out.total < out.models.length || out.total > 2048 ||
         (out.nextOffset !== null && (out.nextOffset !== offset+mdPageSize || out.nextOffset >= out.total))) throw Error();
@@ -3144,6 +3163,9 @@ async function mdLoad(refresh, offset, search) {
     },out.expiresInMs);
   } catch (error) {
     if (md.op !== op) return;
+    if (error?.status===409 && error.body?.error==='discovery-context-changed') {
+      mdReset(); mc.status='mcSlotChanged'; mcRender(); return;
+    }
     md.message = discoveryFailure(error);
   } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
 }
@@ -3153,7 +3175,7 @@ $('#mdCallerSignIn').addEventListener('click',()=> {
 });
 $('#mdGrant').addEventListener('click',()=> {
   const slot = mc.slots.get($('#mcProvider').value);
-  if ($('#mdGrant').disabled || !slot?.configured || !getKey()) return;
+  if ($('#mdGrant').disabled || !slot?.configured || $('#mcSecret').value || !getKey()) return;
   go('universal-keys',true,Array.from(md.selected,id=>slot.provider+'/'+id),true);
 });
 $('#mdSearchBtn').addEventListener('click',()=>mdLoad(false,0,$('#mdSearch').value.trim()));
