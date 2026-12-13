@@ -58,7 +58,8 @@ try {
   let origin = 'http://127.0.0.1:'+gateway.address().port;
   browser = await engine.launch({headless:true, ...(executablePath ? {executablePath} : {}),
     ...(browserName==='chromium' ? {args:['--no-sandbox']} : {})});
-  const page = await browser.newPage({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+  const context = await browser.newContext({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
@@ -168,6 +169,17 @@ try {
   const change = mode=>nativeFetch(origin+'/api/v1/ai/keys/'+keys[0].id+'/'+mode,{headers:admin,method:'POST'});
   await page.locator('#ukTest').click();
   await page.locator('#ukModelId').waitFor();
+  // A tab-local login takes priority over remembered sign-in in a second tab.
+  const peer = await context.newPage();
+  const remember = async (tab,account)=>{
+    await tab.locator('#keyBtn').click();
+    await tab.locator('#keyInput').fill(account);
+    await tab.locator('#keyRemember').check();
+    await Promise.all([tab.waitForEvent('load'),tab.locator('#keyInput').press('Enter')]);
+  };
+  await peer.goto(origin+'/dashboard#universal-keys');
+  await remember(peer,caller);
+  assert.deepEqual(await catalogIds(),[alias]);
   assert.equal((await change('pause')).status,204);
   await page.locator('#ukTest').click();
   await page.locator('#ukCatalogHint').filter({hasText:'Could not confirm a model for this key'}).waitFor();
@@ -178,6 +190,9 @@ try {
   assert.deepEqual(await template(),{selected_configured_aliases:['gemini/extra-allowed']});
   assert.equal(await page.locator('#ukSecret').inputValue(),'');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  await remember(page,issuer);
+  await page.locator('#ukUseLocalBase').click();
+  await page.locator('#ukFormat').selectOption('Model Catalog');
   // Rotate a second key while its actual catalog response is waiting to render.
   // Delay only JSON delivery in our test document, not authentication or transport.
   await page.locator('#ukSelectAll').click();
@@ -212,7 +227,27 @@ try {
   await page.locator('#ukBase').fill(origin+'/invalid');
   assert.deepEqual(await catalogIds(),[]);
   assert.match(await page.locator('#ukExportData').inputValue(),/model: "<AUTHORIZED_MODEL_ALIAS>"$/);
-  await page.locator('#ukDone').click();
+  // Both tabs now use the remembered account. Only the current issuer sees keys.
+  await page.locator('#ukUseLocalBase').click();
+  await page.locator('#ukTest').click();
+  await page.locator('#ukModelId').waitFor();
+  await remember(peer,caller);
+  await page.getByText('Key management is not enabled for this caller.',{exact:true}).waitFor();
+  assert(await page.locator('#ukOnce').isHidden());
+  assert(await page.locator('#ukSecret').evaluate(input=>!input.value));
+  assert.deepEqual(await catalogIds(),[]);
+  assert.equal(await page.locator('#ukName').inputValue(),'');
+  assert.equal(await page.locator('#ukBase').inputValue(),'');
+  assert.equal(await page.locator('#ukList li').count(),0);
+  await remember(peer,issuer);
+  await page.locator('#ukList').getByText('Rotation fixture',{exact:true}).waitFor();
+  assert(await page.locator('#ukOnce').isHidden());
+  await peer.locator('#keyBtn').click();
+  await Promise.all([peer.waitForEvent('load'),peer.locator('#keyClear').click()]);
+  await page.locator('#ukList li').first().waitFor({state:'detached'});
+  assert(await page.locator('#ukCreate').isDisabled());
+  assert.equal(await page.locator('#ukModels option').count(),0);
+  await peer.close();
   assert.deepEqual(calls,['list','infer']);
   assert.deepEqual(errors,[]);
   await gateway.stop();

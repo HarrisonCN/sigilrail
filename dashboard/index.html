@@ -2707,7 +2707,10 @@ $('#tiFilters').addEventListener('submit', (e) => { e.preventDefault(); tiApply(
 $('#tiOpen').addEventListener('click', () => { tiFocusTarget = '#tiDetailTitle'; go('tokens'); });
 $('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('overview'); });
 window.addEventListener('storage', (event) => {
-  if (event.key === LS.key || event.key === null) { tiReset(); tiLoad(); mhReset(); mcReset(); if (state.view === 'models') { mhLoad(); mcLoad(); } else if (state.view === 'universal-keys') ukLoad(); }
+  if (event.key !== LS.key && event.key !== null) return;
+  ukStorageChanged(event);
+  tiReset(); tiLoad(); mhReset(); mcReset();
+  if (state.view === 'models') { mhLoad(); mcLoad(); }
 });
 
 // ─── AI Model Hub (experimental, operator-configured text only) ───────────────
@@ -3065,7 +3068,7 @@ $('#mdPrevious').addEventListener('click',()=>mdLoad(false,Math.max(0,md.offset-
 $('#mdNext').addEventListener('click',()=>{ if(md.next!==null) mdLoad(false,md.next,md.search); });
 
 // ─── Universal model keys (local preview) ─────────────────────────────────────
-const uk = {ready:false,op:null,handoff:[],models:[],keys:[],secret:null,issued:null,timer:null,status:'ukUnavailable'};
+const uk = {ready:false,op:null,handoff:[],models:[],keys:[],secret:null,issued:null,copy:null,timer:null,status:'ukUnavailable'};
 const ukAlias = /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ukId = /^[a-f0-9-]{36}$/;
 const ukHandoffStorage = 'mcp-gateway.si-key-handoff.v1';
@@ -3109,7 +3112,7 @@ function ukForgetCatalog() {
   if (['ukChecking','ukTested','ukNoCatalog','ukBadBase'].includes(uk.status)) ukStatus(uk.ready?'ukReady':'ukUnavailable');
 }
 function ukClear() {
-  ukForgetCatalog(); uk.issued = null;
+  ukForgetCatalog(); uk.issued = null; uk.copy = null;
   clearTimeout(uk.timer); uk.timer = null; uk.secret = null;
   $('#ukSecret').value = ''; $('#ukSecret').type='password'; $('#ukOnce').hidden = true;
   ukExport();
@@ -3118,6 +3121,15 @@ function ukReset() {
   uk.op?.abort(); uk.op = null; uk.ready = false; uk.models = []; uk.keys = [];
   uk.handoff = []; $('#ukHandoff').hidden = true;
   ukClear(); $('#ukBase').value = ''; ukRender(); ukStatus('ukUnavailable');
+}
+function ukStorageChanged(event) {
+  // Match getKey(): this tab's session takes precedence over a remembered login.
+  // Don't retain credentials for comparisons. Unknown transitions reset first.
+  try { if (event.storageArea===localStorage && sessionStorage.getItem(LS.key)) return; }
+  catch { /* Storage unavailable: discard the old view. */ }
+  ukReset();
+  $('#ukForm').reset();
+  if (state.view==='universal-keys' && getKey()) ukLoad();
 }
 function ukRender() {
   const panel = $('#ukList');
@@ -3206,6 +3218,7 @@ async function ukLoad(requestedModels = []) {
   const timer = setTimeout(()=>op.abort(),8000);
   try {
     const keys = await api('/ai/keys',{redirect:'error',signal:op.signal});
+    if (uk.op!==op) return;
     const models = await api('/ai/models',{redirect:'error',signal:op.signal});
     if (uk.op!==op) return;
     if (!Array.isArray(models?.models) || models.models.length>128) throw Error();
@@ -3272,21 +3285,29 @@ $('#ukUseLocalBase').addEventListener('click',()=>{
 });
 $('#ukBase').addEventListener('input',()=>{ ukForgetCatalog(); ukExport(); });
 for (const id of ['ukModels','ukModelId','ukFormat']) $('#'+id).addEventListener('input',ukExport);
+// An initiated clipboard write cannot be undone. Only its own view may report completion.
+function ukCopyFeedback() {
+  const issue = uk.issued, copy = uk.copy = {};
+  return message => { if (uk.issued===issue && uk.copy===copy) ukStatus(message); };
+}
 $('#ukCopyExport').addEventListener('click',async()=>{
   if (!ukSafeBase() && $('#ukBase').value.trim()) return ukStatus('ukBadBase');
   if (window.__MCP_GATEWAY_DEMO__) return;
-  try { await navigator.clipboard.writeText($('#ukExportData').value); ukStatus('ukCopied'); }
-  catch { ukStatus('ukFailure'); }
+  const report = ukCopyFeedback();
+  try { await navigator.clipboard.writeText($('#ukExportData').value); report('ukCopied'); }
+  catch { report('ukFailure'); }
 });
 $('#ukCopyKey').addEventListener('click',async()=>{
   if (!uk.secret || !confirm(t('ukCopyWarn'))) return;
-  try { await navigator.clipboard.writeText(uk.secret); ukStatus('ukCopied'); } catch { ukStatus('ukFailure'); }
+  const report = ukCopyFeedback();
+  try { await navigator.clipboard.writeText(uk.secret); report('ukCopied'); } catch { report('ukFailure'); }
 });
 $('#ukCopyModel').addEventListener('click',async()=>{
   const models = uk.issued?.catalog, id = $('#ukModelId').value;
   if (!models?.includes(id) || !ukSafeBase()) return;
-  try { await navigator.clipboard.writeText(id); if (uk.issued?.catalog===models) ukStatus('ukCopied'); }
-  catch { if (uk.issued?.catalog===models) ukStatus('ukFailure'); }
+  const report = ukCopyFeedback();
+  try { await navigator.clipboard.writeText(id); if (uk.issued?.catalog===models) report('ukCopied'); }
+  catch { if (uk.issued?.catalog===models) report('ukFailure'); }
 });
 $('#ukTest').addEventListener('click',async()=>{
   const issued = uk.issued, base = ukSafeBase();
