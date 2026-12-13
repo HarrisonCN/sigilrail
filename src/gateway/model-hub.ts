@@ -14,6 +14,7 @@ import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
 import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
+import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference } from './omnigate-inference.js';
 
@@ -216,15 +217,35 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       res.status(error.status === 413 || error.status === 415 ? error.status : 400).json({ error: 'invalid-credential-body' });
     });
   };
-  router.get('/credentials', enabled, ctx.authenticate, managerAccess, rate, ctx.authenticate, managerAccess, (_req, res) => {
+  router.get('/credentials', enabled, ctx.authenticate, managerAccess, rate, ctx.authenticate, managerAccess, (req, res) => {
     const config = settings();
     const store = ctx.managedCredentials;
-    if (!store) return void res.status(404).json({ error: 'credential-management-unavailable' });
+    if (!store || !config) return void res.status(404).json({ error: 'credential-management-unavailable' });
+    // Manager-only guidance, never an authorization decision. This adds no
+    // outbound calls or secret reads and returns no issuer identities or grants.
+    const handoff = (allowed: readonly string[]) => {
+      if (blocksNativeWindowsStorage()) return 'windows-unsupported';
+      if (!config.universalKeys || !ctx.keys) return 'not-enabled';
+      const keys = ctx.keys;
+      const matched = config.universalKeys.issuerClientIds.some(id => {
+        if (!allowed.includes(id)) return false;
+        const client = keys.resolveClient(id);
+        return client?.known && client.scope?.name && id === 'key:' + client.scope.name && !isRestricted(client.scope);
+      });
+      return matched ? 'issuer-sign-in' : 'no-matching-issuer';
+    };
     try {
-      res.json({ credentials: modelProviderIds
-        .filter(id => !!config?.[id]?.credentialSource)
-        .map(id => store.status(id)),
-        ...(config?.credentialManagement?.mode === 'encrypted-local' ? { storage: 'encrypted-local' } : {}) });
+      const onboarding = req.get('X-Sigilrail-Onboarding') === '1';
+      const slots = modelProviderIds.flatMap(provider => {
+        const slot = config[provider];
+        if (!slot?.credentialSource) return [];
+        const status = store.status(provider);
+        return [onboarding ? { ...status, onboarding: {
+          catalog: hasModelDiscovery(provider) ? 'provider' : 'manual',
+          siKey: handoff(slot.clientIds),
+        } } : status];
+      });
+      res.json({ credentials: slots, ...(config.credentialManagement?.mode === 'encrypted-local' ? { storage: 'encrypted-local' } : {}) });
     } catch { res.status(503).json({ error: 'credential-store-unavailable' }); }
   });
   const updateCredential: RequestHandler = (req, res) => {

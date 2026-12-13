@@ -69,6 +69,9 @@ try {
   await page.goto(origin+'/dashboard#models');
   await page.locator('#keyBtn').click();
   await signIn(manager);
+  await page.locator('#mcSecret').waitFor();
+  assert.match(await page.locator('#mdGrantHelp').textContent(),/key issuer checks your current permissions/);
+  assert(await page.locator('#mdCallerSignIn').isHidden());
   await page.locator('#mcSecret').fill(provider);
   await page.locator('#mcSave').click();
   await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();

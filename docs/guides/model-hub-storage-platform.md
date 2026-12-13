@@ -76,3 +76,32 @@ administrators. Service account profile, second-account denial, signature and
 packaging checks, ACL/reparse/SQLite sidecar safeguards, crash recovery and
 browser initialization are separate requirements. Do not copy DPAPI blobs
 between hosts or substitute another account on failure.
+
+### Interrupted encrypted writes: qualification only
+
+The same Windows workflow now also exercises an isolated, single-row SQLite
+fixture. The driver rereads a disposable provider-vault wrapper and starts a
+new DPAPI helper for each transaction. It sends a 32-byte key, a test-only
+expected payload digest and random test bytes to a separate Node process by
+private pipe, never as command arguments. No provider account is used.
+The worker binds AES-256-GCM to the store UUID, fixture format and revision,
+uses a rollback journal, synchronous EXTRA and exclusive locking, and verifies
+the authenticated row before replacing it.
+
+The driver tests writer contention and terminates the worker at two barriers:
+after staging the replacement but before COMMIT, and after COMMIT but before
+closing. A new process must recover the original and replacement respectively.
+It also tests wrong keys with the same DPAPI scope, mismatched store identity,
+changed revision or tag, a missing row or file, and a restored old snapshot.
+Only a digest retained outside the fixture by the test driver distinguishes
+that otherwise valid old snapshot. This is not a durable rollback authority.
+
+Run the portable control with
+`node experiments/windows-model-storage/sqlite-restart.mjs` (Node 24).
+It tests SQLite and AES-GCM with an ephemeral in-memory key, **not** DPAPI.
+For native custody use the Windows Dashboard job's MSVC build and
+`node scripts/omnigate/windows-dpapi-custody-smoke.mjs <absolute-helper-path>`.
+The test assumes trusted temporary directories. It does not qualify Windows
+path/ACL or journal protection, key provisioning or rotation, power loss, a
+specific hot-journal state, second-account separation, or either Gateway
+store. The production Windows refusal remains in place.
