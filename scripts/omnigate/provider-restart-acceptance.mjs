@@ -1,0 +1,280 @@
+/**
+ * Controlled Provider Keys acceptance. A fresh Node process must recover the vault,
+ * SI grant state and issuer-scoped token history. Never use live credentials here.
+ */
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const secret = () => randomBytes(32).toString('base64url');
+const model = 'gemini/gemini-fixture';
+const catalog = '/models?pageSize=100';
+const generate = '/models/gemini-fixture:generateContent';
+const prompt = 'controlled-acceptance-request';
+const reply = 'controlled-acceptance-response';
+let stage = 'setup';
+
+// The parent owns the provider fixture. The Gateway child has neither its expected
+// credential nor a pre-populated model response. Only the two test URLs are routed.
+async function serve() {
+  process.on('disconnect', () => process.exit(1));
+  const [{config, fixturePort, initialize, expectedRefusal}] = await once(process, 'message');
+  const nativeFetch = globalThis.fetch;
+  globalThis.fetch = (input, options) => {
+    const path = [catalog, generate].find(p => String(input) === 'https://generativelanguage.googleapis.com/v1beta' + p);
+    assert(path, 'unexpected network destination');
+    return nativeFetch('http://127.0.0.1:' + fixturePort + path, {...options, redirect:'error'});
+  };
+  const {Gateway} = await import('../../dist/gateway/index.js');
+  if (initialize) {
+    const {EncryptedModelHubCredentials} = await import('../../dist/secrets/model-hub-vault.js');
+    const {UniversalModelKeys} = await import('../../dist/secrets/universal-model-keys.js');
+    (await EncryptedModelHubCredentials.open(config.modelHub, true)).clear();
+    UniversalModelKeys.open(config.modelHub.universalKeys, true).clear();
+  }
+  const gateway = new Gateway(config);
+  if (expectedRefusal) {
+    await assert.rejects(() => gateway.start(), {message:expectedRefusal});
+    assert(!gateway.address());
+    process.exit(0);
+  }
+  await gateway.start();
+  process.send({port:gateway.address().port});
+  await once(process, 'message');
+  await gateway.stop();
+  process.exit(0);
+}
+
+async function run(entry, executablePath) {
+  const name = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
+  assert(['chromium','firefox'].includes(name) && entry);
+  const engine = (await import(pathToFileURL(resolve(entry))))[name];
+  const manager = secret(), issuer = secret(), upstream = secret();
+  const dir = await mkdtemp(join(tmpdir(), 'sigilrail-provider-check-'));
+  const vault = {mode:'encrypted-local',managerClientIds:['key:manager'],file:join(dir,'vault.db'),
+    storeId:randomUUID(),masterKeyEnv:'SIGILRAIL_MODEL_VAULT_RESTART',keyId:'fixture',keyVersion:1};
+  const grants = {file:join(dir,'keys.db'),storeId:randomUUID(),
+    integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_RESTART',issuerClientIds:['key:issuer']};
+  const config = {
+    host:'127.0.0.1',port:0,logLevel:'error',dashboard:{enabled:true},servers:[],
+    security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
+    auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'issuer',key:issuer}]},
+    tokenIntelligence:{enabled:true,sqlitePath:join(dir,'usage.db')},
+    modelHub:{credentialManagement:vault,universalKeys:grants,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+      gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer']}},
+  };
+  const env = {[vault.masterKeyEnv]:secret(),[grants.integrityKeyEnv]:secret()};
+  const calls = [];
+  const fixture = createServer((req, res) => {
+    req.resume();
+    const op = req.method === 'GET' && req.url === catalog ? 'list'
+      : req.method === 'POST' && req.url === generate ? 'infer' : null;
+    calls.push(op);
+    if (!op || req.headers['x-goog-api-key'] !== upstream) return res.writeHead(400).end();
+    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(op === 'list'
+      ? {models:['gemini-fixture','extra-allowed'].map(id => ({name:'models/' + id}))}
+      : {candidates:[{finishReason:'STOP',content:{parts:[{text:reply}]}}],
+         usageMetadata:{promptTokenCount:2,candidatesTokenCount:4,totalTokenCount:6}}));
+  });
+
+  let browser, child, exited, origin, starts = 0, pageErrors = 0;
+  function launch(environment, timeout) {
+    return fork(new URL(import.meta.url), ['--gateway-fixture'], {
+      env:environment, cwd:dir, timeout, execArgv:[], stdio:['ignore','ignore','ignore','ipc'],
+    });
+  }
+  async function rejectWrongKey(variable, expectedRefusal) {
+    const probe = launch({...env,[variable]:secret()}, 20_000);
+    const done = once(probe, 'exit');
+    probe.send({config,fixturePort:fixture.address().port,expectedRefusal});
+    const [code] = await done;
+    assert.equal(code, 0);
+  }
+  async function start() {
+    stage = 'gateway-start-' + (++starts);
+    child = launch(env);
+    exited = once(child, 'exit');
+    const ready = once(child, 'message', {signal:AbortSignal.timeout(20_000)});
+    child.send({config,fixturePort:fixture.address().port,initialize:starts === 1});
+    const [msg] = await Promise.race([ready, exited]);
+    assert(Number.isInteger(msg?.port) && msg.port > 0);
+    origin = 'http://127.0.0.1:' + msg.port;
+  }
+  async function stop() {
+    if (child.connected) child.send('stop');
+    const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    const [code] = await exited;
+    clearTimeout(timer);
+    child = undefined;
+    assert.equal(code, 0);
+  }
+  async function login(page, bearer) {
+    await page.locator('#keyInput').fill(bearer);
+    await Promise.all([page.waitForEvent('load'), page.locator('#keyInput').press('Enter')]);
+  }
+  async function open(path, bearer) {
+    const page = await browser.newPage({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+    page.setDefaultTimeout(12_000);
+    page.on('pageerror', () => pageErrors++);
+    page.on('dialog', d => d.accept());
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.addInitScript(() => localStorage.setItem('mcp-gateway.onboarded.v2','1'));
+    await page.goto(origin + '/dashboard#' + path);
+    await page.locator('#keyBtn').click();
+    await login(page, bearer);
+    return page;
+  }
+  async function issued(page) {
+    await page.locator('#ukOnce').waitFor();
+    const token = await page.locator('#ukSecret').inputValue();
+    assert(/^sk-si-[A-Za-z0-9_-]{43}$/.test(token));
+    await page.locator('#ukDone').click();
+    assert.equal(await page.locator('#ukSecret').inputValue(), '');
+    return token;
+  }
+  async function request(token, path, status, body) {
+    const response = await fetch(origin + path, {
+      method:body ? 'POST' : 'GET',headers:{authorization:'Bearer ' + token,'content-type':'application/json'},
+      body:body && JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(10_000),
+    });
+    assert.equal(response.status, status);
+    return response.json();
+  }
+  async function invoke(token, status, alias = model) {
+    const before = calls.length;
+    const data = await request(token, '/v1/responses', status, {model:alias,input:prompt});
+    assert.equal(calls.length, before + (status === 200 ? 1 : 0));
+    if (status === 200) assert.equal(data.output[0].content[0].text, reply);
+  }
+  async function history(ids) {
+    const path = '/api/v1/token-usage';
+    const {events} = await request(issuer, path, 200);
+    assert.equal(events.length, ids.length);
+    assert.equal(new Set(events.map(e => e.eventId)).size, ids.length);
+    assert.deepEqual(events.map(e => e.siKeyId).sort(), [...ids].sort());
+    for (const e of events) {
+      assert.equal(e.source, 'model-hub');
+      assert.equal(e.gatewayIdentity, 'key:issuer');
+      assert.equal(e.invocationSurface, 'si-key');
+      assert.equal(e.provider, 'gemini');
+      assert.equal(e.status, 'success');
+      assert.deepEqual([e.inputTokens,e.outputTokens,e.totalTokens], [2,4,6]);
+      assert.deepEqual([e.cost,e.currency], [null,null]);
+    }
+    assert.deepEqual((await request(manager, path, 200)).events, []);
+    return events;
+  }
+  async function grantId() {
+    const {keys} = await request(issuer, '/api/v1/ai/keys', 200);
+    assert.equal(keys.length, 1);
+    assert(keys[0].id);
+    return keys[0].id;
+  }
+  try {
+    fixture.listen(0, '127.0.0.1');
+    await once(fixture, 'listening');
+    await start();
+    stage = 'manager-save-and-discover';
+    browser = await engine.launch({headless:true,executablePath});
+    const page = await open('models', manager);
+    await page.locator('#mcSecret').fill(upstream);
+    await page.locator('#mcSave').click();
+    await page.getByText('Key saved. Provider metadata access has not been verified.', {exact:true}).waitFor();
+    assert.deepEqual(calls, []);
+    await page.locator('#mdRefresh').click();
+    await page.getByRole('checkbox', {name:'gemini-fixture',exact:true}).check();
+    await page.locator('#mdGrant').click();
+    stage = 'issuer-handoff-and-create';
+    await page.locator('#ukHandoffSignIn').click();
+    await login(page, issuer);
+    await page.locator('#ukModels option').last().waitFor({state:'attached'});
+    await page.locator('#ukUseLocalBase').click();
+    assert.equal(await page.locator('#ukBase').inputValue(), origin + '/v1');
+    await page.locator('#ukRpm').fill('3');
+    await page.locator('#ukCreate').click();
+    const original = await issued(page);
+    const first = await grantId();
+    stage = 'grant-scope-and-usage';
+    assert.deepEqual((await request(original, '/v1/models', 200)).data.map(m => m.id), [model]);
+    await request(original, '/api/v1/token-usage', 401);
+    await invoke(original, 404, 'gemini/extra-allowed');
+    await invoke(original, 200);
+    stage = 'pause';
+    await page.getByRole('button', {name:'Pause',exact:true}).click();
+    await page.getByRole('button', {name:'Resume',exact:true}).waitFor();
+    await invoke(original, 401);
+    await page.close();
+    await stop();
+
+    stage = 'reject-wrong-master-and-integrity-keys';
+    await rejectWrongKey(vault.masterKeyEnv, 'Model Hub encrypted credential store unavailable');
+    await rejectWrongKey(grants.integrityKeyEnv, 'Universal model key store unavailable');
+
+    await start();
+    stage = 'recover-paused-grant-and-usage';
+    await invoke(original, 401);
+    await history([first]);
+    const fresh = await open('universal-keys', issuer);
+    stage = 'resume-and-rotate';
+    await fresh.getByRole('button', {name:'Resume',exact:true}).click();
+    await fresh.getByRole('button', {name:'Pause',exact:true}).waitFor();
+    await invoke(original, 200);
+    await fresh.getByRole('button', {name:'Rotate',exact:true}).click();
+    const replacement = await issued(fresh);
+    const second = await grantId();
+    assert(original !== replacement && first !== second);
+    await invoke(original, 401);
+    await invoke(replacement, 200);
+    stage = 'revoke';
+    await fresh.getByRole('button', {name:'Revoke',exact:true}).click();
+    await fresh.waitForFunction(() => document.querySelector('#ukList').textContent.includes('No keys yet'));
+    await invoke(replacement, 401);
+    await fresh.close();
+    await stop();
+
+    await start();
+    stage = 'recover-revocation-and-usage';
+    await invoke(original, 401);
+    await invoke(replacement, 401);
+    const events = await history([first, first, second]);
+    await stop();
+    stage = 'privacy-and-dispatch-counts';
+    assert.equal(pageErrors, 0);
+    assert.deepEqual(calls, ['list','infer','infer','infer']);
+    for (const file of [vault.file, grants.file, config.tokenIntelligence.sqlitePath]) {
+      const bytes = await readFile(file);
+      for (const value of [upstream,original,replacement,manager,issuer,...Object.values(env),prompt,reply]) assert(!bytes.includes(value));
+    }
+    return {result:'controlled-pass',platform:process.platform,node:process.version,browser:name,version:browser.version(),
+      gatewayStarts:starts,provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
+      catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'infer').length,
+      durableEvents:events.length,fixtureTokens:events.reduce((sum,e) => sum + e.totalTokens, 0),cost:null,p0:'not-qualified'};
+  } finally {
+    if (child) { child.kill('SIGKILL'); await exited; }
+    await browser?.close();
+    if (fixture.listening) { fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)); }
+    await rm(dir, {recursive:true,force:true});
+  }
+}
+
+if (process.argv[2] === '--gateway-fixture' && process.send) {
+  await serve();
+} else if (process.platform === 'win32') {
+  console.error(JSON.stringify({result:'blocked',reason:'native durable storage not qualified',p0:'not-qualified'}));
+  process.exitCode = 2;
+} else {
+  try {
+    console.log(JSON.stringify(await run(...process.argv.slice(2))));
+  } catch (error) {
+    // Playwright and assertion messages can contain submitted values. Never print them.
+    const line = error.stack?.match(/provider-restart-acceptance\.mjs:(\d+)/)?.[1];
+    console.error(JSON.stringify({result:'failed',stage,line,p0:'not-qualified'}));
+    process.exitCode = 1;
+  }
+}

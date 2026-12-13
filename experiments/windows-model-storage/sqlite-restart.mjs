@@ -24,16 +24,32 @@ export async function qualifyRestart(store, loadKey, otherKey) {
       return Buffer.concat([key, pin, payload]);
     } finally { key.fill(0); }
   }
-  function check(accept, pin, {mode = 'probe', id = store, key} = {}) {
+  function check(accept, pin, {mode = 'probe', id = store, key, directory = cwd} = {}) {
     const frame = input(pin, mode === 'init' ? first : Buffer.alloc(32), key);
     try {
       const r = spawnSync(process.execPath, args(mode, id), {
-        cwd, input:frame, timeout:10_000, maxBuffer:1024, windowsHide:true,
+        cwd:directory, input:frame, timeout:10_000, maxBuffer:1024, windowsHide:true,
       });
       assert.ifError(r.error);
       assert.equal(r.status, accept ? 0 : 1, mode + (accept ? ' should succeed' : ' should refuse'));
       assert.equal(r.stdout.length + r.stderr.length, 0, 'worker leaked diagnostics');
     } finally { frame.fill(0); }
+  }
+  // Never overwrite the live fixture by path. Each negative control gets a
+  // fresh, create-only copy under the driver's private temporary directory.
+  function rejectSnapshot(bytes, validPin, mutation) {
+    const directory = mkdtempSync(join(cwd, 'sigilrail-restart-'));
+    try {
+      const copy = join(directory, 'fixture.sqlite');
+      writeFileSync(copy, bytes, {flag:'wx', mode:0o600});
+      check(true, validPin, {directory}); // Prove the snapshot is readable first.
+      if (mutation) {
+        const db = new DatabaseSync(copy);
+        try { db.exec(mutation); } finally { db.close(); }
+      }
+      check(false, replacement, {directory});
+      check(true, replacement); // The committed original is still intact.
+    } finally { rmSync(directory, {force:true, recursive:true, maxRetries:3}); }
   }
   function inspectDisk() {
     const key = loadKey();
@@ -85,16 +101,9 @@ export async function qualifyRestart(store, loadKey, otherKey) {
 
     // One-sided rollback is detected only because the parent retained the expected pin.
     const committed = readFileSync(file);
-    writeFileSync(file, prior);
-    check(false, replacement);
-    writeFileSync(file, committed);
-    check(true, replacement);
+    rejectSnapshot(prior, original);
     for (const mutation of ['UPDATE sample SET revision=1', 'UPDATE sample SET tag=zeroblob(16)', 'DELETE FROM sample']) {
-      const db = new DatabaseSync(file);
-      try { db.exec(mutation); } finally { db.close(); }
-      check(false, replacement);
-      writeFileSync(file, committed);
-      check(true, replacement);
+      rejectSnapshot(committed, replacement, mutation);
     }
     unlinkSync(file);
     check(false, replacement);
