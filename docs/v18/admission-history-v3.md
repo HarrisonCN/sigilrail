@@ -6,7 +6,7 @@
 
 Use a sequential signed continuation and full read-only replay before building a process-local exact lookup map. This measures the cost of retaining every original signature. It gives no succinct proof to a remote verifier. Memory and startup work grow with history length. There is no compaction, live append, automatic upgrade, independent publication service or key change in this experiment.
 
-- For staging, supply a quiescent V2 snapshot in a private POSIX directory, not a cutover-frozen writer. Use trusted roots, scopes, migration commitment and an exact terminal floor from outside the candidate. Staging can replay the selected path-bound successor with its original archive pins; the independent checkpoint below requires an unrotated original. Keep the original and any archives. Use a fresh path for each build.
+- For staging, supply a quiescent V2 snapshot in a private POSIX directory, not a cutover-frozen writer. Use trusted roots, scopes, migration commitment and an exact terminal floor from outside the candidate. Staging can replay the selected path-bound successor with its original archive pins; the format-1 independent checkpoint below requires an unrotated original, while format 2 requires a separately approved successor. Keep the original and any archives. Use a fresh path for each build.
 - In `src/security/admission-history-v3.ts`, staging replays the original store. A migration signature binds the stream, Admission root, V2 migration, terminal head, physical catalog commitment, prior entry commitment and segment size. The same pinned Admission identity signs the continuation. Only authorized offline inputs may reach this signer. It checks claim format, configured scope and uniqueness, and does not authenticate a live workload.
 - Each receipt commits to the migration, sequence, predecessor and claim. Each manifest commits to an ordered array of envelope hashes, segment number, range, migration and predecessor manifest (initially the migration). Distinct V3 signing domains use the existing canonical document codec and native Ed25519 **and** ML-DSA-65. The first receipt follows the migration. Segments contain 256 records except for the final partial segment. Limits are 64 new segments, 8 KiB per row and 160 MiB per successor database.
 - One exclusive rollback-journal transaction commits before staging returns a candidate pin. Retain the exact version, sequence, segment count and last manifest digest independently. Read-only replay requires that pin, the original inputs and every contiguous signed row. A local pin retained by this benchmark cannot detect simultaneous rollback or establish which of two valid forks was approved.
@@ -27,7 +27,7 @@ The regression covers duplicate keys across formats, unauthorized scope, wrong k
 
 ## First independent V3 history checkpoint
 
-**Offline experiment, unrotated V2 prefix only.** “Offline” means that no
+**Format 1: offline experiment, unrotated V2 prefix only.** “Offline” means that no
 Admission or Gateway writer runs. Both commands require a separate, live
 [read-only V2 Recovery Anchor](admission-recovery-anchor-xviii.md) on local
 pinned TLS. Its head covers V2 **only**, not any V3 receipt. Stop the
@@ -115,9 +115,71 @@ npm test -- test/admission-history-checkpoint.test.ts --maxWorkers=1
 SIGILRAIL_OFFLINE_V3_REPORT=1 SIGILRAIL_OFFLINE_V3_SCALE=10000 npm test -- test/admission-history-checkpoint.test.ts --maxWorkers=1
 ```
 
-The default scale case is 3,073 records. Both sizes use one V1 and two V2
+The default unrotated case is 3,073 records. Both sizes use one V1 and two V2
 receipts; **only those first three records** reach the V2 terminal. The
 rest are offline V3 records. Optional reporting prints fixture commitments,
 file digests (V2, V3, Anchor, endpoint pin, V2 checkpoint pin) and elapsed
 wall times including process startup and handoff. This does not measure live
 admission capacity or throughput.
+
+## Detached V2 prefix: independent V3 checkpoint format 2
+
+The same issue and verify commands also accept a **distinct protected format-2
+profile** for a quiescent, path-bound physical V2 successor. Use the same
+common fields as above with `"format": 2` and add a required `detached` object:
+
+- `archivePins`: absolute path to the complete, ordered list of archive file
+  paths and exact SHA-256 digests, independently retained at export.
+- `authority`: absolute path to the separately trusted public catalog signer.
+  Use a single signer epoch for the full selection.
+- `approvals`: one to four ordered `{document, pin}` pairs of absolute paths.
+  Start at generation 1 and include **every** independently pinned signed
+  [generation approval](admission-generation-approval-xxi.md), not just the tip.
+  Generation 2 means two rotations and three physical V2 databases including
+  the original. Each generation must add at least one signed, sealed archive.
+- `catalogDigest`: the independently approved final generation catalog digest.
+  This domain-separated digest differs from the plain hash of the catalog
+  inside the signed V3 migration. The existing V2 checkpoint must attest this
+  physical projection and the exact selected V2 terminal.
+- `registerReader`: absolute path to the protected `{roots, endpoint}` reader
+  for the independent [catalog register](catalog-register.md). The reader and
+  V2 Anchor need different local ports, pinned certificates and read credentials.
+  Provision a read token, not a publisher token. The witness read route can
+  accept a privileged token too; the client cannot infer its remote privileges.
+  Use separate hybrid signing components for the four roles above, catalog
+  authority and register witness. The witness's Ed25519 authority key must
+  also be separate. These checks do not prove independent administration.
+
+Keep the selected successor at its original authorized absolute path. Stop
+Admission writers and keep all selected files stable. The earlier, frozen
+sources stay frozen; the commands do not open those databases. The ordered
+archives, cutover receipt for each approval and the actual final catalog
+must agree with the **same** original signed V2 prefix replay. Both the
+migration commitment and independent catalog digest must match. Every
+approval must still fall inside `maxAgeMs` (maximum one day); this narrow
+experiment cannot qualify older chains or a catalog key change.
+
+After replay each command requests the exact V2 Anchor head and a fresh,
+nonce-bound register-only observation at `/v2/catalog/current`. A static
+approval witness is insufficient. The register's one-second deadline and
+the Anchor's five-second deadline must still hold at the final check. The
+catalog pins are re-read; loss or mismatch refuses the operation. Neither
+check is a writer lease or proof of cross-service atomicity. A later change
+or rollback of all independently held inputs remains undetectable.
+
+Retain the new `{format: 2, sequence, digest}` pin independently. The
+`sigilrail-offline-admission-history-v3-checkpoint:v2` signature binds the
+approval pin chain, catalog digest and authority epoch, witness roots digest
+and the existing history evidence. This does not publish to either service,
+activate a writer or authorize a new operation. Format 1 remains unchanged
+and cannot consume a detached source or format-2 checkpoint.
+
+```sh
+SIGILRAIL_OFFLINE_V3_REPORT=1 npm test -- test/admission-history-checkpoint.test.ts --maxWorkers=1 -t "requires all detached cutovers"
+```
+
+This separate case uses three SQLite generations with two detached 512-row
+archives. The live V2 Anchor checks genesis 2 and 128 ordered groups of
+eight receipts through sequence **1,026**, respecting its normal limits.
+The remaining 2,047 records up to **3,073** are signed offline V3 history.
+This exercises custody and exact replay, not live V3 scale.

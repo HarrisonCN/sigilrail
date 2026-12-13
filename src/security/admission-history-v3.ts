@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { admissionScopeAllowed, executionAdmissionClaim, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor } from './execution-admission.js';
-import { readExecutionAdmissionV2CheckpointEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
+import { ADMISSION_SEGMENT_CAPACITY, MAX_ADMISSION_V2_SEGMENTS, readExecutionAdmissionV2CheckpointEntries, type ExecutionAdmissionV2Store } from './execution-admission-v2.js';
 import { canonical, signDocument, verifyDocument } from './pq-documents.js';
 import type { HybridPrivateKey } from './pq.js';
 import { digestHex, hash } from './witness-v2.js';
@@ -28,16 +28,27 @@ const envelope = z.object({
   signature: z.object({ alg: z.literal('ed25519+ml-dsa-65'), ed25519: z.string().length(88), mldsa: z.string().length(4412) }).strict(),
 }).strict();
 
-function prefix(input: Source) {
+function prefix(input: Source, cutovers?: readonly { cutoverEndpoint: ExecutionAdmissionFloor; archives: unknown[] }[]) {
   const { store, terminal } = structuredClone(input);
   const history = readExecutionAdmissionV2CheckpointEntries(store, terminal);
+  if (cutovers) {
+    if (!history.physicalCatalog || cutovers.length !== history.physicalCatalog.generation ||
+        cutovers.length > MAX_ADMISSION_V2_SEGMENTS) throw new Error('Incomplete physical generation history');
+    for (const { cutoverEndpoint, archives } of cutovers) {
+      const firstEligible = store.migrationFloor.sequence + archives.length * ADMISSION_SEGMENT_CAPACITY;
+      if (cutoverEndpoint.sequence < firstEligible ||
+          history.entries[cutoverEndpoint.sequence - 1]?.receiptDigest !== cutoverEndpoint.digest) {
+        throw new Error('Unmatched historical cutover endpoint');
+      }
+    }
+  }
   const migration = { format: 3, stream: store.roots.stream, admissionRoot: history.admissionRoot,
     v2Migration: history.migrationDigest, terminal: history.head, catalog: hash(history.physicalCatalog ?? null),
     segmentSize, priorIndex: hash(history.entries) };
   const index = new Map(history.entries.map(entry => [entry.operationKey, entry.receiptDigest]));
   const first = history.entries[store.migrationFloor.sequence];
   const genesis = first && { sequence: first.sequence, digest: first.receiptDigest };
-  return { store, migration, index, genesis, rotated: !!history.physicalCatalog };
+  return { store, migration, index, genesis, physical: history.physicalCatalog };
 }
 
 function transaction<T>(file: string, create: boolean, work: (db: SqliteDatabase) => T) {
@@ -116,9 +127,9 @@ export function verifyAdmissionHistoryV3(file: string, source: Source, retained:
   return replay(file, source, retained).lookup;
 }
 
-function replay(file: string, source: Source, retained: Pin) {
+function replay(file: string, source: Source, retained: Pin, cutovers?: Parameters<typeof prefix>[1]) {
   const pin = pinSchema.parse(retained);
-  const state = prefix(source);
+  const state = prefix(source, cutovers);
   const { witnessId, publicKey } = state.store.roots;
   const count = pin.sequence - state.migration.terminal.sequence;
   if (Math.ceil(count / segmentSize) !== pin.segments) throw new Error('Invalid retained segment count');
@@ -156,7 +167,7 @@ function replay(file: string, source: Source, retained: Pin) {
     }
     if (predecessor !== pin.manifest) throw new Error('V3 manifest pin mismatch');
     const lookup = { sequence, segments: pin.segments, receiptDigest: (operationKey: string) => state.index.get(digestHex.parse(operationKey)) };
-    return { lookup, prefix: state.migration, rotated: state.rotated, genesis: state.genesis,
+    return { lookup, prefix: state.migration, physical: state.physical, genesis: state.genesis,
       migration, lastReceipt: previous, endpoint: { format: 3 as const, sequence, segments: pin.segments, manifest: predecessor } };
   });
 }
@@ -164,7 +175,16 @@ function replay(file: string, source: Source, retained: Pin) {
 /** Recomputed evidence only. A successful replay says nothing about custody, approval or currentness. */
 export function replayUnrotatedAdmissionHistoryV3(file: string, source: Source, retained: unknown) {
   if (source.store.archivePins !== undefined) throw new Error('V3 custody requires an unrotated V2 source');
-  const { lookup: _, rotated, genesis, ...facts } = replay(file, source, pinSchema.parse(retained));
-  if (rotated || !genesis) throw new Error('V3 custody requires an unrotated V2 receipt prefix');
+  const { lookup: _, physical, genesis, ...facts } = replay(file, source, pinSchema.parse(retained));
+  if (physical || !genesis) throw new Error('V3 custody requires an unrotated V2 receipt prefix');
   return { ...facts, genesis };
+}
+
+/** Use the exact catalog and cutover rows from the same signed prefix replay.
+ * Caller must authenticate each publication and its independently retained pin. */
+export function replayDetachedAdmissionHistoryV3(file: string, source: Source, retained: unknown,
+  cutovers: NonNullable<Parameters<typeof prefix>[1]>) {
+  const { lookup: _, physical, genesis, ...facts } = replay(file, source, pinSchema.parse(retained), cutovers);
+  if (!physical || !genesis) throw new Error('V3 custody requires a detached V2 prefix');
+  return { physical, evidence: { ...facts, genesis } };
 }
