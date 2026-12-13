@@ -1,22 +1,27 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { catalogAuthority } from '../src/security/admission-generation-approval.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { catalogRegister } from '../src/security/catalog-register.js';
+import { initializeWitness } from '../src/security/witness-service.js';
+import { verifyDocument } from '../src/security/pq-documents.js';
+import { approveGenerationCatalog, catalogAuthority, generationCatalogDigest } from '../src/security/admission-generation-approval.js';
 import { issueHistoryCheckpoint, verifyHistoryCheckpoint } from '../src/security/admission-history-checkpoint.js';
 import { stageAdmissionHistoryV3 } from '../src/security/admission-history-v3.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
 import { issueIndependentAdmissionCheckpoint } from '../src/security/execution-admission-independent-checkpoint.js';
-import { advanceExecutionAdmissionRecoveryAnchor, initializeExecutionAdmissionRecoveryAnchor,
+import { ADMISSION_ANCHOR_BATCH, advanceExecutionAdmissionRecoveryAnchor, initializeExecutionAdmissionRecoveryAnchor,
   startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
-import { activateExecutionAdmissionV2Archive, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { activateExecutionAdmissionV2Archive, inspectExecutionAdmissionV2Generation, migrateExecutionAdmissionV2,
+  openExecutionAdmissionV2, type ExecutionAdmissionV2Store } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
-import { localCert, port, seal, sha } from './helpers/witness-deployment.js';
+import { deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
 const purpose = 'offline-admission-history-v3';
 const floor = (r: ExecutionAdmissionReceipt) => ({ sequence: r.payload.sequence, digest: executionAdmissionReceiptDigest(r) });
@@ -77,7 +82,7 @@ async function fixture(dir: string, count: number, prefix = 3) {
   initializeExecutionAdmissionRecoveryAnchor(service);
   const server = await startExecutionAdmissionRecoveryAnchor(service);
   return { file, profile, key, save, root, endpoint, priorCheckpoint, pin, reader, authority, prior, store, terminal, writer,
-    anchorDb, submitter, claim, close: async () => {
+    receipts, priorAuthority, anchorDb, submitter, claim, close: async () => {
       if (!server.listening) return;
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -190,4 +195,180 @@ describe.skipIf(process.platform === 'win32')('independent offline history custo
       await expect(issueHistoryCheckpoint(f.file, f.key)).rejects.toThrow('archive content pins');
     } finally { await f?.close(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
+
+  it('requires all detached cutovers, live register and exact V2 Anchor after two real rotations', async () => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'offline-detached-'));
+    const external = await deployment();
+    let f: Awaited<ReturnType<typeof fixture>> | undefined;
+    try {
+      f = await fixture(dir, 514, 513);
+      const { root, save, writer, receipts, priorCheckpoint, prior, priorAuthority, submitter, claim } = f;
+      const signer = generate(), admissionKey = writer.publicKey;
+      const catalogSigner = catalogAuthority.parse({
+        authorityId: 'physical', keyId: 'catalog-1', keyVersion: 1, publicKey: signer.publicKey,
+      });
+      const rotate = (store: ExecutionAdmissionV2Store, ordinal: number) => {
+        const retainedFloor = floor(receipts.at(-1)!);
+        const file = root('archive-' + ordinal);
+        const pin = { file, digest: exportDetachedAdmissionV2Segment(store, ordinal, file).digest };
+        const selection = { ...store, retainedFloor, archivePins: [...(store.archivePins ?? []), pin] };
+        const db = root('database-' + ordinal);
+        activateExecutionAdmissionV2Archive(selection, db);
+        const next = { ...selection, db };
+        return { next, observed: inspectExecutionAdmissionV2Generation(next) };
+      };
+      const append = (store: ExecutionAdmissionV2Store, stop: number) => {
+        const active = openExecutionAdmissionV2(store, writer.privateKey);
+        try {
+          for (let i = receipts.length + 2; i <= stop; ++i) receipts.push(active.decide(claim(i), undefined, true).receipt!);
+        } finally { active.close(); }
+      };
+      const first = rotate(f.store, 1);
+      const a = approveGenerationCatalog(first.observed.catalog, first.observed.catalogDigest, catalogSigner,
+        admissionKey, signer.privateKey);
+      append(first.next, 1025);
+      const middle = issueIndependentAdmissionCheckpoint(first.next, floor(receipts.at(-1)!), root('middle-index'),
+        priorAuthority, prior.privateKey, 1, first.observed.catalogDigest, priorCheckpoint);
+      const second = rotate(first.next, 2);
+      const b = approveGenerationCatalog(second.observed.catalog, second.observed.catalogDigest, catalogSigner,
+        admissionKey, signer.privateKey, { ...a, authority: catalogSigner });
+      append(second.next, 1026);
+      const store = second.next, terminal = floor(receipts.at(-1)!);
+      const prefix = issueIndependentAdmissionCheckpoint(store, terminal, root('last-index'),
+        priorAuthority, prior.privateKey, 1, second.observed.catalogDigest, middle);
+      expect(prefix.document.payload.physical.ordinal).toBe(2);
+      expect(() => openExecutionAdmissionV2(f!.store, writer.privateKey)).toThrow('permanently frozen');
+      expect(() => openExecutionAdmissionV2(first.next, writer.privateKey)).toThrow('permanently frozen');
+
+      // Advance the actual Anchor once per signed receipt, in ordered groups within its existing budget.
+      let batches = 0;
+      for (let i = 1; i < receipts.length; i += ADMISSION_ANCHOR_BATCH) {
+        if (batches && batches % 4 === 0) await sleep(1050);
+        const group = receipts.slice(i, i + ADMISSION_ANCHOR_BATCH);
+        const { payload } = await advanceExecutionAdmissionRecoveryAnchor(submitter, floor(receipts[i - 1]!), group);
+        expect(payload).toMatchObject({ disposition: 'advanced', floor: floor(group.at(-1)!) });
+        batches++;
+      }
+      expect(batches).toBe(128);
+      const registerConfig = join(external.dir, 'register.json');
+      const custody = { db: join(external.dir, 'catalog.sqlite'), genesis: a.pin, retained: a.pin,
+        authority: catalogSigner, admissionKey };
+      seal(registerConfig, custody);
+      catalogRegister(registerConfig, { kind: 'init', document: a.document });
+      catalogRegister(registerConfig, { kind: 'publish', document: b.document });
+      seal(registerConfig, { ...custody, retained: b.pin });
+      const selection = { authority: catalogSigner, admissionKey, retained: b.pin };
+      seal(external.wc, { ...external.wcfg, catalogObservation: { ...selection, registerConfig } });
+      initializeWitness(external.wc);
+      const witness = await external.start('witness');
+
+      const history = root('v3-detached');
+      function* tail() { for (let i = terminal.sequence + 1; i <= total; i++) yield claim(i); }
+      const endpoint = stageAdmissionHistoryV3(history, { store, terminal }, tail(), writer.privateKey);
+      const detached = { catalogDigest: second.observed.catalogDigest, authority: save('catalog-authority', catalogSigner),
+        archivePins: save('archive-pins', store.archivePins),
+        registerReader: save('register-reader', { endpoint: external.endpoints.wread, roots: external.roots }),
+        approvals: [a, b].map(({ document, pin }, i) => ({
+          document: save('approval-' + i, document), pin: save('catalog-pin-' + i, pin),
+        })) };
+      const profile = { ...f.profile, format: 2, history, database: store.db, historyPin: save('detached-endpoint', endpoint),
+        terminalReceipt: save('new-terminal', receipts.at(-1)), v2Checkpoint: save('latest', prefix.document),
+        v2CheckpointPin: save('latest-pin', prefix.pin), detached, maxAgeMs: 600000 };
+      const file = save('detached-profile', profile);
+      const archives = store.archivePins.map(p => p.file);
+      const files = [f.store.db, first.next.db, store.db, history, f.anchorDb, custody.db, ...archives,
+        detached.archivePins, ...detached.approvals.map(p => p.pin), profile.v2CheckpointPin, profile.historyPin];
+      const before = files.map(digest);
+      const started = performance.now();
+      const issued = await cli('issue-v3-history-checkpoint', file, '--signing-key', f.key);
+      const signed = performance.now();
+      expect(issued).toMatchObject({ ok: true, status: 'SignedOfflineHistoryCandidate', pin: { format: 2, sequence: total },
+        document: { payload: { format: 2, previousCheckpoint: prefix.pin,
+          evidence: { prefix: { catalog: hash(second.observed.catalog), terminal }, endpoint },
+          detached: { pins: [a.pin, b.pin], catalogDigest: second.observed.catalogDigest,
+            witnessRootsDigest: hash(external.roots) } } } });
+      const opts = { keyId: f.authority.keyId, backend: 'native' as const };
+      expect(verifyDocument(issued.document, f.authority.publicKey, 'sigilrail-offline-admission-history-v3-checkpoint:v2', opts).ok).toBe(true);
+      expect(verifyDocument(issued.document, f.authority.publicKey, 'sigilrail-offline-admission-history-v3-checkpoint:v1', opts).ok).toBe(false);
+      const document = save('sealed', issued.document), pin = save('held', issued.pin);
+      unlinkSync(f.key);
+      const verified = await cli('verify-v3-history-checkpoint', file, '--checkpoint', document, '--checkpoint-pin', pin);
+      const finished = performance.now();
+      expect(verified).toEqual({ ok: true, status: 'VerifiedOfflineHistory', endpoint, pin: issued.pin });
+      const after = files.map(digest);
+      expect(after).toEqual(before);
+      if (process.env.SIGILRAIL_OFFLINE_V3_REPORT === '1') {
+        console.log(JSON.stringify({ records: total, anchor: terminal, batches, generations: 3, endpoint,
+          detached: issued.document.payload.detached, previous: prefix.pin, pin: issued.pin, before, after,
+          issueCliMs: signed - started, verifyCliMs: finished - signed }));
+      }
+
+      const verify = () => verifyHistoryCheckpoint(file, document, pin);
+      seal(file, { ...profile, format: 1 });
+      await expect(verify()).rejects.toThrow();
+      seal(file, { ...profile, detached: { ...detached, catalogDigest: first.observed.catalogDigest } });
+      await expect(verify()).rejects.toThrow('Unexpected catalog');
+      seal(file, { ...profile, detached: { ...detached, approvals: [detached.approvals[1]] } });
+      await expect(verify()).rejects.toThrow('predecessor');
+      seal(file, { ...profile, maxAgeMs: 1 });
+      await expect(verify()).rejects.toThrow('Stale catalog');
+      seal(file, profile);
+      seal(detached.approvals[0]!.pin, b.pin);
+      await expect(verify()).rejects.toThrow('independent catalog floor');
+      seal(detached.approvals[0]!.pin, a.pin);
+      seal(detached.authority, { ...catalogSigner, keyVersion: 2 });
+      await expect(verify()).rejects.toThrow('approval signature');
+      seal(detached.authority, catalogSigner);
+      for (const other of [catalogSigner.publicKey, external.roots.publicKey]) {
+        for (const component of ['ed25519', 'mldsa'] as const) {
+          seal(profile.authority, { ...f.authority, publicKey: { ...f.authority.publicKey, [component]: other[component] } });
+          await expect(verify()).rejects.toThrow('independent signing keys');
+        }
+      }
+      seal(profile.authority, { ...f.authority, publicKey: { ...f.authority.publicKey, ed25519: external.roots.authorityPublicKey } });
+      await expect(verify()).rejects.toThrow('Witness root requires independent signing keys');
+      seal(profile.authority, f.authority);
+
+      // Both approvals are valid, independently selected and end at the same final physical catalog.
+      // The first operator selection is inconsistent with the original retained receipt history.
+      const wrong = { ...first.observed.catalog, cutoverEndpoint: {
+        ...first.observed.catalog.cutoverEndpoint, digest: floor(receipts[0]!).digest,
+      } };
+      const priorMismatch = approveGenerationCatalog(wrong, generationCatalogDigest(wrong), catalogSigner, admissionKey, signer.privateKey);
+      const last = approveGenerationCatalog(second.observed.catalog, second.observed.catalogDigest, catalogSigner,
+        admissionKey, signer.privateKey, { ...priorMismatch, authority: catalogSigner });
+      const mismatched = [priorMismatch, last].map((link, i) => ({
+        document: save('other-catalog-' + i, link.document), pin: save('other-selection-' + i, link.pin),
+      }));
+      seal(file, { ...profile, detached: { ...detached, approvals: mismatched } });
+      await expect(verify()).rejects.toThrow('historical cutover endpoint');
+      seal(file, profile);
+      seal(detached.archivePins, [...store.archivePins].reverse());
+      await expect(verify()).rejects.toThrow('original archive content pins');
+      seal(detached.archivePins, store.archivePins);
+      renameSync(archives[0]!, root('held-archive'));
+      await expect(verify()).rejects.toThrow();
+      copyFileSync(archives[1]!, archives[0]!);
+      await expect(verify()).rejects.toThrow('archive digest mismatch');
+      renameSync(root('held-archive'), archives[0]!);
+      copyFileSync(store.db, root('wrong-path'));
+      seal(file, { ...profile, database: root('wrong-path') });
+      await expect(verify()).rejects.toThrow('path-bound successor');
+      seal(file, profile);
+      const endpointConfig = external.endpoints.wread!;
+      for (const field of ['port', 'tokenFile', 'caFile'] as const) {
+        const mixed = { ...endpointConfig, [field]: f.reader.endpoint[field] };
+        seal(detached.registerReader, { endpoint: mixed, roots: external.roots });
+        await expect(verify()).rejects.toThrow('Independent Anchor reader');
+      }
+      seal(detached.registerReader, { endpoint: endpointConfig, roots: external.roots });
+      await expect(verify()).resolves.toEqual({ status: 'VerifiedOfflineHistory', endpoint, pin: issued.pin });
+      await stop(witness);
+      await expect(verify()).rejects.toThrow();
+      seal(external.wc, { ...external.wcfg, catalogObservation: { ...selection, approvalFile: detached.approvals[1]!.document } });
+      await external.start('witness');
+      await expect(verify()).rejects.toMatchObject({ httpStatus: 404 });
+      expect(files.map(digest)).toEqual(before);
+    } finally { await f?.close(); await external.close(); rmSync(dir, { recursive: true, force: true }); }
+  }, 240000);
 });

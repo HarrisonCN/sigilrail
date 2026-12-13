@@ -415,8 +415,11 @@ function equalAdmissionRoots(a: ExecutionAdmissionStore['roots'], b: Pin['admiss
  * No submission capability or cached observation is accepted or returned. */
 export async function observeExactAdmissionPrefix(file: string, prefix: {
   admissionRoot: string; v2Migration: string; terminal: ExecutionAdmissionFloor;
-}, migrationFloor: ExecutionAdmissionFloor, genesis: ExecutionAdmissionFloor) {
-  const reader = clientOf(file), { pin } = reader;
+}, migrationFloor: ExecutionAdmissionFloor, genesis: ExecutionAdmissionFloor,
+  register?: Pick<Client['transport'], 'port' | 'credentialDigest' | 'certificateFingerprint'>) {
+  const reader = clientOf(file), { pin, transport } = reader;
+  if (register && (register.port === transport.port || register.credentialDigest === transport.credentialDigest ||
+      register.certificateFingerprint === transport.certificateFingerprint)) throw new Error('Independent Anchor reader required');
   const exact = executionAdmissionFloorV2.parse(prefix.terminal);
   if (admissionV1Root(admissionConfig(pin)) !== prefix.admissionRoot || pin.migrationDigest !== prefix.v2Migration ||
       !floorMatches(pin.migrationFloor, migrationFloor) || !floorMatches(pin.genesis, genesis)) {

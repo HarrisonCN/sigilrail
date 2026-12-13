@@ -105,12 +105,14 @@ export function issueIndependentAdmissionCheckpoint(
 
 /** An exact offline historical checkpoint, not a live lease. No caller may learn its trusted pin from this document. */
 export function verifyIndependentAdmissionCheckpoint(retained: Retained, ctx: Context,
-  expected: { head: ExecutionAdmissionFloor; migrationDigest: string; catalogDigest: string | null; maxAgeMs: number },
+  expected: { head: ExecutionAdmissionFloor; migrationDigest: string; catalogDigest: string | null; maxAgeMs: number;
+    physical?: Generation },
 ) {
   const d = verifyRetained(retained, ctx), p = d.payload;
   const head = executionAdmissionFloorV2.parse(expected.head);
   const maxAgeMs = z.number().int().min(1).max(86_400_000).parse(expected.maxAgeMs);
   if (!equal(head, p.state.head) || digestHex.parse(expected.migrationDigest) !== p.state.migrationDigest ||
+      (expected.physical !== undefined && !equal(p.physical, generation.parse(expected.physical))) ||
       z.nullable(digestHex).parse(expected.catalogDigest) !== p.physical.catalogDigest || ctx.now - p.signedAt >= maxAgeMs) {
     throw new Error('Independent checkpoint is stale or does not bind the selected state');
   }

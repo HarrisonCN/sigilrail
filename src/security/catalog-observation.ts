@@ -67,6 +67,19 @@ export async function fetchPinnedCatalog(endpoint: LocalEndpoint, policy: Select
 /** Admission caches one exact local writer selection. Only a fresh register-domain
  * response can start a new eligibility interval. No state survives process exit. */
 export function bindCatalogWriterFence(file: string, selection: unknown, servicePort: number) {
+  const { fresh, refresh, monitor, close } = bindRegisterReader(file, selection, servicePort);
+  return { fresh, refresh, monitor, close };
+}
+
+/** A single register-domain observation for an offline custodian. Same challenge,
+ * transport and one-second interval as the writer; no monitor or activation. */
+export function bindCatalogCustodyReader(file: string, selection: unknown) {
+  const { roots, wire, fresh, refresh } = bindRegisterReader(file, selection);
+  const { port, certificateFingerprint, credentialDigest } = wire;
+  return { roots, identity: { port, certificateFingerprint, credentialDigest }, fresh, refresh };
+}
+
+function bindRegisterReader(file: string, selection: unknown, servicePort?: number) {
   const policy = catalogSelection.parse(selection);
   const { endpoint, roots } = z.object({ endpoint: localEndpoint, roots: witnessRoots }).strict()
     .parse(JSON.parse(protectedText(file, 16384, true)));
@@ -98,5 +111,5 @@ export function bindCatalogWriterFence(file: string, selection: unknown, service
     }, 500);
     timer.unref();
   }
-  return { fresh, refresh: observe, monitor, close() { lifetime.abort(); clearTimeout(timer); deadline = 0; } };
+  return { roots, wire, fresh, refresh: observe, monitor, close() { lifetime.abort(); clearTimeout(timer); deadline = 0; } };
 }
