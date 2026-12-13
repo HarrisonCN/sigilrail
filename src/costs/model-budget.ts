@@ -5,7 +5,8 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
-import { isModelCurrency, MAX_MODEL_MONEY } from './model-pricing.js';
+import type { TokenCounts } from '../observability/token-normalize.js';
+import { isModelCurrency, MAX_MODEL_MONEY, quoteTextPrice, type TextPrice } from './model-pricing.js';
 
 const maxEntries = 768;
 const snapshotBudget = 512 * 1024;
@@ -21,6 +22,8 @@ const rowSchema = z.object({
   phase: z.enum(['reserved','dispatched','pending','cancelled','settled','overrun','mismatch']),
   actual: money.nullable(),
   mismatch: mismatchReason.nullable(),
+  // Opt-in row extension. Legacy strict readers reject rather than settle a bound row by amount.
+  textQuoteV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).strict().refine(row => new Set(row.scopes).size===row.scopes.length &&
   (row.phase==='mismatch') === (row.mismatch!==null) &&
   ((row.phase==='settled' || row.phase==='overrun') === (row.actual!==null)) &&
@@ -47,6 +50,25 @@ export type ModelBudgetPermit = Readonly<{
 }>;
 export type ModelBudgetReservation = {kind:'admitted'; warnings:ModelBudgetWarning[]; permit:ModelBudgetPermit} |
   {kind:'denied'; reason:'limit'|'capacity'|'overrun'|'mismatch'|'expired'} | {kind:'duplicate'};
+export type TextBudgetTerms = {
+  /** All fields come from trusted server configuration and a qualified adapter, never request metadata. */
+  provider:string;
+  model:string;
+  price:TextPrice|null;
+  /** Inclusive upper bounds for all billable tokens; null if either cannot be guaranteed. */
+  ceiling:{inputTokens:number; outputTokens:number}|null;
+};
+export type TextBudgetObservation = {
+  /** The trusted adapter must correlate one provider observation with this server-created attempt. */
+  attemptId:string;
+  provider:string;
+  actualModel:string|null;
+  final:boolean;
+  usage:TokenCounts|null;
+};
+type Settlement = bigint|null|{mismatch:ModelBudgetMismatch};
+type SettlementResult = 'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'conflict';
+type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'};
 export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string};
 const unavailable = () => new Error('Model Budget store unavailable');
 const validAmount = (v: bigint) => typeof v==='bigint' && v>=0n && v<=MAX_MODEL_MONEY;
@@ -164,8 +186,27 @@ export class ModelBudgetStore {
     }
   }
 
+  #quote(terms:TextBudgetTerms, now:number) {
+    if(!terms.price || !terms.ceiling || terms.ceiling.inputTokens===0 || terms.ceiling.outputTokens===0 ||
+       !millis.safeParse(terms.price.expiresAt).success) return null;
+    return quoteTextPrice(terms.price, {provider:terms.provider, model:terms.model, currency:this.currency}, terms.ceiling, now);
+  }
+
   reserve(id:string, maximum:bigint, scopes:readonly ModelBudgetScope[], expiresAt?:number):ModelBudgetReservation {
-    if(!attemptId.safeParse(id).success || !validAmount(maximum) || (expiresAt!==undefined && !millis.safeParse(expiresAt).success) || scopes.length<1 || scopes.length>4 ||
+    if(!validAmount(maximum) || (expiresAt!==undefined && !millis.safeParse(expiresAt).success))
+      throw new Error('Invalid model budget reservation');
+    return this.#reserve(id,scopes,{maximum,expiresAt});
+  }
+
+  /** Quote and reserve in a single transaction, using its current time and the store's currency. */
+  reserveText(id:string, terms:TextBudgetTerms, scopes:readonly ModelBudgetScope[]):TextReservation {
+    return this.#reserve(id,scopes,{terms});
+  }
+
+  #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{maximum:bigint; expiresAt?:number}):ModelBudgetReservation;
+  #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{terms:TextBudgetTerms}):TextReservation;
+  #reserve(id:string, scopes:readonly ModelBudgetScope[], request:{maximum:bigint; expiresAt?:number}|{terms:TextBudgetTerms}):TextReservation {
+    if(!attemptId.safeParse(id).success || scopes.length<1 || scopes.length>4 ||
       scopes.some(s=>!scopeId.safeParse(s.id).success || s.limits.length>4 ||
         new Set(s.limits.map(l=>l.period)).size!==s.limits.length ||
         s.limits.some(l=>!periods.includes(l.period) || (l.mode!=='hard' && l.mode!=='soft') || !validAmount(l.maximum))) ||
@@ -177,6 +218,12 @@ export class ModelBudgetStore {
       if(s.rows.length>=maxEntries) return {kind:'denied',reason:'capacity'};
       const now=millis.parse(this.clock());
       if(now<s.floor) throw unavailable();
+      const quote='terms' in request ? this.#quote(request.terms,now) : request;
+      if(!quote) {
+        if(now>s.floor) {s.floor=now;this.#write(s);}
+        return {kind:'denied',reason:'unpriced'};
+      }
+      const {maximum,expiresAt}=quote;
       if(expiresAt!==undefined && now>=expiresAt) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
         return {kind:'denied',reason:'expired'};
@@ -201,7 +248,8 @@ export class ModelBudgetStore {
         return {kind:'denied',reason:'limit'};
       }
       s.floor=now;
-      s.rows.push({id,at:now,scopes:scopes.map(x=>x.id),maximum:String(maximum),phase:'reserved',actual:null,mismatch:null});
+      s.rows.push({id,at:now,scopes:scopes.map(x=>x.id),maximum:String(maximum),phase:'reserved',actual:null,mismatch:null,
+        ...('commitment' in quote ? {textQuoteV1:quote.commitment} : {})});
       this.#write(s);
       let attempted=false;
       return {kind:'admitted',warnings,permit:Object.freeze({
@@ -245,12 +293,35 @@ export class ModelBudgetStore {
   }
 
   /** Repeated identical reconciliation has no effect; contradictory reconciliation cannot refund. */
-  settle(id:string, actual:bigint|null|{mismatch:ModelBudgetMismatch}):'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'conflict' {
-    const reason=typeof actual==='object' && actual!==null ? mismatchReason.parse(actual.mismatch) : undefined;
-    if(actual!==null && reason===undefined && (typeof actual!=='bigint'||!validAmount(actual))) throw new Error('Invalid model budget settlement');
+  settle(id:string, actual:Settlement):SettlementResult {
+    if(typeof actual==='object' && actual!==null) actual={mismatch:mismatchReason.parse(actual.mismatch)};
+    else if(actual!==null && !validAmount(actual)) throw new Error('Invalid model budget settlement');
+    return this.#settle(id,row=>row.textQuoteV1===undefined ? actual : undefined);
+  }
+
+  /** Reconstruct the original quote even after expiry; no new dispatch authority is ever returned. */
+  settleText(id:string, terms:TextBudgetTerms, observation:TextBudgetObservation):SettlementResult {
+    return this.#settle(id,row=>{
+      if(!row.textQuoteV1 || observation.attemptId!==id) return undefined;
+      const quote=this.#quote(terms,row.at);
+      if(!quote || quote.commitment!==row.textQuoteV1 || quote.maximum!==BigInt(row.maximum)) return undefined;
+      if(observation.provider!==quote.provider || (observation.actualModel!==null && observation.actualModel!==quote.model))
+        return {mismatch:'model-mismatch'};
+      const evaluation=observation.usage && quote.evaluateCounts(observation.usage);
+      if(evaluation?.kind==='mismatch') return {mismatch:evaluation.reason};
+      return observation.final===true && observation.actualModel===quote.model && evaluation?.kind==='priced'
+        ? evaluation.actual : null;
+    });
+  }
+
+  // undefined = conflicting evidence, null = unresolved outcome, never a zero-cost settlement.
+  #settle(id:string, resolve:(row:Row)=>Settlement|undefined):SettlementResult {
     return this.#transaction(()=>{
       const s=this.#read(), row=s.rows.find(r=>r.id===id);
       if(!row || row.phase==='reserved'||row.phase==='cancelled') return 'conflict';
+      const actual=resolve(row);
+      if(actual===undefined) return 'conflict';
+      const reason=typeof actual==='object' && actual!==null ? actual.mismatch : undefined;
       if(row.phase==='mismatch') return reason===row.mismatch?'duplicate':'conflict';
       if(row.phase==='settled'||row.phase==='overrun') return typeof actual==='bigint' && row.actual===String(actual)?'duplicate':'conflict';
       if(row.phase==='pending' && actual===null) return 'duplicate';
