@@ -17,6 +17,12 @@ import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/unive
 import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference, SdkInput } from './omnigate-inference.js';
+import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
+
+function wantsStream(request: SdkInput): request is OpenAiStreamRequest {
+  return request.provider === 'openai' && typeof request.input === 'string' &&
+    'stream' in request && Object.hasOwn(request,'stream') && request.stream === true;
+}
 
 interface ModelHubContext {
   config(): GatewayConfig;
@@ -593,6 +599,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const { provider, model } = request;
     const config = settings();
     if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
+    const streaming = wantsStream(request);
+    if (streaming && (sdk !== 'responses' || !config?.openaiResponsesStreaming)) {
+      return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
+    }
     const current = config?.[provider];
     if (!current || !canUseModel(req, provider, model, current.clientIds) || !current.models.includes(model)) {
       if (sdk) return sdkHandlers!.sdkError(res, 404, 'model_not_found', 'Model alias not found');
@@ -609,6 +619,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (sdk && !current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
+    if (streaming && ('openai/'+model).includes(secret)) {
+      return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
+    }
     const grant = delegated.get(req);
     let usage: KeyUsage | undefined;
     if (grant) {
@@ -631,14 +644,18 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const attemptId = randomUUID();
     const disconnect = new AbortController();
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
-    const onClose = () => disconnect.abort();
+    // Node emits close on orderly finish too, including a delivered SSE error.
+    // Only an unfinished response signals downstream cancellation.
+    const onClose = () => { if (!res.writableFinished) disconnect.abort(); };
     res.once('close', onClose);
     const signal = AbortSignal.any([disconnect.signal, timeout]);
     const began = ctx.tokenUsage ? performance.now() : 0;
     const options = { maxOutputTokens: current.maxOutputTokens ?? 1024, signal };
-    const outcome = await (request.provider === 'openai'
-      ? textAdapters.openai.run(request, secret, options)
-      : textAdapters[provider].run(request, secret, options)).finally(() => {
+    const outcome = await (streaming
+      ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
+      : request.provider === 'openai'
+        ? textAdapters.openai.run(request, secret, options)
+        : textAdapters[provider].run(request, secret, options)).finally(() => {
       res.off('close', onClose);
       active--;
       if (usage) usage.active--;
@@ -673,7 +690,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     }
     emitOpsEvent({ kind: 'audit', severity: outcome.status === 'completed' ? 'info' : 'warning',
       source: 'model-hub', subject: attemptId, detail: provider + ' text attempt: ' + outcome.status + (grant ? ' (key '+grant.id+')' : '') });
-    if (res.destroyed) return;
+    if (res.destroyed || res.headersSent) return;
     if (sdk) return sdkHandlers!.sdkResult(sdk, res, request, outcome, secret, attemptId, timeout.aborted);
     if (outcome.status === 'unknown') return void res.status(timeout.aborted ? 504 : 502)
       .json({ error: 'provider-outcome-unknown', provider, attemptId, status: 'unknown' });
@@ -794,10 +811,12 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       next();
     };
     const decodeSdk = (kind: SdkInference): RequestHandler => (req, res, next) => {
-      const input = sdkInput(kind, req.body);
+      const stream = kind === 'responses' && req.body?.stream === true &&
+        req.get('Last-Event-ID') === undefined && settings()?.openaiResponsesStreaming === true;
+      const input = sdkInput(kind, req.body, stream);
       // Every unsupported option is rejected before resolving credentials or submitting upstream.
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
-        'Expected supported non-streaming text and an exact model alias');
+        'Expected a supported text request and an exact model alias');
       const connection = settings()?.[input.provider];
       if (!connection || !canUseModel(req,input.provider,input.model,connection.clientIds) || !connection.models.includes(input.model)) {
         return sdkError(res, 404, 'model_not_found', 'Model alias not found');

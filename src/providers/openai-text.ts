@@ -2,7 +2,7 @@ import { normalizeTokenUsage } from '../observability/token-normalize.js';
 import type { ModelInference } from './model-hub-config.js';
 import { bodySchema, exchangeText, type InferenceResult } from './text-transport.js';
 
-const endpoint = 'https://api.openai.com/v1/responses';
+export const openAiResponsesEndpoint = 'https://api.openai.com/v1/responses';
 // Only the checked OpenAI SDK projection can send these additional fields.
 // Instructions and historical messages are client text, not Gateway policy.
 export type OpenAiDialogue = Readonly<{
@@ -18,7 +18,7 @@ export async function runOpenAiText(args: ModelInference | OpenAiDialogue, secre
   signal: AbortSignal;
 }): Promise<InferenceResult> {
   return exchangeText({
-    endpoint,
+    endpoint:openAiResponsesEndpoint,
     headers: { authorization: `Bearer ${secret}` },
     payload: {
       model: args.model, input: args.input, max_output_tokens: options.maxOutputTokens, store: false,

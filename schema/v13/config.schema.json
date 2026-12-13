@@ -2221,6 +2221,10 @@
           "type": "boolean",
           "const": true
         },
+        "openaiResponsesStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "universalKeys": {
           "type": "object",
           "properties": {

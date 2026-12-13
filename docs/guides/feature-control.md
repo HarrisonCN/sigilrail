@@ -12,7 +12,8 @@ The static demo cannot perform configuration writes.
 | --- | --- |
 | Prometheus metrics export | Live `monitor.prometheus` toggle; requires an explicit config API and API-key-protected metrics |
 | Model Hub → SDK model catalog → SDK inference → Universal API Keys | Deployment configuration and startup requirements; reports deployment blocks but does not offer a write |
-| Native streaming | Unavailable on the SDK inference surface; no switch |
+| Native streaming | No generic streaming switch |
+| OpenAI Responses single-turn text stream | Deployment-only preview on configured OpenAI connections, requires SDK inference; see [limits](omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental) |
 | Authentication, authorization, strict admission and trusted audit evidence | Locked. A locked row is not a claim that the deployment has enabled or qualified that capability. |
 
 The full module listing at `GET /api/v1/admin/features` is unchanged. The new

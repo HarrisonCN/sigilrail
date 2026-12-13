@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
+import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
 import type { OpenAiDialogue } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
 
 export type SdkInference = 'chat' | 'responses';
 
-export type SdkInput = Readonly<ModelInference> | OpenAiDialogue;
+export { streamOpenAiResponses } from './omnigate-responses-stream.js';
+export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | OpenAiStreamRequest;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
+const streaming = z.object({model:base.model,stream:z.literal(true),store:z.literal(false).optional(),input:text}).strict();
 const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
 const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
 const responses = z.object({
@@ -18,7 +21,15 @@ const responses = z.object({
 }).strict();
 
 /** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
-export function sdkInput(kind: SdkInference, body: unknown): SdkInput | undefined {
+export function sdkInput(kind: SdkInference, body: unknown, allowStream = false): SdkInput | undefined {
+  if (allowStream && kind === 'responses') {
+    const candidate = streaming.safeParse(body);
+    if (candidate.success) {
+      const [provider, model, ...extra] = candidate.data.model.split('/');
+      if (extra.length || provider !== 'openai' || !model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+      return Object.freeze({provider, model, input:candidate.data.input, stream:true});
+    }
+  }
   const request = (kind === 'chat' ? chat : responses).safeParse(body);
   if (!request.success) return undefined;
   const [provider, model, ...extra] = request.data.model.split('/');
