@@ -75,6 +75,11 @@ const IGNORED = new Set(['configDir', 'deprecations']);
 const stable = (v: unknown): string =>
   JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
 
+/* The Model Hub preview has no live handoff between its dispatch controls and tool costs. */
+export function modelHubCostPolicyChanged(before: Partial<GatewayConfig>, after: Partial<GatewayConfig>): boolean {
+  return !!(before.modelHub || after.modelHub) && stable(before.costs) !== stable(after.costs);
+}
+
 /** Structural diff: one entry per changed top-level section, per server (by id) and per changed server field. */
 export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<GatewayConfig>, opts: { redact?: boolean } = {}): ConfigChange[] {
   const red = (v: unknown) => (opts.redact === false ? v : redactConfig(v));
@@ -105,7 +110,7 @@ export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<Gatew
     }
     if (stable(a) === stable(b)) continue;
     const ch: ConfigChange = { path: k, change: a === undefined ? 'added' : b === undefined ? 'removed' : 'changed', before: rk(k, a), after: rk(k, b) };
-    if (RESTART_KEYS.has(k)) ch.restart = true;
+    if (RESTART_KEYS.has(k) || (k === 'costs' && modelHubCostPolicyChanged(before, after))) ch.restart = true;
     out.push(ch);
   }
   return out;

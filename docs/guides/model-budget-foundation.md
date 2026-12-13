@@ -5,6 +5,21 @@ API endpoint, Dashboard toggle, or provider call is enabled by these modules.
 The existing tool CostLedger and Token Intelligence routes keep their current
 behavior. Do not treat either telemetry or this local ledger as an upstream bill.
 
+## Gateway preview boundary
+
+When Model Hub is configured, adding, changing or removing the top-level
+`costs` policy requires a restart. Configuration diff marks the change
+`restart: true`; hot apply rejects the entire change (`409 MODEL_HUB_COST_RESTART_REQUIRED`
+on the admin API) and keeps the previous generation in service. Do not assume a rejected edit has stopped calls.
+Starting with tool costs configured makes Model Hub unavailable, not
+monetarily capped. Reloadable quota, billing and realtime-budget controls
+also block the preview while configured.
+
+SI keys currently limit request rate and concurrency, not spend. A successful
+SDK response returns the requested alias, not proof of the billed model.
+Unverified model identities and unavailable prices remain unknown in usage
+reports. See `test/model-budget-runtime-boundary.test.ts`.
+
 ## Exact prices and quotation
 
 The text pricer accepts only a flat token schedule for a configured, exact
