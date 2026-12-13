@@ -8,6 +8,11 @@ export class UnsupportedModelHubStoragePlatform extends Error {
   }
 }
 
+/** Shared with manager-facing guidance. A supported OS still needs a provisioned, verified store. */
+export function blocksNativeWindowsStorage(): boolean {
+  return process.platform === 'win32';
+}
+
 export function requireModelHubStoragePlatform(store: DurableModelStore): void {
-  if (process.platform === 'win32') throw new UnsupportedModelHubStoragePlatform(store);
+  if (blocksNativeWindowsStorage()) throw new UnsupportedModelHubStoragePlatform(store);
 }

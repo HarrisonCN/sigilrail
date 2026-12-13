@@ -122,6 +122,46 @@ describe('temporary Model Hub credential controls', () => {
     expect(h.el('#mcState').textContent).toBe('mcConfigured');
   });
 
+  it('renders only the manager role prompt or deployment hint on denied or unavailable access', async () => {
+    const api = vi.fn().mockRejectedValueOnce({status:403}).mockRejectedValueOnce({status:404});
+    const h = harness(api);
+    await h.load();
+    expect(h.el('#mcAccessReason').textContent).toBe('mcAccessDenied');
+    expect(h.el('#mcManagerSignIn').hidden).toBe(false);
+    await h.load();
+    expect(h.el('#mcAccessReason').textContent).toBe('mcNotEnabled');
+    expect(h.el('#mcManagerSignIn').hidden).toBe(true);
+    expect(h.el('#mcCard').hidden).toBe(true);
+    h.reset();
+    expect(h.el('#mcAccess').hidden).toBe(true);
+    expect(h.el('#mcAccessReason').textContent).toBe('');
+  });
+
+  it('keeps bounded hints for the selected slot after a write and refuses unknown statuses', async () => {
+    const api = vi.fn().mockResolvedValueOnce({credentials:[
+      {...slot,onboarding:{catalog:'provider',siKey:'no-matching-issuer'}},
+      {provider:'qwen',revision:'q0',configured:false,onboarding:{catalog:'manual',siKey:'windows-unsupported'}},
+    ]}).mockResolvedValueOnce({provider:'qwen',revision:'q1',configured:true})
+      .mockResolvedValueOnce({credentials:[{...slot,onboarding:{catalog:'manual',siKey:secret}}]});
+    const h = harness(api);
+    await h.load();
+    expect(api.mock.calls[0]?.[1].headers).toEqual({'X-Sigilrail-Onboarding':'1'});
+    expect(h.el('#mdGrantHelp').textContent).toBe('mdNoIssuer');
+    h.el('#mcProvider').value='qwen';
+    h.el('#mcProvider').listeners.change!();
+    expect(h.el('#mdGrantHelp').textContent).toBe('mdWindows');
+    expect(h.el('#mdRefresh').textContent).toBe('mdManualAction');
+    h.el('#mcSecret').value=secret;
+    await h.mutate('PUT');
+    expect(h.el('#mdState').textContent).toBe('mdManualSaved');
+    expect(h.el('#mdGrant').disabled).toBe(true);
+    expect(h.el('#mdCallerSignIn').hidden).toBe(false);
+    await h.load();
+    expect(h.el('#mcCard').hidden).toBe(true);
+    expect(h.el('#mcAccessReason').textContent).toBe('mcReadFailed');
+    expect(h.el('#mdCallerSignIn').hidden).toBe(true);
+  });
+
   it('does not expose the form without authorized, valid managed slot metadata', async () => {
     const api = vi.fn().mockRejectedValueOnce({status: 403})
       .mockResolvedValueOnce({credentials:[slot,slot]});

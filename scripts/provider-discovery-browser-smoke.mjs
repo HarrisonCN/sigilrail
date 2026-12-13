@@ -10,7 +10,7 @@ const [entry, executablePath] = process.argv.slice(2);
 const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
-const manager = key(), caller = key(), provider = key();
+const manager = key(), caller = key(), provider = key(), manual = key();
 const calls = [];
 const fixture = createServer((req, res) => {
   const match = req.method === 'GET' && req.url === '/models' && req.headers.authorization === 'Bearer '+provider;
@@ -34,6 +34,7 @@ try {
     security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
     auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'caller',key:caller}]},
     modelHub:{credentialManagement:{mode:'memory',managerClientIds:['key:manager']},
+      qwen:{credentialSource:'managed-memory',models:['manual-model'],clientIds:['key:caller']},
       deepseek:{credentialSource:'managed-memory',models:['registered-model'],clientIds:['key:caller']}},
   });
   await gateway.start();
@@ -47,6 +48,9 @@ try {
   await page.locator('#keyInput').fill(manager);
   await page.locator('#keyInput').press('Enter');
   await page.locator('#mcCard').waitFor();
+  assert.match(await page.locator('#mdGrantHelp').textContent(),process.platform === 'win32' ?
+    /native Windows.*temporary.*not supported/ : /SI Key issuance is not enabled/);
+  assert(await page.locator('#mdCallerSignIn').isHidden());
   await page.locator('#mcSecret').fill(provider);
   await page.locator('#mcSave').click();
   await page.waitForFunction(()=>document.querySelector('#mdState')?.textContent?.includes('Key saved'));
@@ -57,6 +61,9 @@ try {
   assert.match(await page.locator('#mdState').textContent(),/Inference has not been verified/);
   assert.match(await page.locator('#mdRows').textContent(),/registered-modelConfigured for the Gateway/);
   assert.match(await page.locator('#mdRows').textContent(),/discovered-modelDiscovered only, not authorized by the Gateway/);
+  assert(await page.locator('#mdGrant').isDisabled());
+  assert(await page.getByRole('checkbox',{name:'registered-model',exact:true}).isDisabled());
+  assert(await page.locator('#mdCallerSignIn').isVisible());
   assert.deepEqual(calls,[true]);
   await page.locator('#mdNext').click();
   await page.getByText('extra-model-14',{exact:true}).waitFor();
@@ -77,6 +84,37 @@ try {
   await page.waitForFunction(()=>document.querySelector('#mdState')?.textContent?.includes('Save a key'));
   assert.equal(await page.locator('#mdRows li').count(),0);
   assert(await page.locator('#mdRefresh').isDisabled());
+  assert(await page.locator('#mdCallerSignIn').isHidden());
+
+  // A manual slot is never described as verified. This is a local GET, not a provider probe.
+  const reads=[];
+  page.on('request',req=>{
+    if (new URL(req.url()).pathname === '/api/v1/ai/models/discovery/qwen') reads.push(req.method());
+  });
+  await page.locator('#mcProvider').selectOption('qwen');
+  assert.match(await page.locator('#mdState').textContent(),/cannot verify/);
+  await page.locator('#mcSecret').fill(manual);
+  await page.locator('#mcSave').click();
+  await page.getByText(/Only a manual catalog is available/).waitFor();
+  await page.getByRole('button',{name:'List configured models'}).click();
+  await page.getByText('manual-model',{exact:true}).waitFor();
+  assert.match(await page.locator('#mdState').textContent(),/provider was not contacted/);
+  assert.deepEqual(reads,['GET']);
+  assert.deepEqual(calls,[true]);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+
+  // Switching roles carries neither secret nor SI grant and never dispatches inference.
+  await page.locator('#mdCallerSignIn').click();
+  await page.locator('#keyInput').fill(caller);
+  await Promise.all([page.waitForEvent('load'),page.locator('#keyInput').press('Enter')]);
+  await page.locator('#mcManagerSignIn').waitFor();
+  await page.waitForFunction(()=>!document.querySelector('#mhModel').disabled);
+  assert(await page.locator('#mcCard').isHidden());
+  assert.equal(await page.locator('#mcSecret').inputValue(),'');
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('mcp-gateway.si-key-handoff.v1')),null);
+  await page.locator('#mcManagerSignIn').click();
+  await page.locator('#keyInput').waitFor();
+  assert.deepEqual(calls,[true]);
   console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; no inference dispatched.`);
 } finally {
   globalThis.fetch = nativeFetch;
