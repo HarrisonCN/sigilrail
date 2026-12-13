@@ -324,6 +324,14 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   router.get('/models', enabled, ctx.authenticate, access, rate, (req, res) => {
     const models = catalog(req);
     if (!models.length) return void res.status(403).json({ error: 'model-access-denied' });
+    res.vary('X-Sigilrail-Onboarding');
+    // Advertise the adapter's public catalog mode only on authorized rows.
+    // No credential lookup, connection details, inventory or SDK change.
+    if (req.get('X-Sigilrail-Onboarding') === '1') {
+      return void res.json({ models: models.map(row => ({ ...row,
+        catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual',
+      })) });
+    }
     res.json({ models });
   });
 
