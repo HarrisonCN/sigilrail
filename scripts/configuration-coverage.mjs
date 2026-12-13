@@ -40,6 +40,11 @@ const rules = {
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
     evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
   },
+  'modelHub.openaiResponsesStreaming': {
+    classification:'deployment-owned', reason:'Single-turn Responses text streaming requires OpenAI, SDK inference and an explicit deployment opt-in.',
+    web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
+    evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
+  },
   'modelHub.universalKeys': {
     classification:'deployment-owned', reason:'Feature Control reports state; this setting provisions the issuer store. Key lifecycle is a distinct admin operation.',
     scopes:'This row describes enabling the issuer feature, not whether keys can be managed.',

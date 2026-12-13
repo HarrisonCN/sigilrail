@@ -24,6 +24,8 @@ export const ModelHubSchema = z.object({
   openaiCompatibleCatalog: z.literal(true).optional(),
   /** Separate opt-in for bounded, synchronous text POSTs on the SDK surface. */
   openaiCompatibleInference: z.literal(true).optional(),
+  /** Opt-in to one streaming protocol, never implied by the non-streaming SDK switch. */
+  openaiResponsesStreaming: z.literal(true).optional(),
   universalKeys: z.object({
     file: z.string().max(512).regex(/^\/(?!\/)[^\u0000]+$/),
     storeId: z.uuid(),
@@ -53,6 +55,9 @@ export const ModelHubSchema = z.object({
 }).strict().superRefine((hub, ctx) => {
   if (hub.openaiCompatibleInference && !hub.openaiCompatibleCatalog) {
     ctx.addIssue({code:'custom', path:['openaiCompatibleInference'], message:'Requires the SDK-compatible catalog'});
+  }
+  if (hub.openaiResponsesStreaming && (!hub.openai || !hub.openaiCompatibleInference)) {
+    ctx.addIssue({code:'custom', path:['openaiResponsesStreaming'], message:'Requires OpenAI and SDK-compatible inference'});
   }
   if (hub.universalKeys && !hub.openaiCompatibleInference) {
     ctx.addIssue({code:'custom', path:['universalKeys'], message:'Requires SDK-compatible inference'});

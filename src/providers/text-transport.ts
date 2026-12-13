@@ -1,6 +1,6 @@
 import type { TokenCounts } from '../observability/token-normalize.js';
 
-const maxResponseBytes = 256 * 1024;
+export const maxResponseBytes = 256 * 1024;
 export type InferenceResult =
   | { status: 'completed' | 'incomplete'; requestedModel: string; actualModel: string | null; text: string; usage: TokenCounts }
   | { status: 'unknown'; reason: 'transport' | 'malformed-response' }

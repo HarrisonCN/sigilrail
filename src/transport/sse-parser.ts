@@ -53,6 +53,11 @@ export class SseParser {
     if (this.buffer.length > this.maxBufferChars) this.exceeded('line');
   }
 
+  /** For streams which must not end on an unfinished line or event. */
+  get incomplete(): boolean {
+    return !!(this.buffer.length || this.dataLines.length || this.eventType);
+  }
+
   private exceeded(kind: 'line' | 'event'): never {
     this.buffer = '';
     this.dataLines = [];

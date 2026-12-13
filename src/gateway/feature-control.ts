@@ -92,6 +92,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
     ai('universal-keys','modelHub.universalKeys',hasHub?!!config.modelHub?.universalKeys:null,
       [inference],block ?? (hasHub&&!config.modelHub?.openaiCompatibleInference?'sdk-inference-required':undefined)),
     unavailable('native-streaming',[inference]),
+    ...(config.modelHub?.openai ? [
+      ai('openai-responses-sse','modelHub.openaiResponsesStreaming',!!config.modelHub.openaiResponsesStreaming,
+        [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ] : []),
     {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:metricsState,
       desired:metricsState==='unavailable'?null:m,effective:m,defaultState:false,dependencies:['authentication'],
       source:managed?'managed-store':store?'deployment':'running-config',

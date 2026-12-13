@@ -81,7 +81,7 @@ and shared dispatch limits apply to the entire request.
 
 The native preview and other providers still require single-turn text.
 Other roles, content arrays, previous-response references, unknown fields,
-query parameters, streaming, tools and sampling options return errors
+query parameters, tools, sampling options and streamed dialogue return errors
 rather than being silently dropped.
 
 The HTTP adapters do not redirect, retry, or forward caller credentials to the
@@ -99,6 +99,74 @@ written by the new adapter into the usage ledger or ops audit. The public
 response model is the requested Sigilrail alias, not a provider revision or
 an assertion of model entitlement.
 
+## Single-turn OpenAI Responses streaming (experimental)
+
+Add `openaiResponsesStreaming: true` **under `modelHub`**, alongside the two
+opt-ins above and an existing authorized OpenAI connection, then restart.
+Omission keeps streaming disabled. This enables a response format for current
+authorized model callers, including scoped SI keys; it is not a new identity
+or per-key grant. The Feature Control page reports the deployment state for
+OpenAI connections. There is no generic streaming switch or Playground here.
+
+Only `POST /v1/responses` accepts this strict subset: a configured
+`openai/<model>`, one nonblank UTF-8 string `input` (8 KiB), `stream:true` and
+optional `store:false`. No additional parameters, query, Last-Event-ID or
+resume. For example, with the local client above and an authorized model
+(**this can incur a provider charge**):
+
+```python
+stream = client.responses.create(model=os.environ["SIGILRAIL_MODEL_ALIAS"],
+                                 input="Hello", stream=True, store=False)
+completed = False
+for event in stream:
+    if event.type == "response.output_text.delta":
+        print(event.delta, end="", flush=True)
+    elif event.type == "response.completed":
+        completed = True
+if not completed:
+    raise RuntimeError("Not confirmed; do not replay automatically")
+```
+
+The upstream is the same fixed HTTPS Responses endpoint, once, with
+`stream:true`, `store:false`, the operator's output cap and original deadline
+(including downstream waits). The [event subset](https://developers.openai.com/api/reference/resources/responses/streaming-events/)
+requires a created response, optional in-progress event, one assistant
+message, one output-text part, ordered deltas and matching done/completed
+snapshots. IDs and indices must be consistent. Unexpected event types,
+tools, reasoning items, refusals and unsupported shapes stop the preview.
+Do not assume every OpenAI model complies. The Gateway emits its own IDs
+and sequence numbers; it does not relay raw frames, caller headers,
+provider metadata or instructions. Text is streamed **before** the full
+answer is known. A suffix that might complete the provider credential is
+held across deltas; exact echoes halt the stream. This is not content
+moderation or general secret detection.
+
+Before output, failures use normal HTTP errors. After a delta, expect
+`error` or a broken stream on failure. SDKs may throw; a clean EOF or
+`[DONE]` alone is not success. Disable automatic retries (`max_retries=0`
+or `maxRetries:0`). Local cancellation is not proof of provider cancellation.
+Scopes and rate limits govern dispatch, not retroactive cancellation of
+previously submitted work.
+
+The preview rejects more than 256 KiB of decoded provider body, 2,048
+events, 64 KiB of event data, 32 KiB of JSON-escaped answer text or
+768 KiB of downstream frames. It pauses provider reads at socket backpressure
+instead of dropping deltas. A disconnect aborts the local exchange. An
+enabled Token Intelligence ledger queues one observation per attempt.
+A valid terminal event **and clean upstream EOF** are required for counts,
+even for a reported failure or incomplete response. A timeout or disconnect
+before EOF leaves counts unknown (null), even after a provisional terminal
+event: a later frame could contradict it. A delivered stream error after
+upstream truncation is an unknown outcome, not a client cancellation.
+There are no per-delta counts or prices. SQLite retention
+is optional; the existing bounded queue can drop observations and reports
+drops. This is not a durable billing receipt or budget enforcement.
+
+After building, `node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs`
+uses a local HTTP fixture, not a vendor. With JS 7.74.0 and Python 3.68.0
+on PATH it verifies first-delta delivery before upstream completion, the
+stream helper's final text and an explicit truncated-stream failure.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -109,7 +177,8 @@ an assertion of model entitlement.
 | Official Python and JavaScript SDKs | Tested with JS 7.74.0 and Python 3.68.0 for list, Chat, Responses and ambiguous outcome in a local fixture, single-turn and bounded OpenAI dialogue |
 | Cherry Studio, Chatbox, Open WebUI, LobeChat, NextChat, Cline and Roo Code | Unverified, not listed as compatible |
 | `sk-si-` issuance, rotation and scoped export | See the separately optional [local issuer](universal-model-keys.md); no remote Public Base URL |
-| Native streams, token ledger settlement, budgets, strict execution, and remote client qualification | Pending |
+| OpenAI Responses stream | Single-turn text preview, controlled SDK fixtures only |
+| Chat streaming, other providers, Playground streaming, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed
 official OpenAI SDKs and
@@ -120,6 +189,8 @@ local HTTP fixture reached through the compiled adapter and never contacts a
 vendor. It verifies role-preserving request bodies, successful responses and one outbound attempt each for
 ambiguous responses under the SDK defaults. It is not a performance benchmark.
 
-No migration or database change is needed. To roll back, remove
+No database migration is needed. Remove `openaiResponsesStreaming` and
+restart to disable streaming. To disable SDK inference, first remove its
+dependent SI key and streaming configuration, then remove
 `openaiCompatibleInference` and restart. The independent read-only catalog
 and existing Model Hub routes remain unchanged.
