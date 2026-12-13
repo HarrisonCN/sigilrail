@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, openSync, closeSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { qualifyRestart } from '../../experiments/windows-model-storage/sqlite-restart.mjs';
 
 assert.equal(process.platform, 'win32', 'the DPAPI smoke requires native Windows');
 const executable = process.argv[2];
@@ -59,5 +60,16 @@ try {
   try { refuses(call('open', 'provider-vault', vault, first, ['pipe', fd, 'pipe'])); }
   finally { closeSync(fd); }
   assert.equal(readFileSync(sink).length, 0);
+
+  // The trusted driver owns this disposable wrapper. Reopen through a fresh
+  // DPAPI process for every transaction, never reuse the initial clear key.
+  const wrapper = join(temp, 'sealed-key');
+  writeFileSync(wrapper, first, {flag:'wx'});
+  await qualifyRestart(vault, () => {
+    const blob = readFileSync(wrapper);
+    assert.ok(blob.equals(first), 'unexpected test wrapper');
+    return output(call('open', 'provider-vault', vault, blob), 32);
+  }, () => output(call('open', 'provider-vault', vault, second), 32));
+  console.log('Windows DPAPI + SQLite/AES-GCM process interruption and reopen qualification passed.');
 } finally { rmSync(temp, {recursive: true, force: true}); }
 console.log('Native Windows DPAPI custody: same-account recovery, scope binding and rejection checks passed.');

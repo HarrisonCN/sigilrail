@@ -45,6 +45,45 @@ const call = (base:string, path:string, key:string, method='GET', value?:unknown
     ...(value===undefined ? {} : {body:JSON.stringify(value)})});
 const create = (base:string, grant:unknown=scope,key=issuer) => call(base,'/api/v1/ai/keys',key,'POST',grant);
 
+it('projects only per-slot next steps to the manager, excluding absent, restricted and inactive issuers', async ()=>{
+  const manager = 'fixture-provider-manager';
+  const slot = (owner:string) => ({credentialSource:'managed-memory',models:['fixture'],clientIds:['key:'+owner]});
+  const modelHub = ModelHubSchema.parse({
+    openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+    universalKeys:{...options(),issuerClientIds:['key:a','key:expired','key:restricted','key:disabled','key:missing']},
+    credentialManagement:{mode:'memory',managerClientIds:['key:manager']},
+    openai:slot('a'),gemini:slot('expired'),xai:slot('restricted'),deepseek:slot('disabled'),moonshot:slot('missing'),
+    qwen:slot('b'),zai:slot('a'),anthropic:hub().anthropic,
+  });
+  gateway = new Gateway({host:'127.0.0.1',port:0,logLevel:'error',servers:[],modelHub,auth:{...auth,apiKeys:[
+    ...auth.apiKeys,{name:'manager',key:manager},
+    {name:'expired',key:'expired-gateway-fixture',expiresAt:'2000-01-01T00:00:00Z'},
+    {name:'restricted',key:'restricted-gateway-fixture',tools:[]},
+    {name:'disabled',key:'disabled-gateway-fixture',disabled:true},
+  ]}});
+  await gateway.start();
+  const base='http://127.0.0.1:'+gateway.address()!.port;
+  const path='/api/v1/ai/credentials';
+  const get=(token:string)=>realFetch(base+path,{headers:{authorization:'Bearer '+token,'X-Sigilrail-Onboarding':'1'}});
+  const legacy=await (await call(base,path,manager)).json();
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Unrequested network access'));
+  const listed=await get(manager);
+  expect(listed.status).toBe(200);
+  expect(listed.headers.get('cache-control')).toBe('no-store');
+  const expected=['openai','gemini','xai','deepseek','moonshot','qwen','zai'].map(provider=>({
+    provider,configured:false,revision:expect.any(String),
+  }));
+  expect(legacy).toEqual({credentials:expected});
+  expect(await listed.json()).toEqual({credentials:expected.map(row=>({...row,onboarding:{
+    catalog:['zai','qwen'].includes(row.provider)?'manual':'provider',
+    siKey:['openai','zai'].includes(row.provider)?'issuer-sign-in':'no-matching-issuer',
+  }}))});
+  expect((await get(issuer)).status).toBe(403);
+  expect((await get(other)).status).toBe(403);
+  expect((await create(base,scope,manager)).status).toBe(403);
+  expect(outbound).not.toHaveBeenCalled();
+});
+
 it('issues a real persistent, owner-bound one-time key; permits exact SDK aliases only and enforces the key budget', async ()=>{
   const outbound=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({
     object:'response',status:'completed',usage:{input_tokens:2,output_tokens:1,total_tokens:3},output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Hi'}]}]}));

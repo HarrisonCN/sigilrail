@@ -40,7 +40,7 @@ import { ServerSupervisor, type SessionSecurity } from './supervisor.js';
 import { createLiveRouter, type LiveRouter } from './live.js';
 import { corsMiddleware } from '../middleware/cors.js';
 import { requestIdMiddleware } from '../middleware/request-id.js';
-import { createErrorHandler, notFoundHandler } from '../middleware/error-handler.js';
+import { createErrorHandler, GatewayError, notFoundHandler } from '../middleware/error-handler.js';
 import { dashboardCsp, securityHeadersMiddleware } from '../security/headers.js';
 import { OpsTimeline, TraceStore, buildTrace, createOpsConsoleRouter, emitOpsEvent, explainDenial as explainOpsDenial, lineageOf, opsSettings } from './ops-console.js';
 import { decisionOf as decisionOfData } from './invoker.js';
@@ -79,6 +79,7 @@ import { PluginHost, type GatewayPlugin, type PluginSource } from '../plugins/in
 import { PROTECTED_RESOURCE_METADATA_PATH, protectedResourceMetadata } from '../auth/oauth.js';
 import { createControlPlaneRouter, DataPlaneSync, roleOf } from './control-plane.js';
 import { diffAgainst, portableConfig, prepareConfig } from './admin.js';
+import { modelHubCostPolicyChanged } from '../config/diff.js';
 import { validateConfig } from '../config/loader.js';
 import { StageTimer } from './stages.js';
 import { ERR_OVERLOADED, OverloadController } from './overload.js';
@@ -1425,6 +1426,11 @@ export class Gateway {
       // A reload cannot silently install, remove or change the replica's independently provisioned trust.
       if (!same(this.config.tokenIntelligence, next.tokenIntelligence)) throw new Error('Token Intelligence settings require restart');
       if (!same(this.config.modelHub, next.modelHub)) throw new Error('Model Hub settings require restart');
+      // Tool costs are not part of the reload projection. Keep the entire prior generation
+      // until restart rather than acknowledging a Model Hub policy transition we cannot apply.
+      if (modelHubCostPolicyChanged(this.config, next)) {
+        throw new GatewayError(409, 'MODEL_HUB_COST_RESTART_REQUIRED', 'Model Hub cost policy changes require restart');
+      }
       assertModelHubSecretIsolation(next, this.withInstalled(next.servers));
       if (!same(this.config.runtimeTrust, next.runtimeTrust)) throw new Error('Runtime trust changes require restart');
       const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
