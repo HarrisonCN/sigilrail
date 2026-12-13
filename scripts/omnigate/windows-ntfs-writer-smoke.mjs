@@ -133,14 +133,14 @@ try {
   rmSync(automatic, { force: true, recursive: true, maxRetries: 3 });
 }
 
-// The database has an explicit per-user owner. Only the middle transaction
-// gets a pre-created journal. The other two must observe default VFS behavior.
+// The database has an explicit per-user owner. Of the three rollback tests
+// only the middle one gets a pre-created journal. Each later commit gets its own.
 const root = mkdtempSync(join(tmpdir(), 'sigilrail-live-journal-'));
 try {
   call(root, 'init', true);
   call(root, 'inspect-db', false, 'database check failed: metadata');
   const user = defaultsToUser(root);
-  let observations = 0;
+  let observations = 0, commitChecks = 0;
   await compete(root, () => {
     qualifyJournal(join(root, 'model-store'), () => {
       call(root, 'inspect-db', true);
@@ -154,6 +154,11 @@ try {
       createJournal() {
         call(root, 'create-journal', true);
         call(root, 'create-journal', false);
+      },
+      inspectDatabase() { call(root, 'inspect-db', true); },
+      inspectCommit() {
+        call(root, 'inspect-live', true);
+        commitChecks++;
       },
       inspectPrepared(journal) {
         call(root, 'inspect-live', true);
@@ -169,12 +174,14 @@ try {
     });
   });
   assert.equal(observations, 2);
+  assert.equal(commitChecks, 4); // Before and after each of two commits.
   call(root, 'probe', true);
   call(root, 'inspect-db', true);
   call(root, 'inspect-live', false, 'journal check failed: metadata');
   extraReadGrant(join(root, 'model-store', 'fixture.sqlite'));
   call(root, 'inspect-db', false, 'database check failed: grant-count');
   console.log('NTFS: explicitly owned live database and prepared journal passed ACL controls.');
+  console.log('NTFS: same-account pre-provisioned fixture committed twice and reopened in fresh readers; not automatic storage.');
   console.log(user ? 'NTFS: SQLite-created and recreated journal owner/ACL checks passed.'
     : 'NTFS: group-owned SQLite-created and recreated journals rejected; automatic storage unsupported.');
 } finally {
