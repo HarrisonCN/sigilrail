@@ -619,6 +619,8 @@ tbody tr:hover { background: var(--surface-2); }
         <h2 data-i18n="mhPlayground">Text playground</h2>
         <form id="mhForm" class="mh-form" autocomplete="off">
           <label><span data-i18n="mhModel">Configured model</span><select id="mhModel" class="input" required disabled></select></label>
+          <div class="row"><button id="mhCheck" class="btn sm" type="button" disabled aria-describedby="mhCheckState" data-i18n="mhCheck">Check selected model</button>
+            <small id="mhCheckState" class="muted" role="status" aria-live="polite"></small></div>
           <label><span data-i18n="mhPrompt">Prompt</span><textarea id="mhPrompt" class="input" autocomplete="off" spellcheck="false" maxlength="8192" required disabled aria-describedby="mhInputHelp mhInputCount"></textarea></label>
           <div class="row"><small id="mhInputHelp" class="muted" data-i18n="mhInputHelp">The selected provider receives your prompt; do not enter credentials.</small><small id="mhInputCount" class="muted mono"></small></div>
           <div class="row"><button id="mhSubmit" class="btn primary" type="submit" disabled data-i18n="mhSubmit">Send to provider</button><button id="mhStop" class="btn ghost" type="button" hidden data-i18n="mhStop">Stop waiting</button></div>
@@ -1219,6 +1221,13 @@ const I18N = {
     tabModels: 'Model Hub', mhTitle: 'AI Model Hub', mhIntro: 'Run one text request against an operator-configured model.',
     mhExperimental: 'Experimental · text only', mhBoundary: 'Connect with an authorized Gateway API key. Provider credentials stay on the server. This route does not use strict workload admission.',
     mhPlayground: 'Text playground', mhModel: 'Configured model', mhPrompt: 'Prompt', mhInputHelp: 'The selected provider receives your prompt; do not enter credentials.',
+    mhCheck: 'Check selected model', mhCheckManual: 'Check local listing',
+    mhCheckHelp: 'Reads provider metadata using the shared request allowance. Your prompt is not sent.',
+    mhCheckLocal: 'Manual catalog only. This cannot verify the credential or contact the provider.',
+    mhCheckMatch: 'The provider listed this exact ID. Inference and price are not verified.',
+    mhCheckPartial: 'No match in this partial or unconfirmed listing. Availability is unknown.',
+    mhCheckMiss: 'No exact match in this response. This does not establish unavailability.',
+    mhCheckMissing: 'Provider credential unavailable. Ask the operator or provider manager to check the connection.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
     mdTitle: 'Provider model discovery', mdHelp: 'Read provider metadata without running inference. Discovery never changes Gateway permissions.',
     mcManagerSignIn: 'Sign in as provider manager',
@@ -1450,6 +1459,13 @@ const I18N = {
     tabModels: '模型', mhTitle: 'AI 模型中心', mhIntro: '向运维人员配置的模型发送单轮文本请求。',
     mhExperimental: '实验功能 · 仅限文本', mhBoundary: '请使用已授权的网关 API 密钥。供应商密钥仅保存在服务端。本路由不使用严格工作负载接纳。',
     mhPlayground: '文本工作台', mhModel: '已配置模型', mhPrompt: '提示词', mhInputHelp: '所选供应商会收到提示词，请勿输入凭据。',
+    mhCheck: '检查所选模型', mhCheckManual: '核对本地目录',
+    mhCheckHelp: '仅读取供应商目录，计入共享请求限额，不发送提示词。',
+    mhCheckLocal: '仅核对手动配置的目录，不联系供应商，也无法验证密钥。',
+    mhCheckMatch: '供应商本次返回了完全匹配的模型 ID。尚未验证推理权限和价格。',
+    mhCheckPartial: '本次目录不完整或完整性未知，未找到匹配项。模型可用性未知。',
+    mhCheckMiss: '本次目录未返回完全匹配的模型 ID，不代表模型不可用。',
+    mhCheckMissing: '供应商凭据不可用。请联系网关或供应商密钥管理员检查连接。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
     mdTitle: '发现供应商模型', mdHelp: '只读取供应商元数据，不调用推理。发现模型不会改变网关权限。',
     mcManagerSignIn: '以供应商密钥管理员身份登录',
@@ -1765,7 +1781,7 @@ function go(view, push = true, requestedModels = [], needsIssuer = false) {
   if (view === 'history') loadHistory();
   if (view === 'ops') loadOpsConsole();
   if (view === 'models') { mhLoad(); mcLoad(); }
-  else mcReset();
+  else { mhClearCheck(); mcReset(); }
   if (view === 'universal-keys') {
     if (needsIssuer) {
       uk.handoff = requestedModels;
@@ -2726,8 +2742,16 @@ const modelHubProviderNames = new Map([
   ['xai', 'xAI / Grok'], ['deepseek', 'DeepSeek'], ['moonshot', 'Moonshot / Kimi'],
   ['qwen', 'Alibaba Cloud / Qwen'], ['zai', 'Z.ai / GLM'],
 ]);
+function discoveryFailure(error) {
+  const reasons = {'authentication-rejected':'mdAuth','permission-rejected':'mdPermission',
+    'payment-required':'mdPayment','rate-limited':'mdRate','transport-unavailable':'mdNetwork',
+    'deadline-exceeded':'mdNetwork'};
+  const reason = error?.body?.reason;
+  return typeof reason==='string' && Object.hasOwn(reasons,reason) ? reasons[reason] :
+    error?.status===429 ? 'mdRate' : 'mdFailure';
+}
 const MH_MAX_BYTES = 8192;
-const mh = { models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
+const mh = { check:null, observation:null, models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
 const mhEncoder = new TextEncoder();
 const mhWarn = new Set(['mhUnknownOutcome','mhDenied','mhListError','mhInvalid','mhIncomplete','mhNotDispatched','mhFailed']);
 function mhText(id, value) { $(id).textContent = value; }
@@ -2735,6 +2759,14 @@ function mhAttempt(value) { return typeof value === 'string' && /^[a-f0-9-]{36}$
 function mhRender() {
   const size = mhEncoder.encode($('#mhPrompt').value).byteLength;
   const available = !!mh.models.length && !mh.listCall && !mh.request;
+  const selection = mh.models.find(entry => entry.key === $('#mhModel').value);
+  const local = selection?.catalog === 'manual';
+  $('#mhCheck').disabled = !available || !!mh.check || (!local && selection?.catalog !== 'provider');
+  mhText('#mhCheck',t(local ? 'mhCheckManual' : 'mhCheck'));
+  const check = selection && mh.observation?.key === selection.key ? mh.observation : null;
+  mhText('#mhCheckState', mh.check ? t('mdLoading') : check
+    ? (check.at ? check.at+' · ' : '') + t(check.message)
+    : local ? t('mhCheckLocal') : selection?.catalog === 'provider' ? t('mhCheckHelp') : '');
   if ($('#mhModel').options.length) $('#mhModel').options[0].textContent = t('mhNoModel');
   $('#mhModel').disabled = $('#mhPrompt').disabled = !available;
   $('#mhSubmit').disabled = !available || !$('#mhModel').value || !$('#mhPrompt').value.trim() || size > MH_MAX_BYTES;
@@ -2753,7 +2785,12 @@ function mhRender() {
     mhText(id, Number.isSafeInteger(n) && n >= 0 ? new Intl.NumberFormat(lang).format(n) : t('tiUnknown'));
   }
 }
+function mhClearCheck() {
+  mh.check?.abort(); mh.check = null; mh.observation = null;
+  mhText('#mhCheckState','');
+}
 function mhReset() {
+  mhClearCheck();
   mh.listCall?.abort(); mh.request?.abort();
   mh.listCall = mh.request = null;
   mh.models = []; mh.result = null; mh.status = 'mhNoKey'; mh.dirty = true;
@@ -2761,7 +2798,7 @@ function mhReset() {
 }
 async function mhLoad() {
   if (mh.listCall || mh.request) return;
-  mh.dirty = false;
+  mhClearCheck(); mh.dirty = false;
   const selected = $('#mhModel').value;
   mh.models = [];
   $('#mhModel').replaceChildren();
@@ -2772,7 +2809,7 @@ async function mhLoad() {
   const timeout = setTimeout(() => op.abort(), 8000);
   mh.listCall = op; mh.status = 'mhLoading'; mhRender();
   try {
-    const body = await api('/ai/models', { redirect:'error', signal:op.signal });
+    const body = await api('/ai/models', { redirect:'error', signal:op.signal, headers:{'X-Sigilrail-Onboarding':'1'} });
     if (mh.listCall !== op) return;
     if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
     const catalog = new Map();
@@ -2781,7 +2818,7 @@ async function mhLoad() {
           !Array.isArray(m.modalities) || !m.modalities.includes('text') ||
           typeof m.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(m.id)) continue;
       const key = m.provider + '/' + m.id;
-      catalog.set(key, {key, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
+      catalog.set(key, {key, catalog:m.catalog, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
     }
     mh.models = [...catalog.values()];
     mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
@@ -2796,6 +2833,46 @@ async function mhLoad() {
     if (mh.listCall === op) { mh.listCall = null; mhRender(); }
   }
 }
+// The caller projection is bounded by the current allowlist. It is not the
+// manager's inventory and is never used to populate the model selector.
+async function mhCheck() {
+  const selection = mh.models.find(entry => entry.key === $('#mhModel').value);
+  if (!selection || !['provider','manual'].includes(selection.catalog) || mh.check || mh.request ||
+      mh.listCall || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+  const {provider,id,catalog} = selection, local = catalog === 'manual';
+  const op = new AbortController();
+  const timeout = setTimeout(()=>op.abort(),8000);
+  mh.check = op; mh.observation = null; mhRender();
+  const current = () => mh.check === op && selection.key === $('#mhModel').value;
+  try {
+    const out = await api('/ai/models/discovery/'+provider,
+      {method:local?'GET':'POST',redirect:'error',signal:op.signal});
+    if (!current()) return;
+    if (op.signal.aborted || out?.provider !== provider || out.status !== (local?'manual':'listed') ||
+        !Array.isArray(out.models) || out.models.length > 16 || out.total !== undefined ||
+        out.models.some(row => row?.verification !== (local?'operator-configured':'listed-by-provider') ||
+          row.entitlement !== 'unknown' || row.configuredForGateway !== undefined ||
+          !mh.models.some(m => m.provider === provider && m.id === row.id))) throw Error();
+    const found = out.models.some(row=>row.id === id);
+    if (local) {
+      if (!found || out.checkedAt !== null || out.complete !== null) throw Error();
+      mh.observation = {key:selection.key,message:'mdManual'};
+    } else {
+      // The legacy OpenAI projection does not report completeness.
+      if ((typeof out.complete !== 'boolean' && !(provider==='openai' && out.complete===undefined)) ||
+          typeof out.checkedAt !== 'string' || out.checkedAt.length !== 24 ||
+          new Date(out.checkedAt).toISOString() !== out.checkedAt) throw Error();
+      mh.observation = {key:selection.key,at:out.checkedAt, message:found ? 'mhCheckMatch' : out.complete ? 'mhCheckMiss' : 'mhCheckPartial'};
+    }
+  } catch (error) {
+    if (!current()) return;
+    mh.observation = {key:selection.key,message:op.signal.aborted ? 'mdNetwork' : [401,403].includes(error?.status) ? 'mhDenied' :
+      error?.status===503 && error.body?.error==='provider-credential-unavailable' ? 'mhCheckMissing' : discoveryFailure(error)};
+  } finally {
+    clearTimeout(timeout);
+    if (mh.check === op) { mh.check = null; mhRender(); }
+  }
+}
 async function mhSend(event) {
   event.preventDefault();
   const selection = mh.models.find(entry => entry.key === $('#mhModel').value), input = $('#mhPrompt').value;
@@ -2804,7 +2881,7 @@ async function mhSend(event) {
   if (!input.trim() || mhEncoder.encode(input).byteLength > MH_MAX_BYTES) { mh.status = 'mhInvalid'; mhRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(() => op.abort(), 90000);
-  mh.request = op; mh.status = 'mhWaiting'; mh.result = null; mhRender();
+  mhClearCheck(); mh.request = op; mh.status = 'mhWaiting'; mh.result = null; mhRender();
   try {
     const body = await api('/ai/inference', { method:'POST', redirect:'error', signal:op.signal, headers:{'Content-Type':'application/json'},
       body:JSON.stringify({provider,model,input}) });
@@ -2834,7 +2911,8 @@ async function mhSend(event) {
 $('#mhRefresh').addEventListener('click', mhLoad);
 $('#mhForm').addEventListener('submit', mhSend);
 $('#mhPrompt').addEventListener('input', mhRender);
-$('#mhModel').addEventListener('change', mhRender);
+$('#mhModel').addEventListener('change', () => { mhClearCheck(); mhRender(); });
+$('#mhCheck').addEventListener('click', mhCheck);
 $('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
 
 // ─── Temporary provider credentials ───────────────────────────────────────────
@@ -2948,7 +3026,7 @@ $('#mcRetry').addEventListener('click', mcLoad);
 $('#mcManagerSignIn').addEventListener('click', () => $('#keyBtn').click());
 $('#mcProvider').addEventListener('change', () => { mdReset(); $('#mcSecret').value = ''; mcRender(); });
 $('#mcSecret').addEventListener('input', mcRender);
-window.addEventListener('pagehide', mcReset);
+window.addEventListener('pagehide', () => { mhClearCheck(); mhRender(); mcReset(); });
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
@@ -3053,11 +3131,7 @@ async function mdLoad(refresh, offset, search) {
     },out.expiresInMs);
   } catch (error) {
     if (md.op !== op) return;
-    const reasons = {'authentication-rejected':'mdAuth','permission-rejected':'mdPermission',
-      'payment-required':'mdPayment','rate-limited':'mdRate','transport-unavailable':'mdNetwork',
-      'deadline-exceeded':'mdNetwork'};
-    md.message = Object.hasOwn(reasons,error?.body?.reason) ? reasons[error.body.reason] :
-      error?.status===429 ? 'mdRate' : 'mdFailure';
+    md.message = discoveryFailure(error);
   } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
 }
 $('#mdRefresh').addEventListener('click',()=> { $('#mdSearch').value=''; mdLoad(true,0,''); });

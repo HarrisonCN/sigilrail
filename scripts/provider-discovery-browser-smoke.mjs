@@ -11,8 +11,19 @@ const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
 const manager = key(), caller = key(), provider = key(), manual = key();
-const calls = [];
+const env = 'SIGILRAIL_PROVIDER_GEMINI_BROWSER', gemini = key();
+process.env[env] = gemini;
+const calls = [], geminiReads = [];
 const fixture = createServer((req, res) => {
+  if (req.url === '/gemini') {
+    const ok = req.method==='GET' && req.headers['x-goog-api-key']===gemini;
+    geminiReads.push(ok);
+    if (!ok) return res.writeHead(400).end();
+    // An unrepresentable ID makes this a partial listing, not proof of absence.
+    return res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({
+      models:['registered-model','not-granted','unsupported:id'].map(id=>({name:'models/'+id})),
+    }));
+  }
   const match = req.method === 'GET' && req.url === '/models' && req.headers.authorization === 'Bearer '+provider;
   calls.push(match);
   if (!match) return res.writeHead(400).end();
@@ -26,6 +37,9 @@ let browser, gateway;
 try {
   await new Promise(resolve => fixture.listen(0,'127.0.0.1',resolve));
   globalThis.fetch = (input, options) => {
+    if (String(input) === 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100') {
+      return nativeFetch('http://127.0.0.1:' + fixture.address().port + '/gemini', options);
+    }
     if (String(input) !== 'https://api.deepseek.com/models') throw Error('Unexpected request in isolated Gateway');
     return nativeFetch('http://127.0.0.1:' + fixture.address().port + '/models', options);
   };
@@ -34,13 +48,19 @@ try {
     security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
     auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'caller',key:caller}]},
     modelHub:{credentialManagement:{mode:'memory',managerClientIds:['key:manager']},
+      gemini:{apiKeyEnv:env,models:['registered-model','not-listed'],clientIds:['key:caller']},
       qwen:{credentialSource:'managed-memory',models:['manual-model'],clientIds:['key:caller']},
       deepseek:{credentialSource:'managed-memory',models:['registered-model'],clientIds:['key:caller']}},
   });
   await gateway.start();
   browser = await engine.launch({headless:true, ...(executablePath ? {executablePath} : {}),
     ...(browserName==='chromium' ? {args:['--no-sandbox']} : {})});
-  const page = await browser.newPage({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+  const context = await browser.newContext({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+  const page = await context.newPage();
+  let inferenceRequests = 0;
+  page.on('request',req=>{
+    if (new URL(req.url()).pathname==='/api/v1/ai/inference') inferenceRequests++;
+  });
   await page.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
   const base='http://127.0.0.1:'+gateway.address().port;
   await page.goto(base+'/dashboard#models');
@@ -112,11 +132,91 @@ try {
   assert(await page.locator('#mcCard').isHidden());
   assert.equal(await page.locator('#mcSecret').inputValue(),'');
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('mcp-gateway.si-key-handoff.v1')),null);
+  const selection=page.locator('#mhModel'), check=page.locator('#mhCheck'), state=page.locator('#mhCheckState');
+  assert(await check.isDisabled());
+  await page.locator('#mhPrompt').fill('keep this fixture prompt local');
+  await selection.selectOption('qwen/manual-model');
+  assert.equal(await check.textContent(),'Check local listing');
+  await check.press('Enter');
+  await state.filter({hasText:'provider was not contacted'}).waitFor();
+  assert.deepEqual(reads,['GET','GET']);
+  await selection.selectOption('deepseek/registered-model');
+  await check.click();
+  await state.filter({hasText:'Provider credential unavailable'}).waitFor();
+  assert.deepEqual(geminiReads,[]);
+  assert.deepEqual(calls,[true]);
+  const geminiChecks=[];
+  page.on('request',req=>{
+    const url = new URL(req.url());
+    if (url.pathname==='/api/v1/ai/models/discovery/gemini') geminiChecks.push([req.method(),url.search,(req.postData()??'')==='']);
+  });
+  await selection.selectOption('gemini/not-listed');
+  await check.press('Space');
+  await state.filter({hasText:'Availability is unknown'}).waitFor();
+  await selection.selectOption('gemini/registered-model');
+  await check.click();
+  await state.filter({hasText:'Inference and price are not verified'}).waitFor();
+  assert.deepEqual(geminiChecks,[['POST','',true],['POST','',true]]);
+  assert.deepEqual(geminiReads,[true,true]);
+  assert.equal(await page.locator('#mhPrompt').inputValue(),'keep this fixture prompt local');
+  assert.equal(await selection.locator('option').count(),5);
+  assert.doesNotMatch(await selection.textContent(),/not-granted|discovered-model/);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
   await page.locator('#mcManagerSignIn').click();
   await page.locator('#keyInput').waitFor();
   assert.deepEqual(calls,[true]);
-  console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; no inference dispatched.`);
+  // Restore the managed slot, then return to the distinct caller identity.
+  const login = async (tab,token)=>{
+    await tab.locator('#keyInput').fill(token);
+    await tab.locator('#keyRemember').check();
+    await Promise.all([tab.waitForEvent('load'),tab.locator('#keyInput').press('Enter')]);
+  };
+  await login(page,manager);
+  await page.locator('#mcSecret').fill(provider);
+  await page.locator('#mcSave').click();
+  await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
+  assert(await check.isDisabled());
+  await page.locator('#mdCallerSignIn').click();
+  await login(page,caller);
+  await selection.selectOption('deepseek/registered-model');
+  await check.click();
+  await state.filter({hasText:'The provider listed this exact ID'}).waitFor();
+  assert.deepEqual(calls,[true,true]);
+  await page.locator('#langBtn').click();
+  await state.filter({hasText:'尚未验证推理权限和价格'}).waitFor();
+  await page.locator('#langBtn').click();
+
+  // Delay only decoding of an authorized observation; change account before it can render.
+  const peer=await context.newPage();
+  await peer.goto(base+'/dashboard#models');
+  await peer.locator('#mcManagerSignIn').click();
+  await page.evaluate(()=>{
+    const read=Response.prototype.text;
+    Response.prototype.text=async function(){
+      const body=await read.call(this);
+      if (this.url===location.origin+'/api/v1/ai/models/discovery/gemini') {
+        Response.prototype.text=read;
+        await new Promise(resolve=>{ window.resumeModelCheck=resolve; });
+      }
+      return body;
+    };
+  });
+  await selection.selectOption('gemini/registered-model');
+  await check.click();
+  await page.waitForFunction(()=>typeof window.resumeModelCheck==='function');
+  await login(peer,manager);
+  await page.locator('#mcCard').waitFor();
+  await page.evaluate(()=>window.resumeModelCheck());
+  assert.equal(await state.textContent(),'');
+  assert.equal(await selection.locator('option').count(),0);
+  assert(await check.isDisabled());
+  assert.deepEqual(calls,[true,true]);
+  assert.deepEqual(geminiReads,[true,true,true]);
+  assert.equal(inferenceRequests,0);
+  await peer.close();
+  console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; scoped managed, environment and manual caller checks, stale response discarded, no inference dispatched.`);
 } finally {
+  delete process.env[env];
   globalThis.fetch = nativeFetch;
   await browser?.close();
   await gateway?.stop();

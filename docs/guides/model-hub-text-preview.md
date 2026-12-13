@@ -95,6 +95,9 @@ attempts in a rolling minute. The local limit is not a distributed spending budg
 Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not cacheable.
 
 - `GET /api/v1/ai/models` lists the configured IDs with provider, text modality and `operator-configured` status.
+  With `X-Sigilrail-Onboarding: 1` the caller also gets `catalog: "provider"` or
+  `catalog: "manual"` on those same rows, without a provider request, credential
+  source or credential status. The default response and SDK catalog are unchanged.
 - `POST /api/v1/ai/inference` accepts exactly `{"provider":"openai","model":"<allowed-id>","input":"<plain text>"}`.
   Substitute an exact provider ID from the table in the same request shape.
   Input is bounded to 8192 UTF-8 bytes and the JSON body to the lower of the gateway limit
@@ -114,12 +117,11 @@ Requests authenticate with the Sigilrail Gateway Bearer key. Responses are not c
 
 The operational timeline records the attempt ID and outcome only, with no supplied prompts,
 model responses, provider error bodies or key values. This is not durable or independently
-signed execution evidence. Responses contain provider-reported usage when available, but
-native usage does not yet enter the Token Intelligence ledger; there is no duplicate charging
-or evidence of completed usage reconciliation. Streaming, true model discovery, multi-tenant
-credential storage, Image Studio and live paid-account tests are not
-included. Tests use an isolated HTTP fixture and dedicated mock keys, not provider production
-access.
+signed execution evidence. Responses contain provider-reported usage when available.
+Optional [Token Intelligence](token-intelligence.md) observations are not provider
+billing or reconciliation. Streaming, multi-tenant credential storage, Image Studio
+and live paid-account tests are not included. Tests use an isolated HTTP fixture
+and dedicated test keys, not provider production access.
 
 ## Optional temporary credential manager
 
@@ -290,9 +292,25 @@ authorized named caller sees the exact intersection with that slot's configured
 model allowlist. For a managed slot, its authorized credential manager can see
 the bounded inventory and which IDs are configured, and may query
 `?search=model-id&offset=0&limit=12` on GET. These endpoints are not available
-to delegated SI Keys. The Dashboard exposes managed slots only; the direct API
-also supports a configured environment credential. The fixed eight-provider
-registry still has one configured slot per provider.
+to delegated SI Keys. **Provider keys** manages only managed slots. The fixed
+eight-provider registry still has one configured slot per provider.
+
+### Check a selected model before sending a prompt
+
+Sign in with the authorized **caller** Gateway key and select a configured model
+in **Model Hub → Text playground**. Selecting a model does not contact a provider.
+
+- **Check selected model** explicitly refreshes provider metadata for the chosen
+  provider, using the existing request budget. Both environment and managed
+  credentials work without revealing which one is configured. The Dashboard
+  compares only the exact authorized ID, never sends your prompt, and shows the
+  time of that check. A missing match, especially in a partial list or an OpenAI
+  listing without a completeness flag, is not proof of unavailability.
+- **Check local listing** reads only the configured catalog for a manual adapter.
+  It does not contact the provider or verify the credential.
+- Neither check changes permissions or verifies inference or price. A result is
+  a past observation, not a live connection guarantee. Changing the model or
+  account clears it. **Send to provider** is a separate, potentially billable action.
 
 Snapshots expire after 60 seconds by default; per-provider
 `discoveryCacheSeconds` accepts 5–300 seconds. A snapshot only applies to the

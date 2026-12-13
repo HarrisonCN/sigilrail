@@ -132,6 +132,35 @@ describe('Model Hub experimental OpenAI text runtime', () => {
       body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
   });
 
+  it('offers catalog modes on request only for the current caller’s configured text models', async () => {
+    const url = await start({...cfg,auth:managerAuth,modelHub:{
+      ...managed, openaiCompatibleCatalog:true, qwen:{ ...hub.openai, apiKeyEnv:claudeEnv, clientIds:['key:other'] },
+      gemini:{ ...hub.openai, apiKeyEnv:geminiEnv },
+    }});
+    const get = (key?:string) => originalFetch(url+'/models',{headers:{...headers(key),'X-Sigilrail-Onboarding':'1'}});
+    const model = {id:input.model,modalities:['text'],verification:'operator-configured'};
+    const caller = await get();
+    expect(caller.headers.get('cache-control')).toBe('no-store');
+    expect(caller.headers.get('vary')).toMatch(/X-Sigilrail-Onboarding/i);
+    expect(await caller.json()).toEqual({models:[
+      {...model,provider:'openai',catalog:'provider'}, {...model,provider:'gemini',catalog:'provider'},
+    ]});
+    expect(await (await get('other-gateway-key')).json()).toEqual({models:[{...model,provider:'qwen',catalog:'manual'}]});
+    for (const key of [managerKey,'scoped-gateway-key']) {
+      const denied = await get(key);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).not.toHaveProperty('models');
+    }
+    const plain = await originalFetch(url+'/models',{headers:headers()});
+    expect(await plain.json()).toEqual({models:[{...model,provider:'openai'},{...model,provider:'gemini'}]});
+    const sdk = new URL('/v1/models',url);
+    const ordinary = await originalFetch(sdk,{headers:headers()});
+    const hinted = await originalFetch(sdk,{headers:{...headers(),'X-Sigilrail-Onboarding':'1'}});
+    expect(hinted.status).toBe(200);
+    expect(await hinted.json()).toEqual(await ordinary.json());
+    expect(seen).toHaveLength(0);
+  });
+
   it('refreshes OpenAI model observations through the official GET contract without granting access', async () => {
     const url = await start();
     const discovery = url + '/models/discovery/openai';
