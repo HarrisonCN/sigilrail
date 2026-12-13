@@ -827,6 +827,7 @@ tbody tr:hover { background: var(--surface-2); }
     <div class="page-head"><div><h1 data-i18n="cfTitle">Configuration</h1><p data-i18n="cfSub">Edit the running config</p></div>
       <div class="row"><button class="btn" type="button" id="fcOpen" data-i18n="fcTitle">Feature Control</button><button class="btn" id="cfValidate" type="button" data-i18n="cfValidate">Validate</button><button class="btn" id="cfDiff" type="button" data-i18n="cfDiff">Preview changes</button><button class="btn primary" id="cfApply" type="button" data-i18n="cfApply">Apply</button></div></div>
     <p class="badge" id="cfLocked" hidden data-i18n="cfLocked">Read-only</p>
+    <button class="btn sm" type="button" id="cfRebase" hidden data-i18n="cfRebase">Preview my General edits on current settings</button>
     <button class="btn sm" type="button" id="cfReadLatest" hidden data-i18n="cfReadLatest">Discard draft and load current settings</button>
     <div class="card" id="cfResult" hidden aria-live="polite"></div>
     <div class="card" style="margin-top:14px"><h2 data-i18n="cfGeneral">General</h2><div class="filters" id="cfGeneral"></div></div>
@@ -1143,9 +1144,15 @@ const I18N = {
     "fc-sdk-inference-required": "Enable SDK inference in deployment configuration first.",
     "fc-operator-deployment-only": "Managed by deployment operators; no toggle.",
     "fc-runtime-enforced": "Enforced during execution; no toggle.",
-    cfConflict: 'The running configuration changed. Your draft was not saved and is still shown here. To edit the current settings, discard this draft and reload.',
+    cfConflict: 'The running configuration changed. Your draft was not saved. You can preview non-overlapping General edits, or discard the draft.',
+    cfRebase: 'Preview my General edits on current settings',
+    cfUnsupported: 'Only General settings can be carried over. Keep a copy of other edits before discarding this draft. Nothing was applied.',
+    cfOverlap: 'The same section changed elsewhere. Your draft is intact. Review the current settings in another tab before discarding it.',
+    cfRebased: 'Your edits are now shown on the latest settings. Nothing was applied. Review the draft, then choose Apply.',
+    cfRetry: 'Could not verify the current revision. Nothing was applied. Check the draft and try again or reload current settings.',
+    cfJsonPending: 'The JSON text has edits. Choose Use JSON before previewing or applying them.',
     cfReadLatest: 'Discard draft and load current settings', cfRevisionUnavailable: 'The gateway did not provide a configuration revision. Applying changes is disabled.',
-    cfTitle: 'Configuration', cfSub: 'Edit the running config — validated, diffed and hot-reloaded', cfGeneral: 'General', cfServers: 'Servers', cfRaw: 'Raw JSON (schema v10)', cfValidate: 'Validate', cfDiff: 'Preview changes', cfApply: 'Apply', cfAddServer: 'Add server', cfRemove: 'Remove', cfValid: 'Configuration is valid', cfNoChanges: 'No changes', cfApplied: 'Applied — hot reloaded', cfLocked: 'Read-only: set controlPlane.configApi: true to apply changes from the dashboard', cfBadJson: 'Invalid JSON', cfUseJson: 'Use JSON', cfConfirm: 'Apply these changes to the running gateway?', cfRate: 'Rate limit (requests / window s)', cfNaming: 'Tool naming', cfLog: 'Log level', cfEnabled: 'Enabled',
+    cfTitle: 'Configuration', cfSub: 'Edit the running config — validated, diffed and hot-reloaded', cfGeneral: 'General', cfServers: 'Servers', cfRaw: 'Raw JSON', cfValidate: 'Validate', cfDiff: 'Preview changes', cfApply: 'Apply', cfAddServer: 'Add server', cfRemove: 'Remove', cfValid: 'Configuration is valid', cfNoChanges: 'No changes', cfApplied: 'Applied — hot reloaded', cfLocked: 'Read-only: set controlPlane.configApi: true to apply changes from the dashboard', cfBadJson: 'Invalid JSON', cfUseJson: 'Use JSON', cfConfirm: 'Apply these changes to the running gateway?', cfRate: 'Rate limit (requests / window s)', cfNaming: 'Tool naming', cfLog: 'Log level', cfEnabled: 'Enabled',
     ovTitle: 'Overview', ovSub: 'Live traffic through the gateway', window: 'Time window',
     reqRate: 'Request rate', requests: 'Requests', errors: 'Errors', latency: 'Latency', topTools: 'Top tools', perKey: 'Usage per key', perServer: 'Calls per server', approvals: 'Pending approvals', tenants: 'Workspaces', rpTitle: 'Request details', replay: 'Replay', replayOf: 'replay of', rpArgs: 'Arguments', rpResult: 'Result', rpReplayed: 'Replay', rpSame: 'identical', rpDifferent: 'different', rpBadJson: 'Arguments must be valid JSON', rpHint: 'Edit the arguments and replay through the gateway', rpTruncated: 'Payload too large to capture; pass arguments to replay', rpOff: 'Not captured. Turn on replay.enabled to inspect and replay calls.', quotas: 'Quotas', lb: 'Load balancing', cache: 'Result cache', purge: 'Purge', purged: 'Purged {n} cache entries', rules: 'rules', noUsage: 'No usage in the current period', ejected: 'ejected', entries: 'Entries', hitRate: 'Hit rate', hits: 'Hits', misses: 'Misses', deduped: 'Deduplicated', evictions: 'Evictions', edgeNodes: 'Edge nodes', pushConfig: 'Push config', pushed: 'Pushed to {n} edge(s), {f} failed', noEdges: 'No edge nodes yet', catalog: 'Add a server', add: 'Add', added: 'Server added', installOff: 'read-only (catalog.install is off)', installedAs: 'installed as', role: 'Role', members: 'members', roleSaved: 'Role updated', approve: 'Approve', deny: 'Deny', approved: 'Approved', denied: 'Denied', expires: 'expires',
     errRate: 'Error rate', liveStream: 'Live requests', pause: 'Pause', health: 'Server health',
@@ -1338,9 +1345,15 @@ const I18N = {
     "fc-sdk-inference-required": "请先在部署配置中启用 SDK 推理。",
     "fc-operator-deployment-only": "由部署管理员管理，不提供开关。",
     "fc-runtime-enforced": "运行时强制执行，不提供开关。",
-    cfConflict: '运行配置已被修改。此草稿未保存，仍保留在页面上。如需编辑当前配置，请放弃草稿并重新加载。',
+    cfConflict: '运行配置已被修改，草稿未保存。你可以保留无冲突的常规设置并预览，也可以放弃草稿。',
+    cfRebase: '在最新配置上预览我的常规设置',
+    cfUnsupported: '仅支持保留常规设置。放弃草稿前请先记录其他改动，尚未应用任何变更。',
+    cfOverlap: '同一配置项也被其他人修改。草稿已保留，请在新标签页核对最新配置后再决定是否放弃。',
+    cfRebased: '你的改动已叠加在最新配置上，尚未应用。请检查草稿后再点击「应用」。',
+    cfRetry: '无法确认当前修订，尚未应用。请检查草稿后重试，或重新加载最新配置。',
+    cfJsonPending: 'JSON 文本尚有改动。请先点击「使用 JSON」，再预览或应用。',
     cfReadLatest: '放弃草稿，加载当前配置', cfRevisionUnavailable: '网关未提供配置修订号，无法应用变更。',
-    cfTitle: '配置', cfSub: '编辑运行中的配置——校验、对比差异并热加载', cfGeneral: '常规', cfServers: '服务器', cfRaw: '原始 JSON（schema v4）', cfValidate: '校验', cfDiff: '预览变更', cfApply: '应用', cfAddServer: '添加服务器', cfRemove: '移除', cfValid: '配置有效', cfNoChanges: '没有变更', cfApplied: '已应用（热加载）', cfLocked: '只读：设置 controlPlane.configApi: true 后才能在仪表盘中应用变更', cfBadJson: 'JSON 无效', cfUseJson: '使用 JSON', cfConfirm: '将这些变更应用到运行中的网关？', cfRate: '限流（请求数 / 窗口秒）', cfNaming: '工具命名', cfLog: '日志级别', cfEnabled: '启用',
+    cfTitle: '配置', cfSub: '编辑运行中的配置——校验、对比差异并热加载', cfGeneral: '常规', cfServers: '服务器', cfRaw: '原始 JSON', cfValidate: '校验', cfDiff: '预览变更', cfApply: '应用', cfAddServer: '添加服务器', cfRemove: '移除', cfValid: '配置有效', cfNoChanges: '没有变更', cfApplied: '已应用（热加载）', cfLocked: '只读：设置 controlPlane.configApi: true 后才能在仪表盘中应用变更', cfBadJson: 'JSON 无效', cfUseJson: '使用 JSON', cfConfirm: '将这些变更应用到运行中的网关？', cfRate: '限流（请求数 / 窗口秒）', cfNaming: '工具命名', cfLog: '日志级别', cfEnabled: '启用',
     ovTitle: '总览', ovSub: '网关实时流量', window: '时间范围',
     reqRate: '请求速率', requests: '请求', errors: '错误', latency: '延迟', topTools: '热门工具', perKey: '各密钥用量', perServer: '各服务器调用', approvals: '待审批调用', tenants: '工作区', rpTitle: '请求详情', replay: '重放', replayOf: '重放自', rpArgs: '参数', rpResult: '结果', rpReplayed: '重放结果', rpSame: '一致', rpDifferent: '不一致', rpBadJson: '参数必须是合法 JSON', rpHint: '可修改参数后经网关重放', rpTruncated: '负载过大未被捕获；重放需手动填写参数', rpOff: '未捕获。开启 replay.enabled 后可查看并重放调用。', quotas: '配额', lb: '负载均衡', cache: '结果缓存', purge: '清空', purged: '已清除 {n} 条缓存', rules: '条规则', noUsage: '当前周期暂无用量', ejected: '已摘除', entries: '条目', hitRate: '命中率', hits: '命中', misses: '未命中', deduped: '合并请求', evictions: '淘汰', edgeNodes: '边缘节点', pushConfig: '推送配置', pushed: '已推送到 {n} 个边缘节点，失败 {f} 个', noEdges: '暂无边缘节点', catalog: '添加服务器', add: '添加', added: '已添加服务器', installOff: '只读（未开启 catalog.install）', installedAs: '已安装为', role: '角色', members: '成员', roleSaved: '角色已更新', approve: '批准', deny: '拒绝', approved: '已批准', denied: '已拒绝', expires: '到期',
     errRate: '错误率', liveStream: '实时请求', pause: '暂停', health: '服务器健康',
@@ -1579,7 +1592,9 @@ const authCore = window.sigilrailDashboardAuth;
 function getKey() { return authCore.getKey(); }
 function setKey(key, remember) {
   tiReset(); mhReset(); mcReset(); ukReset(); fcReset();
-  return authCore.remember(key, remember);
+  const saved = authCore.remember(key, remember);
+  cfResetIdentity();
+  return saved;
 }
 function headers(extra = {}) {
   const k = getKey();
@@ -1960,22 +1975,40 @@ window.addEventListener('hashchange', () => go(location.hash.slice(1), false));
 window.addEventListener('resize', () => { markNav(); scheduleCharts(); });
 
 // ─── Config editor (4.6) ─────────────────────────────────────────────────────
-const cf = { cfg: null, tag: null, locked: true, conflict: false, load: 0 };
+const cf = { cfg: null, base: null, tag: null, locked: true, conflict: false, load: 0, edit: 0 };
+const cfRevision = tag => typeof tag==='string' && /^"(sigilrail-config-[0-9a-f-]{36}):([0-9]{1,16})"$/.exec(tag);
+function cfResetIdentity() {
+  ++cf.load;
+  cf.cfg = cf.base = cf.tag = null;
+  cf.conflict = false; cf.locked = true;
+  $('#cfApply').disabled = true;
+  $('#cfReadLatest').hidden = $('#cfRebase').hidden = $('#cfResult').hidden = true;
+  $('#cfJson').value = '';
+  $('#cfServers').innerHTML = $('#cfGeneral').innerHTML = $('#cfResult').innerHTML = '';
+  if (state.view==='config') loadConfigEditor();
+}
+window.addEventListener('storage', event => {
+  if (event.key===LS.key || event.key===null) cfResetIdentity();
+});
 function cfConflict() {
   cf.conflict = true;
   $('#cfApply').disabled = true;
   $('#cfReadLatest').hidden = false;
+  $('#cfRebase').hidden = cf.locked || !cf.tag || !!window.__MCP_GATEWAY_DEMO__;
   cfShow([esc(t('cfConflict'))], true);
 }
 async function loadConfigEditor() {
   const request = ++cf.load;
   cf.locked = true;
   $('#cfApply').disabled = true;
+  $('#cfRebase').hidden = true;
+  $('#cfRebase').disabled = false;
   try {
-    const {body,etag} = await api('/admin/config', {}, true);
+    const {body,etag} = await api('/admin/config', {redirect:'error'}, true);
     if (request!==cf.load) return;
     cf.cfg = body.config;
-    cf.tag = typeof etag==='string' && /^"sigilrail-config-[0-9a-f-]{36}:[0-9]{1,16}"$/.test(etag) ? etag : null;
+    cf.base = JSON.stringify(cf.cfg);
+    cf.tag = cfRevision(etag) ? etag : null;
     cf.conflict = false;
     $('#cfReadLatest').hidden = true;
     if (!cf.tag && !window.__MCP_GATEWAY_DEMO__) {
@@ -1983,7 +2016,7 @@ async function loadConfigEditor() {
       return cfShow([esc(t('cfRevisionUnavailable'))], true);
     }
     try {
-      await api('/admin/config?dryRun=true', { method:'PUT', headers:{ 'content-type':'application/json', ...(cf.tag?{'If-Match':cf.tag}:{}) }, body:JSON.stringify(cf.cfg) });
+      await api('/admin/config?dryRun=true', { method:'PUT', redirect:'error', headers:{ 'content-type':'application/json', ...(cf.tag?{'If-Match':cf.tag}:{}) }, body:JSON.stringify(cf.cfg) });
       if (request!==cf.load) return;
       cf.locked = false;
     } catch (e) {
@@ -2029,9 +2062,74 @@ function cfValue(el) {
   if (el.hasAttribute('data-num')) return el.value === '' ? undefined : Number(el.value);
   return el.value;
 }
+// Carry only the four typed General fields. Never replay a stale server list,
+// redaction placeholder, credential or arbitrary JSON subtree over a newer GET.
+function cfGeneralPatch() {
+  const copy = JSON.parse(cf.base), edits = [];
+  function field(path, value, valid) {
+    const before = path.split('.').reduce((o, k) => o?.[k], copy);
+    if (before === value || !valid(value)) return;
+    cfSet(copy, path, value);
+    edits.push({path, value, section:path.split('.')[0]});
+  }
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  field('logLevel', cf.cfg.logLevel, v => ['debug','info','warn','error'].includes(v));
+  field('mcp.toolNaming', cf.cfg.mcp?.toolNaming, v => ['auto','prefix'].includes(v));
+  field('rateLimit.limit', cf.cfg.rateLimit?.limit, positive);
+  field('rateLimit.windowSeconds', cf.cfg.rateLimit?.windowSeconds, positive);
+  return JSON.stringify(copy) === JSON.stringify(cf.cfg) ? edits : [];
+}
+async function cfRebase() {
+  const button = $('#cfRebase'), prior = cfRevision(cf.tag);
+  if (!cf.conflict || cf.locked || !prior || button.disabled || window.__MCP_GATEWAY_DEMO__) return;
+  const edits = cfGeneralPatch();
+  if (!edits.length) return cfShow([esc(t('cfUnsupported'))], true);
+  const request = ++cf.load, version = cf.edit, base = JSON.parse(cf.base);
+  const current = () => request===cf.load && state.view==='config' && version===cf.edit;
+  button.disabled = true;
+  try {
+    const {body,etag} = await api('/admin/config', {redirect:'error'}, true);
+    if (!current()) return;
+    const revision = cfRevision(etag), next = body?.config;
+    if (!revision || prior[1]!==revision[1] || BigInt(revision[2])<=BigInt(prior[2]) || !next || next.version!==base.version)
+      return cfShow([esc(t('cfRetry'))], true);
+    // The limit and its window are one policy: even disjoint edits conflict.
+    const sections = new Set(edits.map(e => e.section));
+    for (const section of sections) {
+      if (JSON.stringify(base[section])!==JSON.stringify(next[section]))
+        return cfShow([esc(t('cfOverlap')), esc(section)], true);
+    }
+    const snapshot = JSON.stringify(next);
+    for (const {path,value} of edits) cfSet(next, path, value);
+    const result = await api('/admin/config?dryRun=true', {method:'PUT',redirect:'error',
+      headers:{'content-type':'application/json','If-Match':etag},body:JSON.stringify(next)});
+    if (!current()) return;
+    if (result?.dryRun!==true || result.applied!==false || !Array.isArray(result.changes) ||
+        result.changes.some(c => c.restart || !sections.has(c.path)) ||
+        new Set(result.changes.map(c => c.path)).size!==sections.size || result.changes.length!==sections.size)
+      return cfShow([esc(t('cfRetry'))], true);
+    cf.base = snapshot; cf.cfg = next; cf.tag = etag; cf.conflict = false;
+    button.hidden = $('#cfReadLatest').hidden = true;
+    renderConfigEditor();
+    cfShow([esc(t('cfRebased')), ...edits.map(e => esc(e.path))], false);
+  } catch {
+    if (current()) cfShow([esc(t('cfRetry'))], true);
+  } finally { if (request===cf.load) button.disabled = false; }
+}
+document.addEventListener('input', (e) => {
+  if (e.target instanceof HTMLElement && e.target.closest('#view-config')) cf.edit++;
+});
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (!cf.cfg || !(el instanceof HTMLElement) || !el.closest('#view-config')) return;
+  cf.edit++;
+  if (el.id === 'cfJson') return;
+  const raw = $('#cfJson').value;
+  if (raw!==JSON.stringify(cf.cfg, null, 2)) {
+    renderConfigEditor();
+    $('#cfJson').value = raw;
+    return cfShow([esc(t('cfJsonPending'))], true);
+  }
   if (el.dataset.cf) cfSet(cf.cfg, el.dataset.cf, cfValue(el));
   const row = el.closest('tr[data-i]');
   if (row && el.dataset.srv) {
@@ -2040,26 +2138,39 @@ document.addEventListener('change', (e) => {
     if (el.dataset.srv === 'enabled') { if (v) delete s.enabled; else s.enabled = false; } else if (v === undefined || v === '') delete s[el.dataset.srv]; else s[el.dataset.srv] = v;
     if (el.dataset.srv === 'transport') { renderConfigEditor(); return; }
   }
-  if (el.id !== 'cfJson') $('#cfJson').value = JSON.stringify(cf.cfg, null, 2);
+  $('#cfJson').value = JSON.stringify(cf.cfg, null, 2);
 });
 document.addEventListener('click', async (e) => {
   const b = e.target instanceof Element ? e.target.closest('button') : null;
   if (!b || !b.closest('#view-config') || !cf.cfg) return;
   if (b.id === 'cfReadLatest') { $('#cfResult').hidden=true; await loadConfigEditor(); return; }
-  if (b.dataset.cfRemove !== undefined) { cf.cfg.servers.splice(Number(b.dataset.cfRemove), 1); renderConfigEditor(); return; }
-  if (b.id === 'cfAdd') { (cf.cfg.servers = cf.cfg.servers || []).push({ id: `server-${cf.cfg.servers.length + 1}`, name: 'New server', transport: 'streamable-http', url: 'https://' }); renderConfigEditor(); return; }
-  if (b.id === 'cfUseJson') { try { cf.cfg = JSON.parse($('#cfJson').value); renderConfigEditor(); } catch { cfShow([esc(t('cfBadJson'))], true); } return; }
-  const tag=cf.tag, attempt=cf.load;
+  if (b.id === 'cfUseJson') {
+    try {
+      const parsed = JSON.parse($('#cfJson').value);
+      if (!parsed || typeof parsed!=='object' || Array.isArray(parsed) ||
+          (parsed.servers!==undefined && (!Array.isArray(parsed.servers) || parsed.servers.some(s=>!s || typeof s!=='object' || Array.isArray(s))))) throw Error();
+      cf.edit++; cf.cfg = parsed; renderConfigEditor();
+    } catch { cfShow([esc(t('cfBadJson'))], true); }
+    return;
+  }
+  if (b.id==='fcOpen') return;
+  if ($('#cfJson').value!==JSON.stringify(cf.cfg, null, 2)) return cfShow([esc(t('cfJsonPending'))], true);
+  if (b.dataset.cfRemove !== undefined) { cf.edit++; cf.cfg.servers.splice(Number(b.dataset.cfRemove), 1); renderConfigEditor(); return; }
+  if (b.id === 'cfAdd') { cf.edit++; (cf.cfg.servers = cf.cfg.servers || []).push({ id: `server-${cf.cfg.servers.length + 1}`, name: 'New server', transport: 'streamable-http', url: 'https://' }); renderConfigEditor(); return; }
+  if (!['cfApply','cfValidate','cfDiff','cfRebase'].includes(b.id)) return;
+  if (b.id==='cfRebase') return cfRebase();
+  const tag=cf.tag, attempt=cf.load, version=cf.edit;
   if (b.id==='cfApply' && (cf.locked || cf.conflict || (!tag && !window.__MCP_GATEWAY_DEMO__))) return;
-  const json = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cf.cfg) };
+  const json = { method: 'POST', redirect:'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cf.cfg) };
   const transaction = {...json,method:'PUT',headers:{...json.headers,...(tag?{'If-Match':tag}:{})}};
   try {
     if (b.id === 'cfValidate') {
       const r = await api('/admin/config/validate', json);
+      if (attempt!==cf.load || version!==cf.edit || state.view!=='config') return;
       return cfShow(r.valid ? [esc(t('cfValid'))] : r.errors.map(esc), !r.valid);
     }
-    const r = b.id==='cfApply' && tag ? await api('/admin/config?dryRun=true',transaction) : await api('/admin/config/diff', json);
-    if(attempt!==cf.load) return;
+    const r = tag && !cf.locked && !cf.conflict ? await api('/admin/config?dryRun=true',transaction) : await api('/admin/config/diff', json);
+    if(attempt!==cf.load || version!==cf.edit || state.view!=='config') return;
     const lines = (r.changes || []).map((c) => `<code>${esc(c.change)}</code> ${esc(c.path)}`);
     if (b.id === 'cfDiff') return cfShow(lines.length ? lines : [esc(t('cfNoChanges'))], false);
     if (b.id === 'cfApply') {
@@ -2067,8 +2178,9 @@ document.addEventListener('click', async (e) => {
       if (!confirm(t('cfConfirm'))) return;
       const done = await api('/admin/config', transaction);
       if(attempt!==cf.load) return;
+      if(version!==cf.edit) return cfConflict();
       cfShow([esc(t(done.applied ? 'cfApplied' : 'cfNoChanges')), ...lines], false);
-      loadConfigEditor();
+      await loadConfigEditor();
     }
   } catch (err) {
     if(attempt!==cf.load) return;
