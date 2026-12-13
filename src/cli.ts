@@ -48,7 +48,8 @@ program
 program.command('setup-local')
   .description('Start the one-time browser setup for a new private loopback Gateway')
   .option('--directory <path>', 'New private setup directory', join(homedir(),'.sigilrail-local'))
-  .action(async ({directory}: {directory:string})=>{
+  .option('--model-hub-preview <provider/model>', 'Offer the local operator one exact text model backed by a deployment environment credential (no spending cap)')
+  .action(async ({directory,modelHubPreview}: {directory:string;modelHubPreview?:string})=>{
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('Local setup requires an interactive, private terminal.');
       process.exitCode=1;return;
@@ -59,7 +60,7 @@ program.command('setup-local')
     }
     try {
       const {beginLocalBootstrap}=await import('./setup/local-bootstrap.js');
-      const setup=await beginLocalBootstrap(directory);
+      const setup=await beginLocalBootstrap(directory,modelHubPreview);
       console.log('Open the local setup page: '+setup.url);
       console.log('One-time terminal code: '+setup.code);
       const path=await setup.result;

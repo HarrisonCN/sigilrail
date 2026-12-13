@@ -2,7 +2,13 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
-import { validateConfig } from '../src/config/loader.js';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { beginLocalBootstrap } from '../src/setup/local-bootstrap.js';
+import { hashApiKey } from '../src/auth/middleware.js';
+import { loadConfig, validateConfig } from '../src/config/loader.js';
 import type { GatewayConfig } from '../src/utils/types.js';
 
 const env = 'SIGILRAIL_PROVIDER_OPENAI_TEST';
@@ -130,6 +136,41 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     });
     expect(seen).toEqual([{ path: '/v1/responses', auth: 'Bearer ' + providerKey,
       body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
+  });
+
+  it.skipIf(process.platform==='win32')('honors only the browser-accepted local profile and requires its deployment credential', async () => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'model-setup-'));
+    const setup = await beginLocalBootstrap(dir, 'openai/' + input.model);
+    try {
+      const key = 'sr-local-' + randomBytes(32).toString('base64url');
+      const installed = await originalFetch(setup.url + '/setup', {
+        method: 'POST', headers: { origin: setup.url, 'content-type': 'application/json' },
+        body: JSON.stringify({ code: setup.code, verifier: hashApiKey(key), modelHubPreview: 'enable' }),
+      });
+      expect(installed.status).toBe(201);
+      const slot = 'SIGILRAIL_PROVIDER_OPENAI_API_KEY';
+      vi.stubEnv(slot, undefined);
+      const url = await start({ ...await loadConfig(await setup.result), port: 0, logLevel: 'error' });
+      expect((await originalFetch(url + '/models')).status).toBe(401);
+      const list = await originalFetch(url + '/models', { headers: headers(key) });
+      expect(await list.json()).toEqual({ models: [{ provider: input.provider, id: input.model, modalities: ['text'], verification: 'operator-configured' }] });
+      for (const endpoint of [url + '/credentials', url + '/keys', new URL('/v1/models', url).href]) {
+        expect((await originalFetch(endpoint, { headers: headers(key) })).status).toBe(404);
+      }
+      const missing = await call(url, input, key);
+      expect(missing.status).toBe(503);
+      expect(await missing.json()).toMatchObject({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
+      vi.stubEnv(slot, providerKey);
+      expect((await call(url, { ...input, model: 'not-selected' }, key)).status).toBe(403);
+      expect(seen).toHaveLength(0);
+      expect((await call(url, input, key)).status).toBe(200);
+      expect(seen).toEqual([{ path: '/v1/responses', auth: 'Bearer ' + providerKey,
+        body: { model: input.model, input: input.input, max_output_tokens: 1024, store: false } }]);
+    } finally {
+      void setup.result.catch(() => undefined);
+      setup.cancel();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('offers catalog modes on request only for the current caller’s configured text models', async () => {

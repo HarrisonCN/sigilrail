@@ -9,14 +9,23 @@ import { pathToFileURL } from 'node:url';
 const [entry, executablePath] = process.argv.slice(2);
 const engine=(await import(pathToFileURL(resolve(entry))))[process.env.DASHBOARD_SMOKE_BROWSER || 'chromium'];
 const dir=mkdtempSync(join(realpathSync(tmpdir()),'sigil-bootstrap-browser-'));
-const data=join(dir,'new');
 const cli=resolve(process.env.DASHBOARD_SMOKE_CLI || 'dist/cli.js');
-const env={...Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('MCP_GATEWAY_'))),HOME:dir};
+const env={...Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('MCP_GATEWAY_')&&!k.startsWith('SIGILRAIL_PROVIDER_'))),HOME:dir};
 const shellQuote=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
 const children=[];
+let exposed=false;
+const keyPattern=/sr-local-[A-Za-z0-9_-]{43}/;
 function launch(exe,args) {
   const child=spawn(exe,args,{cwd:dir,env,stdio:['pipe','pipe','pipe']});
   children.push(child);
+  for(const stream of [child.stdout,child.stderr]){
+    let tail='';
+    stream.on('data',part=>{
+      const chunk=tail+part;
+      if(keyPattern.test(chunk)) exposed=true;
+      tail=chunk.slice(-52);
+    });
+  }
   return child;
 }
 function transcript(child,extract) {
@@ -32,9 +41,20 @@ function transcript(child,extract) {
     });
   });
 }
+async function closeChild(proc) {
+  if(proc.exitCode!==null||proc.signalCode!==null) return;
+  const ended=new Promise(resolve=>proc.once('exit',resolve));
+  proc.kill('SIGTERM');
+  const timer=setTimeout(()=>proc.kill('SIGKILL'),3000).unref();
+  await ended;clearTimeout(timer);
+}
 let browser;
-try {
-  const setup=launch('script',['-qefc',[process.execPath,cli,'setup-local','--directory',data].map(shellQuote).join(' '),'/dev/null']);
+async function install(profile) {
+  const offered=profile!=='basic', preview=profile==='enable';
+  const data=join(dir,profile);
+  const args=[process.execPath,cli,'setup-local','--directory',data];
+  if(offered) args.push('--model-hub-preview','gemini/controlled-browser-model');
+  const setup=launch('script',['-qefc',args.map(shellQuote).join(' '),'/dev/null']);
   const closed=new Promise(resolve=>setup.once('exit',resolve));
   const {url,code}=await transcript(setup,buffer=>{
     const url=/Open the local setup page: (http:\/\/127\.0\.0\.1:\d+)/.exec(buffer)?.[1];
@@ -54,32 +74,68 @@ try {
   if(!/^sr-local-[A-Za-z0-9_-]{43}$/.test(key)) throw Error('Browser key generation failed');
   await page.locator('#reveal').click();
   await page.locator('#code').fill(code);
-  await page.getByRole('checkbox').check();
+  const option=page.locator('#modelHubPreview');
+  assert.equal(await option.count(),offered?1:0);
+  if(offered){
+    assert(!await option.isChecked());
+    assert.equal(await page.locator('#providerEnv').textContent(),'SIGILRAIL_PROVIDER_GEMINI_API_KEY');
+    if(preview) await option.check();
+  }
+  await page.locator('input[required][type=checkbox]').check();
+  const request=page.waitForRequest(r=>r.method()==='POST'&&r.url()===url+'/setup');
   await page.getByRole('button',{name:/Create local administrator/}).click();
+  const submitted=(await request).postDataJSON();
+  assert.equal(Object.keys(submitted).length,offered?3:2);
+  assert(submitted.code===code&&!JSON.stringify(submitted).includes(key));
+  assert(submitted.modelHubPreview===(offered?profile:undefined));
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Setup complete.'));
   assert.equal(await closed,0);
   assert.equal(await page.locator('#key').count(),0);
   const config=join(data,'gateway.json');
   assert.equal(lstatSync(config).mode&0o777,0o600);
-  const saved=readFileSync(config,'utf8');
-  assert(JSON.parse(saved).auth.apiKeys[0].key.startsWith('sha256:'));
+  const saved=readFileSync(config,'utf8'), parsed=JSON.parse(saved);
+  assert(parsed.auth.apiKeys[0].key.startsWith('sha256:'));
+  assert(parsed.auth.apiKeys[0].key===submitted.verifier);
   assert(!saved.includes(key)&&!saved.includes(code));
+  assert.equal(parsed.auth.apiKeys.length,1);
+  assert.equal(!!parsed.modelHub,preview);
   const gw=launch(process.execPath,[cli,'start','--config',config,'--port','0','--no-watch']);
   const base=await transcript(gw,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
-  await page.goto(base+'/dashboard');
+  const outbound=[];
+  page.on('request',req=>{
+    if(req.method()==='POST'&&new URL(req.url()).pathname.startsWith('/api/v1/ai/')) outbound.push(new URL(req.url()).pathname);
+  });
+  await page.goto(base+'/dashboard'+(preview?'#models':''));
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTH_REQUIRED');
   await page.locator('#keyBtn').click();
   await page.locator('#keyInput').fill(key);
-  await page.locator('#keyInput').press('Enter');
+  await Promise.all([page.waitForEvent('load'),page.locator('#keyInput').press('Enter')]);
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTHENTICATED');
+  if(preview){
+    await page.waitForFunction(()=>document.documentElement.dataset.sigFeatures==='BOOTSTRAP_COMPLETED');
+    if(await page.locator('#ob').isVisible()) await page.locator('#obSkip').click();
+    await page.waitForFunction(()=>document.querySelector('#mhModel')?.value==='gemini/controlled-browser-model');
+    assert(await page.locator('#mhPrepare').isDisabled());
+    assert.deepEqual(outbound,[]);
+    const check=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/ai/models/discovery/gemini');
+    await page.locator('#mhCheck').click();
+    assert.equal((await check).status(),503);
+    assert.deepEqual(outbound,['/api/v1/ai/models/discovery/gemini']);
+    console.log('Optional profile: one operator, one configured model, no automatic dispatch, missing provider credential refused.');
+  }
+  assert(!children.some(child=>child.spawnargs.some(arg=>arg.includes(key)||arg.includes(code))));
+  await browser.close();
+  browser=undefined;
+  await closeChild(gw);
+  assert(!exposed);
   console.log('Fresh local installation: real CLI terminal proof, browser owner creation, verifier-only storage, Gateway start and Dashboard sign-in.');
+}
+try {
+  await install('basic');
+  await install('skip');
+  await install('enable');
 } finally {
   await browser?.close();
-  for(const proc of children)if(proc.exitCode===null&&proc.signalCode===null){
-    const ended=new Promise(resolve=>proc.once('exit',resolve));
-    proc.kill('SIGTERM');
-    const timer=setTimeout(()=>proc.kill('SIGKILL'),3000).unref();
-    await ended;clearTimeout(timer);
-  }
+  for(const proc of children) await closeChild(proc);
   rmSync(dir,{recursive:true,force:true});
 }

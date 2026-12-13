@@ -2,9 +2,10 @@ import { mkdtempSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig } from '../src/config/loader.js';
+import { modelProviderIds } from '../src/providers/model-hub-config.js';
 import { Gateway } from '../src/gateway/index.js';
 import { beginLocalBootstrap, type LocalBootstrap } from '../src/setup/local-bootstrap.js';
 
@@ -16,6 +17,7 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
   afterEach(async()=>{
     if(setup){void setup.result.catch(()=>undefined);setup.cancel();setup=undefined;}
     await gateway?.stop();gateway=undefined;
+    vi.unstubAllEnvs();
     rmSync(parent,{recursive:true,force:true});
   });
   const post=(s:LocalBootstrap,code=s.code,origin=s.url,body=JSON.stringify({code,verifier}))=>fetch(s.url+'/setup',
@@ -72,5 +74,57 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
     expect((await post(setup)).status).toBe(409);
     expect((await stopped)).toMatchObject({message:expect.stringMatching(/not confirm installation/)});
     expect(readFileSync(installed,'utf8')).toBe('operator configuration');
+  });
+
+  const choose=(s:LocalBootstrap,fields:Record<string,unknown>)=>
+    post(s,s.code,s.url,JSON.stringify({code:s.code,verifier,...fields}));
+
+  it('does not accept a browser grant when the terminal offered none',async()=>{
+    setup=await beginLocalBootstrap(dir);
+    expect(await (await fetch(setup.url)).text()).not.toContain('id="modelHubPreview"');
+    expect((await choose(setup,{modelHubPreview:'enable'})).status).toBe(403);
+    expect(readdirSync(dir)).toEqual([]);
+    expect((await post(setup)).status).toBe(201);
+    expect((await loadConfig(await setup.result)).modelHub).toBeUndefined();
+  });
+
+  it('validates the terminal selector before preparing any directory',async()=>{
+    for(const alias of ['', 'other/model','openai/', 'gemini/a:b','gemini/a/b','openai/*',
+      'openai/https://example.invalid','openai/sk-test','openai/'+'a'.repeat(129)]){
+      await expect(beginLocalBootstrap(dir,alias)).rejects.toThrow('provider/exact-model-id');
+    }
+    expect(readdirSync(parent)).toEqual([]);
+  });
+
+  it('requires an exact decision on the offered grant and leaves an unchecked profile off',async()=>{
+    setup=await beginLocalBootstrap(dir,'openai/text-fixture');
+    for(const fields of [{},{modelHubPreview:false},{modelHubPreview:'unknown'},{modelHubPreview:'enable',model:'other'}]){
+      expect((await choose(setup,fields)).status).toBe(403);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+    expect((await choose(setup,{modelHubPreview:'skip'})).status).toBe(201);
+    expect((await loadConfig(await setup.result)).modelHub).toBeUndefined();
+  });
+
+  it.each(modelProviderIds)('accepts a single %s preview with a fixed environment reference, not its value',async provider=>{
+    const slot='SIGILRAIL_PROVIDER_'+provider.toUpperCase()+'_API_KEY';
+    const marker='fixture-provider-not-a-secret';
+    vi.stubEnv(slot,marker);
+    setup=await beginLocalBootstrap(dir,provider+'/fixture-only');
+    const page=await (await fetch(setup.url)).text();
+    expect(page).toContain(slot);
+    expect(page).not.toContain('fixture-only');
+    expect(page).not.toContain(marker);
+    expect(page).not.toContain(setup.code);
+    expect((await choose(setup,{modelHubPreview:'enable'})).status).toBe(201);
+    const path=await setup.result;
+    const saved=readFileSync(path,'utf8');
+    expect(saved).not.toContain(marker);
+    expect(saved).not.toContain(key);
+    expect(saved).not.toContain(setup.code);
+    expect(JSON.parse(saved).version).toBe(13);
+    const config=await loadConfig(path);
+    expect(config.auth?.apiKeys).toEqual([{name:'local-admin',key:verifier}]);
+    expect(config.modelHub).toEqual({[provider]:{apiKeyEnv:slot,models:['fixture-only'],clientIds:['key:local-admin']}});
   });
 });
