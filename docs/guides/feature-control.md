@@ -97,8 +97,17 @@ flag; preserve the database and key if the setting may be needed later.
 ### Restore a retained revision in the Dashboard
 
 For an explicitly delegated durable Prometheus setting, Feature Control lists
-retained revisions with a value different from the effective setting. Select a
-revision, preview the actual change, and confirm. This creates a new revision;
+retained revisions with a value different from the effective setting. The
+page shows the active and saved values separately when a deployment override
+takes precedence. An override disables restore without erasing the saved value.
+A process-only switch is labeled separately and has no saved history here.
+
+Select a revision, preview the actual change, and confirm. When several
+revisions are eligible, **Preview previous revision** selects the immediately
+preceding revision only if the Gateway offered it. UTC timestamps are for
+display, not ordering. The picker uses the operator snapshot, not the actor
+history endpoint. Cancel makes no write; after a conflict refresh and preview
+again before confirming. This creates a new revision;
 it never rewinds the database, resets its history or alters deployment YAML.
 Preview and apply both validate the active configuration revision and ownership.
 Expired history, changed state, lost store health or a newly deployment-owned

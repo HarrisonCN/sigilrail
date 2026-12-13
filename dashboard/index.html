@@ -876,6 +876,7 @@ tbody tr:hover { background: var(--surface-2); }
       <button class="btn sm" type="button" id="fcRefresh" data-i18n="refresh">Refresh</button>
     </div>
     <p id="fcStatus" class="mh-state muted" role="status" aria-live="polite"></p>
+    <p id="fcScope" class="muted" hidden></p>
     <div id="fcPreview" class="card" hidden>
       <h2 data-i18n="cfDiff">Preview changes</h2><p id="fcChange"></p>
       <div class="row"><button id="fcConfirm" class="btn primary" type="button" data-i18n="apply">Apply</button>
@@ -886,7 +887,8 @@ tbody tr:hover { background: var(--surface-2); }
       <h2 data-i18n="fcHistory">Restore a retained setting</h2>
       <p class="muted" data-i18n="fcHistoryHint">Restoring creates a new revision. Deployment-owned settings cannot be restored here.</p>
       <div class="row"><label for="fcRevision" data-i18n="fcRevision">Retained revision</label>
-        <select id="fcRevision" class="input"></select>
+        <select id="fcRevision" class="input" style="min-width:0"></select>
+        <button id="fcPrevious" class="btn sm" type="button" disabled hidden></button>
         <button id="fcRestore" class="btn sm" type="button" data-i18n="fcRestore">Preview restore</button>
       </div>
     </div>
@@ -1126,18 +1128,24 @@ const I18N = {
     "fcAdvanced": "Advanced details",
     "fcCancel": "Cancel",
     "fcLoading": "Reading current runtime state…",
-    "fcReady": "Runtime state loaded. Changes here apply to this process only.",
+    "fcReady": "Runtime state loaded.",
+    "fcRuntime": "Prometheus · Active: {active}. Changes here apply to this process only.",
+    "fcLocked": "Prometheus · Active: {active}. This setting is read-only here.",
+    "fcStored": "Prometheus · Active: {active}. Saved: {saved} (revision {n}{time}). Restarts use this value while the same store is delegated.",
+    "fcOverridden": "Prometheus · Deployment controls the active value: {active}. Saved but not in control: {saved} (revision {n}{time}).",
+    "fcLost": "Prometheus · Active: {active}. Saved state unavailable. Restore is disabled.",
+    "fcPrevious": "Preview previous revision ({n})",
     "fcUnavailable": "Feature control is not available in this deployment or for this identity.",
     "fcError": "Could not confirm the change. Refresh the runtime state before trying again.",
     "fcApplied": "Change applied and confirmed by the gateway.",
-    "fcStale": "Configuration changed elsewhere. Review the refreshed state before trying again.",
+    "fcStale": "State changed or is busy. Refresh and review it before trying again.",
     "fcHistory": "Restore a retained setting",
     "fcHistoryHint": "Restoring creates a new revision. Deployment-owned settings cannot be restored here.",
     "fcRevision": "Retained revision",
     "fcRestore": "Preview restore",
-    "fcRestoreChoice": "Revision {n} · {state}",
-    "fcRestoreReview": "Restore revision {n}: {from} → {to}. A new protected revision takes effect immediately and survives restart.",
-    "fcPreviewPersisted": "Prometheus export: {from} → {to}. The protected scrape route changes immediately and survives restart.",
+    "fcRestoreChoice": "Revision {n} · {state}{time}",
+    "fcRestoreReview": "Restore revision {n}: {from} → {to}. A new protected revision takes effect immediately and persists while delegated.",
+    "fcPreviewPersisted": "Prometheus export: {from} → {to}. The protected scrape route changes immediately. This setting persists while delegated.",
     "fc-managed-store": "Saved in managed settings",
     "fc-metrics-deployment-owned": "The deployment owns this setting.",
     "fc-managed-store-unavailable": "Managed settings unavailable. Contact the operator.",
@@ -1375,18 +1383,24 @@ const I18N = {
     "fcAdvanced": "高级详情",
     "fcCancel": "取消",
     "fcLoading": "正在读取运行状态…",
-    "fcReady": "已读取运行状态。此处修改仅对当前进程生效。",
+    "fcReady": "已读取运行状态。",
+    "fcRuntime": "Prometheus · 当前：{active}。此处修改仅对当前进程生效。",
+    "fcLocked": "Prometheus · 当前：{active}。此处为只读设置。",
+    "fcStored": "Prometheus · 当前：{active}。已保存：{saved}（修订 {n}{time}）。重启后继续委托同一存储时生效。",
+    "fcOverridden": "Prometheus · 当前由部署配置决定：{active}。已保存但未接管：{saved}（修订 {n}{time}）。",
+    "fcLost": "Prometheus · 当前：{active}。无法读取已保存的状态，已停用恢复。",
+    "fcPrevious": "预览上一修订（{n}）",
     "fcUnavailable": "此部署或身份无法使用功能控制中心。",
     "fcError": "无法确认操作结果。请先刷新实际状态。",
     "fcApplied": "网关已应用并确认变更。",
-    "fcStale": "配置已被其他操作更新，请重新检查最新状态后再操作。",
+    "fcStale": "配置已变更或正在更新，请先刷新并核对最新状态。",
     "fcHistory": "恢复保留的设置",
     "fcHistoryHint": "恢复会创建新修订。部署方管理的设置不可在此恢复。",
     "fcRevision": "保留的修订",
     "fcRestore": "预览恢复",
-    "fcRestoreChoice": "修订 {n} · {state}",
-    "fcRestoreReview": "恢复修订 {n}：{from} → {to}。受保护的设置会创建新修订、立即生效并在重启后保留。",
-    "fcPreviewPersisted": "Prometheus 指标导出：{from} → {to}。受保护的抓取入口会立即变化，重启后保留。",
+    "fcRestoreChoice": "修订 {n} · {state}{time}",
+    "fcRestoreReview": "恢复修订 {n}：{from} → {to}。创建新修订后立即生效，继续委托同一存储时重启后保留。",
+    "fcPreviewPersisted": "Prometheus 指标导出：{from} → {to}。受保护的抓取入口会立即变化，继续委托同一存储时重启后保留。",
     "fc-managed-store": "已保存到托管配置",
     "fc-metrics-deployment-owned": "此设置由部署配置控制。",
     "fc-managed-store-unavailable": "托管配置不可用，请联系运维人员。",
@@ -1832,9 +1846,47 @@ function go(view, push = true, requestedModels = [], needsIssuer = false) {
 // ─── Feature Control: authoritative server state and explicit change preview ───
 const fc = {op:null, snapshot:null, review:null, message:'fcLoading'};
 const fcPath = '/admin/feature-control';
+// Server revision numbers establish order. Timestamps are for display only.
+const fcRevisionNumber = n => Number.isSafeInteger(n) && n>=0 && n<=999999999999999;
+function fcTime(value) {
+  if (typeof value!=='string' || value.length>40 || !Number.isFinite(Date.parse(value))) return '';
+  return ' · '+new Date(value).toISOString().slice(0,19).replace('T',' ')+' UTC';
+}
+function fcMetrics(data) {
+  const rows=data.features.filter(row=>row?.id==='prometheus-export');
+  const row=rows[0], store=data.managed;
+  if (rows.length!==1 || typeof row.effective!=='boolean') throw Error();
+  const base={row,history:[],persistent:false};
+  if (!store && row.source==='running-config') return {...base,label:row.action==='switch'?'fcRuntime':'fcLocked'};
+  if (store?.health==='unavailable' && row.action==='none') return {...base,label:'fcLost'};
+  if (!fcRevisionNumber(store?.revision) || typeof row.persisted!=='boolean') throw Error();
+  const saved={...base,n:store.revision,time:fcTime(store.modifiedAt)};
+  if (store.health==='deployment-owned' && row.source==='deployment' && row.action==='none')
+    return {...saved,label:'fcOverridden'};
+  if (store.health!=='ready' || row.source!=='managed-store' || row.action!=='switch' || row.persisted!==row.effective ||
+      !Array.isArray(store.restorable) || store.restorable.length>64) throw Error();
+  const history=store.restorable;
+  if (history.some((r,i)=>!fcRevisionNumber(r?.revision) || r.revision>=store.revision ||
+      (i>0 && r.revision<=history[i-1].revision) || typeof r.enabled!=='boolean' || r.enabled===row.effective)) throw Error();
+  const previous=history.find(r=>r.revision===store.revision-1);
+  return {...saved,label:'fcStored',persistent:true,history,previous};
+}
+function fcMatches(review,change) {
+  const m=fc.snapshot?.metrics;
+  if (!m || m.row.action!=='switch' || review?.revision!==fc.snapshot.revision || review.feature!=='prometheus-export' ||
+      review.restoreRevision!==change.restoreRevision || review.from!==m.row.effective || review.persistent!==m.persistent ||
+      review.scope!==(m.persistent?'managed-store':'this-process') || review.restartRequired!==false) return false;
+  const target=change.restoreRevision===undefined ? change.enabled :
+    m.history.find(r=>r.revision===change.restoreRevision)?.enabled;
+  return typeof target==='boolean' && target!==review.from && review.to===target;
+}
 function fcReset() {
   fc.op?.abort(); fc.op=null; fc.snapshot=null; fc.review=null; fc.message='fcLoading';
   $('#fcPreview').hidden=true; $('#fcHistory').hidden=true; $('#fcList').replaceChildren();
+  $('#fcRevision').replaceChildren();
+  for (const id of ['fcStatus','fcChange','fcScope','fcPrevious']) $('#'+id).textContent='';
+  $('#fcScope').hidden=$('#fcPrevious').hidden=true;
+  $('#fcRestore').disabled=$('#fcConfirm').disabled=$('#fcPrevious').disabled=true;
 }
 function fcRender() {
   $('#fcStatus').textContent=t(fc.message);
@@ -1842,14 +1894,20 @@ function fcRender() {
   $('#fcPreview').hidden=!fc.review;
   $('#fcConfirm').disabled=!!fc.op || !fc.review;
   $('#fcCancel').disabled=!!fc.op;
-  if (fc.review) $('#fcChange').textContent=t(fc.review.restoreRevision!==undefined?'fcRestoreReview':fc.review.persistent?'fcPreviewPersisted':'fcPreviewText',
+  $('#fcChange').textContent=!fc.review?'':t(fc.review.restoreRevision!==undefined?'fcRestoreReview':fc.review.persistent?'fcPreviewPersisted':'fcPreviewText',
     {n:fc.review.restoreRevision,from:t(fc.review.from?'fcOn':'fcOff'),to:t(fc.review.to?'fcOn':'fcOff')});
-  const retained=fc.snapshot?.managed?.restorable;
-  const history=Array.isArray(retained) && retained.length<=64 ? retained.filter(row=>Number.isSafeInteger(row?.revision)&&typeof row.enabled==='boolean') : [];
+  const m=fc.snapshot?.metrics, history=m?.history ?? [];
+  $('#fcScope').hidden=!m;
+  $('#fcScope').textContent=m?t(m.label,{active:t(m.row.effective?'fcOn':'fcOff'),
+    saved:t(m.row.persisted?'fcOn':'fcOff'),n:m.n,time:m.time}):'';
+  const previous=$('#fcPrevious');
+  previous.hidden=history.length<2 || !m?.previous;
+  previous.disabled=previous.hidden || !!fc.op || !!fc.review;
+  previous.textContent=previous.hidden?'':t('fcPrevious',{n:m.previous.revision});
   const picker=$('#fcRevision'), prior=picker.value;
-  picker.replaceChildren(...history.map(row=>new Option(t('fcRestoreChoice',{n:row.revision,state:t(row.enabled?'fcOn':'fcOff')}),String(row.revision),false,String(row.revision)===prior)));
+  picker.replaceChildren(...history.map(row=>new Option(t('fcRestoreChoice',{n:row.revision,state:t(row.enabled?'fcOn':'fcOff'),time:fcTime(row.modifiedAt)}),String(row.revision),false,String(row.revision)===prior)));
   $('#fcHistory').hidden=!history.length;
-  picker.disabled=$('#fcRestore').disabled=!!fc.op || !!fc.review;
+  picker.disabled=$('#fcRestore').disabled=!history.length || !!fc.op || !!fc.review;
   const list=$('#fcList'), term=$('#fcFilter').value.trim().toLowerCase();
   const focus=list.contains(document.activeElement)?document.activeElement.dataset.feature:null;
   list.replaceChildren();
@@ -1891,8 +1949,9 @@ function fcRender() {
   if (focus==='prometheus-export') list.querySelector('[data-feature="prometheus-export"]:not(:disabled)')?.focus();
 }
 function fcAccept(data) {
-  if (typeof data?.revision!=='string' || !Array.isArray(data?.features) || data.features.length>32) throw Error();
-  fc.snapshot=data;
+  if (typeof data?.revision!=='string' || !/^[a-f0-9-]{36}:\d{1,15}(?::(?:\d{1,15}|x))?$/.test(data.revision) ||
+      !Array.isArray(data.features) || data.features.length>32) throw Error();
+  fc.snapshot={features:data.features,revision:data.revision,metrics:fcMetrics(data)};
 }
 async function fcFetch(path,body) {
   if (state.view!=='feature-control' || window.__MCP_GATEWAY_DEMO__ || !getKey() || fc.op) return;
@@ -1903,8 +1962,9 @@ async function fcFetch(path,body) {
     const data=await api(fcPath+path,{redirect:'error',signal:op.signal,...body?{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}});
     if (fc.op!==op) return;
+    if (op.signal.aborted) throw Error();
     if (path==='/preview') {
-      if (data?.revision!==body.revision || data?.feature!==body.feature || (body.restoreRevision!==undefined ? data?.restoreRevision!==body.restoreRevision || typeof data?.to!=='boolean' : data?.to!==body.enabled) || typeof data?.persistent!=='boolean' || data?.scope!==(data.persistent?'managed-store':'this-process')) throw Error();
+      if (data?.revision!==body.revision || data.feature!==body.feature || !fcMatches(data,body)) throw Error();
       fc.review=data;
     } else {
       fcAccept(data);fc.review=null;
@@ -1937,12 +1997,19 @@ $('#fcBack').addEventListener('click',()=>go('config'));
 $('#fcRefresh').addEventListener('click',fcLoad);
 $('#fcFilter').addEventListener('input',fcRender);
 $('#fcAdvanced').addEventListener('change',fcRender);
-$('#fcRestore').addEventListener('click',()=>{
-  const selected=$('#fcRevision').value;
-  if (fc.snapshot && selected!=='') fcFetch('/preview',{feature:'prometheus-export',restoreRevision:Number(selected),revision:fc.snapshot.revision});
+function fcPreviewRestore(selected) {
+  if (fc.op || fc.review || !fc.snapshot?.metrics.history.some(r=>String(r.revision)===selected)) return;
+  $('#fcRevision').value=selected;
+  fcFetch('/preview',{feature:'prometheus-export',restoreRevision:Number(selected),revision:fc.snapshot.revision});
+}
+$('#fcPrevious').addEventListener('click',()=>{
+  if (!$('#fcPrevious').disabled) fcPreviewRestore(String(fc.snapshot?.metrics.previous?.revision));
 });
+$('#fcRestore').addEventListener('click',()=>fcPreviewRestore($('#fcRevision').value));
 $('#fcConfirm').addEventListener('click',()=>{
-  if (fc.review) fcFetch('/apply',{feature:fc.review.feature,revision:fc.review.revision,...(fc.review.restoreRevision===undefined?{enabled:fc.review.to}:{restoreRevision:fc.review.restoreRevision})});
+  if (!fc.review || fc.op) return;
+  const change={feature:fc.review.feature,revision:fc.review.revision,...(fc.review.restoreRevision===undefined?{enabled:fc.review.to}:{restoreRevision:fc.review.restoreRevision})};
+  if (fcMatches(fc.review,change)) fcFetch('/apply',change);
 });
 $('#fcCancel').addEventListener('click',()=>{
   fc.review=null;fcRender();$('#fcList [role="switch"]')?.focus();

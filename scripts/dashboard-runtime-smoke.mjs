@@ -117,6 +117,8 @@ try {
     await status(page,'AUTHENTICATED');
     const toggle=page.locator('[data-feature="prometheus-export"]');
     await toggle.waitFor();
+    assert.match(await page.locator('#fcScope').textContent(),/this process only/);
+    assert(await page.locator('#fcHistory').isHidden());
     assert.equal(await toggle.getAttribute('aria-checked'),'false');
     await toggle.click();
     await page.locator('#fcConfirm').click();
@@ -274,6 +276,10 @@ try {
     await enter(page,op);
     await status(page,'AUTHENTICATED');
     const activate=page.locator('[data-feature="prometheus-export"]');
+    await activate.waitFor();
+    assert.match(await page.locator('#fcScope').textContent(),/Active: Off\. Saved: Off \(revision 0 .* UTC/);
+    assert.doesNotMatch(await page.locator('#fcStatus').textContent(),/this process only/);
+    assert(await page.locator('#fcHistory').isHidden());
     await activate.click();
     await page.locator('#fcConfirm').click();
     await page.waitForFunction(()=>document.querySelector('[data-feature="prometheus-export"]')?.getAttribute('aria-checked')==='true');
@@ -290,6 +296,89 @@ try {
     assert.equal((await (await fetch(restarted+'/api/v1/admin/feature-control',{headers})).json()).managed.revision,2);
     await page.close();
     console.log('Protected metrics: browser preview + retained-revision restore + CLI restart');
+
+    const scoped={...checked,auth:{...checked.auth,apiKeys:[checked.auth.apiKeys[0],{...checked.auth.apiKeys[1],scope:{tools:['demo']}}]}};
+    const resumed=await start(scoped,args,env);
+    const context=await browser.newContext({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
+    await context.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
+    const control=await context.newPage();
+    let historyReads=0;
+    context.on('request',req=>{ if(new URL(req.url()).pathname==='/api/v1/admin/feature-control/history') historyReads++; });
+    await control.goto(resumed+'/dashboard#feature-control');
+    await open(control); await control.locator('#keyRemember').check(); await enter(control,op);
+    const scope=control.locator('#fcScope'), previous=control.locator('#fcPrevious');
+    const url=resumed+'/api/v1/admin/feature-control';
+    const current=async()=> (await fetch(url,{headers})).json();
+    await scope.filter({hasText:'revision 2'}).waitFor();
+    await control.locator('[data-feature="prometheus-export"]').click();
+    await control.locator('#fcConfirm').click();
+    await previous.waitFor();
+    assert.deepEqual(await control.locator('#fcRevision option').evaluateAll(rows=>rows.map(r=>r.value)),['0','2']);
+    await control.locator('#fcRevision').selectOption('0');
+    await previous.press('Enter');
+    const change=control.locator('#fcChange');
+    await change.filter({hasText:'Restore revision 2: On → Off'}).waitFor();
+    assert.equal(await control.locator('#fcRevision').inputValue(),'2');
+    assert(await control.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+    await control.locator('#fcCancel').click();
+    const held=await current();
+    assert.equal(held.managed.revision,3);
+    assert.equal((await fetch(resumed+'/metrics',{headers})).status,200);
+
+    // Another valid operator change invalidates this exact preview. No automatic retry.
+    await previous.click();
+    await change.filter({hasText:'Restore revision 2'}).waitFor();
+    const intervening=await fetch(url+'/apply',{method:'POST',headers:{...headers,'content-type':'application/json'},
+      body:JSON.stringify({feature:'prometheus-export',revision:held.revision,enabled:false})});
+    assert.equal(intervening.status,200);
+    await control.locator('#fcConfirm').click();
+    await control.locator('#fcStatus').filter({hasText:'Refresh and review'}).waitFor();
+    assert.equal((await current()).managed.revision,4);
+    assert.equal(await control.locator('#fcRevision option').count(),0);
+    await control.locator('#fcRefresh').click();
+    await previous.click();
+    await change.filter({hasText:'Restore revision 3: Off → On'}).waitFor();
+    await control.locator('#fcConfirm').click();
+    await scope.filter({hasText:'Active: On. Saved: On (revision 5'}).waitFor();
+    assert.equal((await current()).managed.revision,5);
+
+    // Deliver a genuine preview late, after a remembered account change.
+    const peer=await context.newPage();
+    await peer.goto(resumed+'/dashboard#feature-control');
+    await peer.locator('#fcPrevious').waitFor();
+    await control.evaluate(()=>{
+      const read=Response.prototype.text;
+      Response.prototype.text=async function(){
+        const body=await read.call(this);
+        if(this.url===location.origin+'/api/v1/admin/feature-control/preview') {
+          Response.prototype.text=read;
+          await new Promise(resolve=>{window.resumePreview=resolve;});
+        }
+        return body;
+      };
+    });
+    await previous.click();
+    await control.waitForFunction(()=>typeof window.resumePreview==='function');
+    await open(peer); await peer.locator('#keyRemember').check(); await enter(peer,manager);
+    await control.locator('#fcStatus').filter({hasText:'not available'}).waitFor();
+    await control.evaluate(async()=>{window.resumePreview();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
+    assert.equal(await change.textContent(),'');
+    assert.equal(await scope.textContent(),'');
+    assert.equal(await control.locator('#fcRevision option').count(),0);
+    assert(await control.locator('#fcConfirm').isDisabled());
+    assert.equal((await current()).managed.revision,5);
+    await peer.close();
+
+    const governed=await start({...checked,monitor:{prometheus:false}},args,env);
+    await control.goto(governed+'/dashboard#feature-control');
+    await open(control); await enter(control,op);
+    await scope.filter({hasText:'Deployment controls the active value: Off. Saved but not in control: On (revision 5'}).waitFor();
+    assert.equal(await control.locator('[data-feature="prometheus-export"]').count(),0);
+    assert(await control.locator('#fcHistory').isHidden());
+    assert.equal((await fetch(governed+'/metrics',{headers})).status,404);
+    assert.equal(historyReads,0);
+    await context.close();
+    console.log('Managed metrics: exact previous preview, cancel, intervening update, account switch and deployment override passed.');
   }
 } finally {
   for (const [file, bytes] of Object.entries(files)) writeFileSync(join(assets,file),bytes);
