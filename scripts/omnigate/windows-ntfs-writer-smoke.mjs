@@ -1,4 +1,4 @@
-// Real NTFS + separate processes, no Provider credentials, databases, or CLI.
+// Real NTFS + separate processes, disposable fixtures only; no Provider credentials or Gateway.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -7,6 +7,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
 
 assert.equal(process.platform, 'win32', 'the writer qualification requires native Windows');
 const executable = process.argv[2];
@@ -23,14 +24,14 @@ function call(cwd, mode, accepted) {
 
 function extraReadGrant(target) {
   // Explicit read access for the local Administrators group on a disposable,
-  // empty test object. A widened ACL is rejected even when still owner-readable.
+  // non-sensitive test object. A widened ACL is rejected even when still owner-readable.
   const tool = join(process.env.SystemRoot, 'System32', 'icacls.exe');
   const result = spawnSync(tool, [target, '/grant', '*S-1-5-32-544:R'], options);
   assert.ifError(result.error);
   assert.equal(result.status, 0, 'could not create widened-ACL test fixture');
 }
 
-async function compete(cwd) {
+async function compete(cwd, whileHeld) {
   const writer = spawn(executable, ['hold'], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = once(writer, 'close');
   try {
@@ -40,6 +41,10 @@ async function compete(cwd) {
     ]);
     assert.equal(ready.toString(), '1');
     call(cwd, 'probe', false);
+    if (whileHeld) {
+      whileHeld();
+      call(cwd, 'probe', false);
+    }
     assert.equal(writer.exitCode, null, 'the original holder must remain live');
   } finally {
     writer.kill('SIGKILL');
@@ -98,3 +103,33 @@ try {
   rmSync(other, { force: true, recursive: true });
 }
 console.log('NTFS experiment: owner-only ACLs, lock contention, exit recovery and path rejection passed.');
+
+// Exercise the real on-disk rollback journal while a write is staged. No keys
+// or sensitive data are present during the disposable extra-grant check.
+const journalRoot = mkdtempSync(join(tmpdir(), 'sigilrail-live-journal-'));
+try {
+  call(journalRoot, 'init', true);
+  call(journalRoot, 'inspect-db', false);
+  await compete(journalRoot, () => {
+    qualifyJournal(join(journalRoot, 'model-store'), journal => {
+      call(journalRoot, 'inspect-live', true);
+      extraReadGrant(journal);
+      call(journalRoot, 'inspect-db', true);
+      call(journalRoot, 'inspect-live', false);
+      // The same live file must pass again once only our test grant is gone.
+      const tool = join(process.env.SystemRoot, 'System32', 'icacls.exe');
+      const restored = spawnSync(tool, [journal, '/remove:g', '*S-1-5-32-544'], options);
+      assert.ifError(restored.error);
+      assert.equal(restored.status, 0, 'could not undo temporary journal grant');
+      call(journalRoot, 'inspect-live', true);
+    });
+  });
+  call(journalRoot, 'probe', true);
+  call(journalRoot, 'inspect-db', true);
+  call(journalRoot, 'inspect-live', false); // no journal remains after close
+  extraReadGrant(join(journalRoot, 'model-store', 'fixture.sqlite'));
+  call(journalRoot, 'inspect-db', false);
+} finally {
+  rmSync(journalRoot, { force: true, recursive: true, maxRetries: 3 });
+}
+console.log('NTFS experiment: live SQLite database and rollback journal owner/ACL checks passed.');
