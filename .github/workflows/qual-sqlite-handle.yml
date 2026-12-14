@@ -1,0 +1,77 @@
+name: SQLite borrowed-handle qualification (not Gateway storage)
+
+# Stacked qualification Draft only. Do not merge this branch-specific wiring.
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: [qual/windows-native-profile-1214]
+    paths:
+      - experiments/windows-model-storage/ntfs-fixture.h
+      - experiments/windows-model-storage/sqlite-handle-probe.cpp
+      - .github/workflows/qual-sqlite-handle.yml
+
+permissions: {}
+
+jobs:
+  control:
+    if: >-
+      github.event_name == 'pull_request' && github.run_attempt == '1' &&
+      github.repository_id == '1190467787' && github.repository == 'HarrisonCN/sigilrail' &&
+      github.event.pull_request.head.repo.id == 1190467787 && github.event.pull_request.base.repo.id == 1190467787 &&
+      github.event.pull_request.user.id == 88879497 && github.actor_id == '88879497' &&
+      github.event.pull_request.draft == true &&
+      github.head_ref == 'qual/si-win-handle-ci-1214' && github.base_ref == 'qual/windows-native-profile-1214' &&
+      github.event.pull_request.base.sha == '88d48a7c390a6c13004c2a7cee0f3b87e056a45b'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Verify the two fixture inputs and Node v24.24.0 SQLite sources, then run both controls
+        shell: pwsh
+        env:
+          FIXTURE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
+              $env:RUNNER_ARCH -ne 'X64' -or $env:FIXTURE_SHA -cnotmatch '\A[0-9a-f]{40}\z') {
+            throw 'Unexpected runner or fixture reference'
+          }
+
+          # Public immutable blobs only. No checkout, token, caches, downloaded
+          # executables, project dependencies, production stores or accounts.
+          $build = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ("si-handle-" + [guid]::NewGuid()))
+          Set-Location -LiteralPath $build.FullName
+          function Get-VerifiedSource([string]$Root, [string]$File, [string]$Digest) {
+            Invoke-WebRequest -Uri "$Root/$File" -OutFile $File -MaximumRedirection 0 -TimeoutSec 90
+            if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Digest) {
+              throw "Digest mismatch: $File"
+            }
+            Write-Host "Verified $File SHA256 $Digest"
+          }
+          $local = "https://raw.githubusercontent.com/HarrisonCN/sigilrail/$env:FIXTURE_SHA/experiments/windows-model-storage"
+          $upstream = 'https://raw.githubusercontent.com/nodejs/node/5ce7963b998f5e944b6f18def1dbe23e7e2e164d/deps/sqlite'
+          Get-VerifiedSource $local 'ntfs-fixture.h' 'bdc414974e99a526c6b186301770f0cb8df3f81797dcb42e778a195f0a690497'
+          Get-VerifiedSource $local 'sqlite-handle-probe.cpp' '20884ba0d79887e83b5394e413fdc6dae51db1ae6397499a583aa649b9d9cbc2'
+          Get-VerifiedSource $upstream 'sqlite3.c' '0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52'
+          Get-VerifiedSource $upstream 'sqlite3.h' 'd6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c'
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'MSVC unavailable' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Set-Location -LiteralPath $build.FullName
+          cl.exe /nologo /TC /O2 /MT /GS /guard:cf /DSQLITE_OMIT_LOAD_EXTENSION /DSQLITE_THREADSAFE=1 /c sqlite3.c
+          if ($LASTEXITCODE -ne 0) { throw 'SQLite compilation failed' }
+          cl.exe /nologo /std:c++17 /W4 /WX /EHsc /O2 /MT /GS /guard:cf /I. sqlite-handle-probe.cpp sqlite3.obj Advapi32.lib /link /DYNAMICBASE /NXCOMPAT
+          if ($LASTEXITCODE -ne 0) { throw 'Handle fixture compilation failed' }
+
+          $scratch = New-Item -ItemType Directory -Path 'control'
+          $probe = Join-Path $build.FullName 'sqlite-handle-probe.exe'
+          Set-Location -LiteralPath $scratch.FullName
+          $lines = @(& $probe --ntfs-handle-control)
+          if ($LASTEXITCODE -ne 0 -or $lines.Count -ne 2 -or
+              $lines[0] -cne 'SQLite control: pre-owned commits passed; journal absent after close' -or
+              $lines[1] -cne 'SQLite handle control: pre-owned accepted; Administrators-owned journal rejected; revision 2') {
+            throw 'Required pre-owned success and specific automatic group-owner refusal not established'
+          }
+          $lines
+          Write-Host 'Not a standard-user qualification or Gateway store approval.'
