@@ -91,6 +91,34 @@ or hot journal, access by a different or non-administrator account, independent
 rollback detection, encryption, or native Gateway persistence. It does not
 replace the negative tests of automatic creation. Windows storage remains off.
 
+## Interrupted write on a pre-provisioned journal
+
+The same smoke now separately reuses the clean, two-page test database. A
+child updates the committed row and creates enough temporary **test data in
+the main database** to spill dirty pages before COMMIT. It pauses with the
+transaction open. The parent requires a busy reader and inspects both live
+files, then forcibly terminates the child. Before opening SQLite for recovery
+it checks that:
+
+- The database and journal retain their identities and pass the native NTFS
+  checks, including owner and grants.
+- The database grew **and** the existing sample page changed. The journal
+  header has the expected magic, original page count and page size.
+- A new read-only process reports [SQLITE_READONLY_ROLLBACK](https://www.sqlite.org/rescode.html#readonly_rollback),
+  not just BUSY. Neither file changes and both pass native inspection again.
+
+A separate recovery process checks both inspected byte digests before its
+writable open, lets **SQLite** roll back the transaction, runs integrity_check
+and reads the revision. The parent requires the original database identity,
+unchanged committed bytes, no journal, a valid owner and ACL, and the original
+revision from a further read-only process. No test code removes or repairs a
+journal to make the recovery succeed.
+
+This tests process interruption in a trusted, disposable same-account fixture,
+not power failure, automatic provisioning, privileged-path replacement,
+unprivileged-account acceptance, DPAPI integration or either production store.
+The parent digests correlate the fixture, not a trusted recovery checkpoint.
+
 For the portable SQLite lifecycle control only, run
 `node experiments/windows-model-storage/sqlite-live-journal.mjs`.
 A portable pass is not evidence that Windows ACLs, ownership, or native

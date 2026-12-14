@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
+import { qualifyHotJournal, qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
 
 assert.equal(process.platform, 'win32', 'the writer qualification requires native Windows');
 const executable = process.argv[2];
@@ -45,7 +45,7 @@ async function compete(cwd, whileHeld) {
     assert.equal(ready.toString(), '1');
     call(cwd, 'probe', false);
     if (whileHeld) {
-      whileHeld();
+      await whileHeld();
       call(cwd, 'probe', false);
     }
     assert.equal(writer.exitCode, null, 'the original holder must remain live');
@@ -175,6 +175,17 @@ try {
   });
   assert.equal(observations, 2);
   assert.equal(commitChecks, 4); // Before and after each of two commits.
+  let liveChecks = 0;
+  await compete(root, () => qualifyHotJournal(join(root, 'model-store'), {
+    inspectDatabase() { call(root, 'inspect-db', true); },
+    createJournal() { call(root, 'create-journal', true); },
+    inspectLive() {
+      call(root, 'inspect-live', true);
+      liveChecks++;
+    },
+  }));
+  assert.equal(liveChecks, 3); // Live, interrupted, and after read-only refusal.
+  console.log('NTFS: same-account prepared hot journal verified before exact SQLite crash recovery.');
   call(root, 'probe', true);
   call(root, 'inspect-db', true);
   call(root, 'inspect-live', false, 'journal check failed: metadata');

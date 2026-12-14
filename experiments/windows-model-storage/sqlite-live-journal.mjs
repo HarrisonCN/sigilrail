@@ -1,7 +1,9 @@
 // Test fixture only. No credentials, ciphertext, provider calls, or Gateway.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, rmSync } from 'node:fs';
+import { fork, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,28 +18,48 @@ function identity(file) {
 // A fresh process must be blocked by the live exclusive writer and must see
 // exactly the committed row after close. Never pass the expected result to it.
 const script = fileURLToPath(import.meta.url);
-function checkReader(dir, expected) {
-  const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, 'reader'], {
+function checkReader(dir, expected, inspected) {
+  const args = inspected ? ['recover', ...inspected] : ['reader'];
+  const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, ...args], {
     cwd: dir, timeout: 3_000, maxBuffer: 1024, windowsHide: true,
   });
   assert.ifError(result.error);
-  assert.equal(result.status, 0, 'read-only fixture check failed: ' + expected);
+  assert.equal(result.status, 0, args[0] + ' fixture check failed: ' + expected);
   assert.equal(result.stderr.length, 0);
   assert.equal(result.stdout.toString('utf8'), String(expected));
 }
 
-function readFixture() {
+function checkFixtureDirectory() {
   const dir = process.cwd();
   assert.ok(/^sigilrail-journal-control-[a-zA-Z0-9]{6}$/.test(basename(dir)) ||
     (basename(dir) === 'model-store' && /^sigilrail-live-journal-[a-zA-Z0-9]{6}$/.test(basename(dirname(dir)))));
   identity('fixture.sqlite');
-  const db = new DatabaseSync('fixture.sqlite', { readOnly: true });
+}
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function readFixture(recover) {
+  checkFixtureDirectory();
+  if (recover) {
+    // Bind this writable open to the two non-secret files just inspected in
+    // the parent. This comparison is not an independent trust anchor.
+    identity('fixture.sqlite-journal');
+    assert.ok(lstatSync('fixture.sqlite').size <= 131072 && lstatSync('fixture.sqlite-journal').size <= 262144);
+    assert.equal(digest(readFileSync('fixture.sqlite')), process.argv[3]);
+    assert.equal(digest(readFileSync('fixture.sqlite-journal')), process.argv[4]);
+  }
+  const db = new DatabaseSync('fixture.sqlite', { readOnly: !recover });
   try {
-    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=0');
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=0');
+    if (recover) {
+      db.exec('PRAGMA synchronous=EXTRA; PRAGMA locking_mode=EXCLUSIVE');
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    } else db.exec('PRAGMA query_only=ON');
     let rows;
     try { rows = db.prepare('SELECT revision FROM sample LIMIT 2').all(); }
     catch (error) {
-      if (error.errcode === 5) return 'busy'; // SQLITE_BUSY only
+      if (!recover && error.errcode === 5) return 'busy'; // SQLITE_BUSY only
+      if (!recover && error.errcode === 776) return 'hot'; // SQLITE_READONLY_ROLLBACK only
       throw error;
     }
     assert.equal(rows.length, 1);
@@ -125,23 +147,117 @@ export function qualifyJournal(dir, inspectAutomatic, control) {
   }
 }
 
+// Exercise the initialized two-page fixture, not first use. A simple UPDATE
+// could stay in cache, so force eviction and check the actual spill below.
+async function spill() {
+  assert.ok(process.send);
+  checkFixtureDirectory();
+  identity('fixture.sqlite-journal');
+  assert.equal(lstatSync('fixture.sqlite-journal').size, 0);
+  const db = new DatabaseSync('fixture.sqlite');
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=EXTRA; PRAGMA busy_timeout=150; PRAGMA cache_size=3; PRAGMA cache_spill=ON');
+    assert.equal(db.prepare('PRAGMA synchronous').get().synchronous, 3);
+    assert.equal(db.prepare('PRAGMA journal_mode=DELETE').get().journal_mode, 'delete');
+    assert.equal(db.prepare('PRAGMA locking_mode=EXCLUSIVE').get().locking_mode, 'exclusive');
+    assert.equal(db.prepare('PRAGMA max_page_count=32').get().max_page_count, 32);
+    db.exec('BEGIN EXCLUSIVE');
+    assert.equal(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='sample'").get().rootpage, 2);
+    assert.equal(db.prepare('UPDATE sample SET revision=2 WHERE revision=1').run().changes, 1);
+    db.exec('CREATE TABLE spill(payload BLOB NOT NULL) STRICT');
+    for (let i = 0; i < 12; i++) db.exec('INSERT INTO spill VALUES(zeroblob(3000))');
+    assert.equal(db.prepare('SELECT revision FROM sample').get().revision, 2);
+    assert.ok(db.isTransaction);
+    process.send('staged');
+    await new Promise(resolve => setTimeout(resolve, 15_000));
+    assert.fail('parent did not interrupt the writer');
+  } finally { db.close(); }
+}
+
+export async function qualifyHotJournal(dir, control) {
+  const file = join(dir, 'fixture.sqlite');
+  const journal = file + '-journal';
+  const names = () => readdirSync(dir).filter(name => name !== 'writer.lock').sort();
+  assert.deepEqual(names(), ['fixture.sqlite']);
+  control.inspectDatabase();
+  const fileId = identity(file);
+  assert.equal(lstatSync(file).size, 8192);
+  const committed = readFileSync(file);
+  control.createJournal();
+  const journalId = identity(journal);
+  function inspectBoth() {
+    assert.deepEqual(names(), ['fixture.sqlite', 'fixture.sqlite-journal']);
+    assert.deepEqual(identity(file), fileId);
+    assert.deepEqual(identity(journal), journalId);
+    const bytes = lstatSync(journal).size;
+    assert.ok(bytes >= 4096 && bytes <= 262144);
+    assert.ok(lstatSync(file).size <= 131072);
+    assert.equal(control.inspectLive(), undefined);
+  }
+
+  const child = fork(script, ['spill'], {
+    cwd: dir, execArgv: ['--disable-warning=ExperimentalWarning'], windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  const closed = once(child, 'close');
+  try {
+    const [stage] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.timeout(10_000) }),
+      closed.then(() => assert.fail('writer exited before interruption')),
+    ]);
+    assert.equal(stage, 'staged');
+    checkReader(dir, 'busy');
+    inspectBoth();
+  } finally {
+    const killed = child.kill('SIGKILL');
+    const [code, signal] = await closed;
+    assert.ok(killed && (signal === 'SIGKILL' || (process.platform === 'win32' && code === 1)));
+  }
+
+  // Inspect *before* opening any SQLite connection that can recover. Require
+  // a changed pre-existing sample page, not just file growth or a sidecar.
+  inspectBoth();
+  const dirty = readFileSync(file);
+  assert.ok(dirty.length > committed.length);
+  assert.ok(!dirty.subarray(4096, 8192).equals(committed.subarray(4096)));
+  const hot = readFileSync(journal);
+  assert.equal(hot.subarray(0, 8).toString('hex'), 'd9d505f920a163d7');
+  assert.equal(hot.readUInt32BE(16), 2); // Original page count.
+  assert.equal(hot.readUInt32BE(24), 4096);
+  checkReader(dir, 'hot');
+  inspectBoth();
+  assert.ok(hot.equals(readFileSync(journal)) && dirty.equals(readFileSync(file)));
+  checkReader(dir, 1, [digest(dirty), digest(hot)]);
+  assert.deepEqual(names(), ['fixture.sqlite']);
+  assert.deepEqual(identity(file), fileId);
+  control.inspectDatabase();
+  assert.ok(committed.equals(readFileSync(file)), 'rollback must restore every committed byte');
+  checkReader(dir, 1);
+}
+
 // Portable control validates the actual journal lifetime, not NTFS security.
-if (process.argv[1] === script && process.argv[2] === 'reader') {
-  try { process.stdout.write(readFixture()); } catch { process.exitCode = 1; }
+if (process.argv[1] === script && process.argv[2] === 'spill') {
+  try { await spill(); } catch { process.exitCode = 1; }
+} else if (process.argv[1] === script && ['reader', 'recover'].includes(process.argv[2])) {
+  try { process.stdout.write(readFixture(process.argv[2] === 'recover')); } catch { process.exitCode = 1; }
 } else if (process.argv[1] === script) {
   const dir = mkdtempSync(join(tmpdir(), 'sigilrail-journal-control-'));
   try {
     const create = name => closeSync(openSync(join(dir, name), 'wx', 0o600));
     const inspect = file => { identity(file); };
-    qualifyJournal(dir, journal => {
-      console.log('Live rollback journal bytes:', lstatSync(journal).size);
-    }, {
+    const control = {
       createDatabase: () => create('fixture.sqlite'),
       createJournal: () => create('fixture.sqlite-journal'),
       inspectPrepared: inspect, inspectCommit: inspect,
       inspectDatabase: () => inspect(join(dir, 'fixture.sqlite')),
-    });
+      inspectLive: () => inspect(join(dir, 'fixture.sqlite-journal')),
+    };
+    qualifyJournal(dir, journal => {
+      console.log('Live rollback journal bytes:', lstatSync(journal).size);
+    }, control);
+    await qualifyHotJournal(dir, control);
   } finally { rmSync(dir, { force: true, recursive: true, maxRetries: 3 }); }
   console.log('SQLite rollback and close control passed (no NTFS or DPAPI qualification).');
   console.log('Portable prepared journal: two commits, exclusive contention and fresh-process reads passed.');
+  console.log('Portable forced spill: interruption, read-only rollback refusal and exact recovery passed.');
 }
