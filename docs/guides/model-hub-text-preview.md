@@ -32,7 +32,7 @@ image-only, region-only, thinking-mode stream-only and other special requirement
 covered. Unknown provider counters remain null; cache and reasoning subtotals are not
 added again, and reasoning content is never surfaced as a separate field.
 
-The adapter accepts no upstream URL, organization/project headers, tools, images, streaming,
+The native non-streaming route accepts no upstream URL, organization/project headers, tools, images, streaming,
 previous response ID or arbitrary provider options. It neither retries nor falls back.
 
 ## Configure
@@ -342,6 +342,10 @@ in **Model Hub → Text playground**. Selecting a model does not contact a provi
 - Neither check changes permissions or verifies inference or price. A result is
   a past observation, not a live connection guarantee. Changing the model or
   account clears it. **Send to provider** is a separate, potentially billable action.
+- A configured OpenAI caller may also see [**Stream once**](omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental).
+  This separate, potentially billable action uses the opt-in SDK response stream,
+  not a mode change on the native inference endpoint. Stopping does not guarantee
+  cancellation or prevent charges.
 
 Snapshots expire after 60 seconds by default; per-provider
 `discoveryCacheSeconds` accepts 5–300 seconds. A snapshot only applies to the

@@ -628,7 +628,10 @@ tbody tr:hover { background: var(--surface-2); }
             <small id="mhPrepareHint" class="muted"></small></div>
           <label><span data-i18n="mhPrompt">Prompt</span><textarea id="mhPrompt" class="input" autocomplete="off" spellcheck="false" maxlength="8192" required disabled aria-describedby="mhInputHelp mhInputCount"></textarea></label>
           <div class="row"><small id="mhInputHelp" class="muted" data-i18n="mhInputHelp">The selected provider receives your prompt; do not enter credentials.</small><small id="mhInputCount" class="muted mono"></small></div>
-          <div class="row"><button id="mhSubmit" class="btn primary" type="submit" disabled data-i18n="mhSubmit">Send to provider</button><button id="mhStop" class="btn ghost" type="button" hidden data-i18n="mhStop">Stop waiting</button></div>
+          <div class="row"><button id="mhSubmit" class="btn primary" type="submit" disabled data-i18n="mhSubmit">Send to provider</button>
+            <button id="mhStream" class="btn" type="button" aria-describedby="mhStreamHelp" hidden disabled data-i18n="mhStream">Stream once</button>
+            <button id="mhStop" class="btn ghost" type="button" hidden data-i18n="mhStop">Stop waiting</button></div>
+          <small id="mhStreamHelp" class="muted" hidden data-i18n="mhStreamHelp">OpenAI Responses preview. Sends one request that may incur charges. Stopping only stops waiting here.</small>
           <p id="mhState" class="mh-state muted" role="status" aria-live="polite"></p>
         </form>
       </div>
@@ -1250,6 +1253,12 @@ const I18N = {
     mhCheckPartial: 'No match in this partial or unconfirmed listing. Availability is unknown.',
     mhCheckMiss: 'No exact match in this response. This does not establish unavailability.',
     mhCheckMissing: 'Provider credential unavailable. Ask the operator or provider manager to check the connection.',
+    mhStream:'Stream once', mhStreamHelp:'OpenAI Responses preview. Sends one request that may incur charges. Stopping only stops waiting here.',
+    mhStreaming:'Receiving text. Output is provisional until the stream ends.',
+    mhStreamInvalid:'Use a non-empty prompt up to 8,192 UTF-8 bytes and a JSON request up to 16 KiB.',
+    mhStreamPartial:'Partial text only. No confirmed result or final usage here. Charges are possible. No retry.',
+    mhStreamStopped:'Stopped waiting. Any text is provisional. The provider may still run or charge. No retry.',
+    mhStreamDone:'Stream complete. Counts are shown only when reported. The actual provider model is not disclosed here.',
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
     mdTitle: 'Provider model discovery', mdHelp: 'Read provider metadata without running inference. Discovery never changes Gateway permissions.',
     mcManagerSignIn: 'Sign in as provider manager',
@@ -1505,6 +1514,12 @@ const I18N = {
     mhCheckPartial: '本次目录不完整或完整性未知，未找到匹配项。模型可用性未知。',
     mhCheckMiss: '本次目录未返回完全匹配的模型 ID，不代表模型不可用。',
     mhCheckMissing: '供应商凭据不可用。请联系网关或供应商密钥管理员检查连接。',
+    mhStream:'单次流式发送', mhStreamHelp:'OpenAI Responses 预览。单次请求可能产生费用，停止等待不代表供应商已停止执行。',
+    mhStreaming:'正在接收文本，结束前均为临时结果。',
+    mhStreamInvalid:'请输入非空提示词，UTF-8 不超过 8,192 字节，JSON 请求不超过 16 KiB。',
+    mhStreamPartial:'仅收到部分文本，未确认最终结果及用量。可能产生费用，未重试。',
+    mhStreamStopped:'已停止等待。文本不是最终结果，供应商可能仍在执行或计费。未重试。',
+    mhStreamDone:'流式响应完成。仅展示已报告的用量，此接口不披露供应商的实际模型。',
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
     mdTitle: '发现供应商模型', mdHelp: '只读取供应商元数据，不调用推理。发现模型不会改变网关权限。',
     mcManagerSignIn: '以供应商密钥管理员身份登录',
@@ -1827,7 +1842,7 @@ function go(view, push = true, requestedModels = [], needsIssuer = false) {
   if (view === 'history') loadHistory();
   if (view === 'ops') loadOpsConsole();
   if (view === 'models') { mhLoad(); mcLoad(); }
-  else { mhClearCheck(); mcReset(); }
+  else { mhLeaveStream(); mhClearCheck(); mcReset(); }
   if (view === 'universal-keys') {
     if (needsIssuer) {
       uk.handoff = requestedModels;
@@ -2855,9 +2870,9 @@ function discoveryFailure(error) {
     error?.status===429 ? 'mdRate' : 'mdFailure';
 }
 const MH_MAX_BYTES = 8192;
-const mh = { check:null, observation:null, models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
+const mh = { stream:false, streamOwner:null, check:null, observation:null, models: [], status: 'mhNoKey', listCall: null, request: null, result: null, dirty: true };
 const mhEncoder = new TextEncoder();
-const mhWarn = new Set(['mhUnknownOutcome','mhDenied','mhListError','mhInvalid','mhIncomplete','mhNotDispatched','mhFailed']);
+const mhWarn = new Set(['mhStreamInvalid','mhStreamPartial','mhStreamStopped','mhUnknownOutcome','mhDenied','mhListError','mhInvalid','mhIncomplete','mhNotDispatched','mhFailed']);
 function mhText(id, value) { $(id).textContent = value; }
 function mhAttempt(value) { return typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value) ? value : null; }
 function mhRender() {
@@ -2877,17 +2892,19 @@ function mhRender() {
   $('#mhModel').disabled = $('#mhPrompt').disabled = !available;
   $('#mhSubmit').disabled = !available || !$('#mhModel').value || !$('#mhPrompt').value.trim() || size > MH_MAX_BYTES;
   $('#mhRefresh').disabled = !!(mh.listCall || mh.request) || !!window.__MCP_GATEWAY_DEMO__;
+  $('#mhStream').hidden = $('#mhStreamHelp').hidden = !selection?.stream;
+  $('#mhStream').disabled = !selection?.stream || $('#mhSubmit').disabled;
+  $('#mhResponse').ariaBusy = String(mh.stream);
   $('#mhStop').hidden = !mh.request;
   $('#mhState').dataset.kind = mhWarn.has(mh.status) ? 'warning' : 'info';
   mhText('#mhState', t(mh.status));
   mhText('#mhInputCount', `${size}/${MH_MAX_BYTES} B`);
   mhText('#mhResponse', mh.result?.text ?? t('mhNoResult'));
   $('#mhFacts').hidden = !mh.result;
-  if (!mh.result) return;
-  mhText('#mhActual', mh.result.actualModel ?? t('tiUnknown'));
-  mhText('#mhAttempt', mh.result.attemptId ?? t('tiUnknown'));
+  mhText('#mhActual', mh.result?.actualModel ?? t('tiUnknown'));
+  mhText('#mhAttempt', mh.result?.attemptId ?? t('tiUnknown'));
   for (const [id, field] of [['#mhInputTokens','inputTokens'], ['#mhOutputTokens','outputTokens'], ['#mhTotalTokens','totalTokens']]) {
-    const n = mh.result.usage?.[field];
+    const n = mh.result?.usage?.[field];
     mhText(id, Number.isSafeInteger(n) && n >= 0 ? new Intl.NumberFormat(lang).format(n) : t('tiUnknown'));
   }
 }
@@ -2898,7 +2915,7 @@ function mhClearCheck() {
 function mhReset() {
   mhClearCheck();
   mh.listCall?.abort(); mh.request?.abort();
-  mh.listCall = mh.request = null;
+  mh.listCall = mh.request = null; mh.stream = false; mh.streamOwner = null;
   mh.models = []; mh.result = null; mh.status = 'mhNoKey'; mh.dirty = true;
   $('#mhPrompt').value = ''; $('#mhModel').replaceChildren(); mhRender();
 }
@@ -2906,7 +2923,9 @@ async function mhLoad() {
   if (mh.listCall || mh.request) return;
   mhClearCheck(); mh.dirty = false;
   const selected = $('#mhModel').value;
-  mh.models = [];
+  const caller = getKey();
+  mh.models = []; mh.streamOwner = null;
+  if (mh.result?.stream) mh.result = null;
   $('#mhModel').replaceChildren();
   if (window.__MCP_GATEWAY_DEMO__ || !getKey()) {
     mh.status = window.__MCP_GATEWAY_DEMO__ ? 'mhDemo' : 'mhNoKey'; mhRender(); return;
@@ -2919,10 +2938,18 @@ async function mhLoad() {
     if (mh.listCall !== op) return;
     if (!Array.isArray(body?.models)) { mh.status = 'mhUnavailable'; return; }
     const catalog = new Map();
-    for (const m of body.models.slice(0, modelHubProviderNames.size * 16)) {
+    const rows = body.models.slice(0, modelHubProviderNames.size * 16);
+    const owner = rows.some(m => m?.provider === 'openai' && m.responsesStreaming === true)
+      ? await mhStreamOwner(caller) : null;
+    if (mh.listCall !== op) return;
+    if (op.signal.aborted) { mh.status = 'mhListError'; return; }
+    if (getKey() !== caller) { mhReset(); return; }
+    mh.streamOwner = owner;
+    for (const m of rows) {
       if (!mhConfiguredModel(m)) continue;
       const key = m.provider + '/' + m.id;
-      catalog.set(key, {key, prepare:body.canPrepareKey===true, catalog:m.catalog, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
+      catalog.set(key, {key, stream:!!owner && m.provider === 'openai' && m.responsesStreaming === true,
+        prepare:body.canPrepareKey===true, catalog:m.catalog, id:m.id, provider:m.provider, label:modelHubProviderNames.get(m.provider) + ' · ' + m.id});
     }
     mh.models = [...catalog.values()];
     mh.status = mh.models.length ? 'mhReady' : 'mhNoModels';
@@ -2977,6 +3004,170 @@ async function mhCheck() {
     if (mh.check === op) { mh.check = null; mhRender(); }
   }
 }
+// Read only the LF-only, one-line JSON dialect emitted by omnigate-responses-stream.ts.
+// EventSource reconnects and cannot send the authorized POST. A telemetry reader
+// that skips bad frames, or a terminal event without EOF, cannot prove completion.
+async function mhReadStream(body, signal, attempt, model, show) {
+  function check(valid) { if (!valid) throw new Error('Unconfirmed stream'); }
+  const single = list => Array.isArray(list) && list.length === 1 ? list[0] : null;
+  const itemId = 'msg_' + attempt;
+  const matches = r => r?.object === 'response' && r.id === 'resp_' + attempt && r.model === model &&
+    r.error === null && r.incomplete_details === null && r.store === false;
+  const message = item => item?.id === itemId && item.type === 'message' && item.role === 'assistant';
+  const part = (p, value) => p?.type === 'output_text' && p.text === value;
+  let text = '', usage = null, bytes = 0, escaped = 0, next = 0, phase = 'created';
+  const done = item => message(item) && item.status === 'completed' && part(single(item.content),text);
+  function accept(frame) {
+    const [event, data, end, extra] = frame.split('\n');
+    check(end === '' && extra === undefined && !frame.includes('\r') && data?.startsWith('data: '));
+    const e = JSON.parse(data.slice(6));
+    check(next < 2056 && e.sequence_number === next++ && event === 'event: ' + e.type);
+    const r = e.response;
+    if (phase === 'delta' && e.type === 'response.output_text.delta') {
+      check(e.item_id === itemId && e.output_index === 0 && e.content_index === 0 &&
+        typeof e.delta === 'string' && e.delta.length && !/[\uD800-\uDFFF]/u.test(e.delta));
+      escaped += mhEncoder.encode(JSON.stringify(e.delta)).length - 2;
+      check(escaped <= 32768);
+      text += e.delta;
+      show(text);
+      return;
+    }
+    const expected = phase === 'delta' ? 'output_text.done' : phase;
+    check(e.type === 'response.' + expected);
+    if (phase === 'created') {
+      check(matches(r) && r.status === 'in_progress' && Array.isArray(r.output) && !r.output.length);
+      phase = 'output_item.added';
+    } else if (phase === 'output_item.added') {
+      check(e.output_index === 0 && message(e.item) && e.item.status === 'in_progress' &&
+        Array.isArray(e.item.content) && !e.item.content.length);
+      phase = 'content_part.added';
+    } else if (phase === 'output_item.done') {
+      check(e.output_index === 0 && done(e.item));
+      phase = 'completed';
+    } else if (phase === 'completed') {
+      check(matches(r) && r.status === 'completed' && done(single(r.output)));
+      if (r.usage !== null) {
+        const {input_tokens:inputTokens, output_tokens:outputTokens, total_tokens:totalTokens} = r.usage;
+        check([inputTokens,outputTokens,totalTokens].every(n=>Number.isSafeInteger(n) && n >= 0) &&
+          totalTokens >= inputTokens + outputTokens);
+        usage = {inputTokens,outputTokens,totalTokens};
+      }
+      phase = 'eof';
+    } else {
+      check(e.item_id === itemId && e.output_index === 0 && e.content_index === 0);
+      if (phase === 'content_part.added') { check(part(e.part,'')); phase = 'delta'; }
+      else if (phase === 'delta') { check(text.trim() && e.text === text); phase = 'content_part.done'; }
+      else { check(phase === 'content_part.done' && part(e.part,text)); phase = 'output_item.done'; }
+    }
+  }
+  const reader = body.getReader();
+  // Frame on bytes, not JS character count. UTF-8 characters may span arbitrary reads.
+  const frame = new Uint8Array(64 * 1024);
+  const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  let used = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      check(!signal.aborted);
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      check(bytes <= 768 * 1024);
+      for (const byte of chunk.value) {
+        check(phase !== 'eof' && used < frame.length);
+        frame[used++] = byte;
+        if (byte === 10 && frame[used - 2] === 10) {
+          accept(decoder.decode(frame.subarray(0,used - 1)));
+          used = 0;
+        }
+      }
+    }
+    check(!used && phase === 'eof');
+    return {text,usage};
+  } finally {
+    void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+
+// An in-memory change detector for shared logins, never an authorization decision.
+// The actual model and access policy are checked by the existing SDK route.
+async function mhStreamOwner(key) {
+  if (!key || /^\s*sk-si-/i.test(key) || !window.crypto?.subtle) return null;
+  try {
+    return new Uint8Array(await window.crypto.subtle.digest('SHA-256',mhEncoder.encode(key))).join('.');
+  } catch { return null; }
+}
+function mhLeaveStream() {
+  if (mh.stream || mh.result?.stream) mhReset();
+}
+async function mhStream() {
+  const selection = mh.models.find(entry => entry.key === $('#mhModel').value);
+  const input = $('#mhPrompt').value, key = getKey();
+  if (window.__MCP_GATEWAY_DEMO__ || state.view !== 'models' || !key || !selection?.stream ||
+      !mh.streamOwner || mh.request || mh.listCall) return;
+  const body = JSON.stringify({model:selection.key,input,stream:true,store:false});
+  if (!input.trim() || mhEncoder.encode(input).length > MH_MAX_BYTES || mhEncoder.encode(body).length > 16384) {
+    mh.status = 'mhStreamInvalid'; mhRender(); return;
+  }
+  const op = new AbortController();
+  const active = () => mh.request === op && state.view === 'models' && getKey() === key &&
+    $('#mhModel').value === selection.key && $('#mhPrompt').value === input;
+  const timeout = setTimeout(()=>op.abort('timeout'),90000);
+  let frame = null;
+  mhClearCheck(); mh.request = op; mh.stream = true; mh.status = 'mhWaiting'; mh.result = null; mhRender();
+  $('#mhStop').focus();
+  try {
+    const owner = await mhStreamOwner(key);
+    if (!active() || op.signal.aborted) return;
+    const auth = headers({'Content-Type':'application/json',Accept:'text/event-stream'});
+    if (owner !== mh.streamOwner || auth.Authorization !== 'Bearer '+key) { mhReset(); return; }
+    const response = await fetch('/v1/responses', {
+      method:'POST', mode:'same-origin', credentials:'omit', cache:'no-store', redirect:'error', signal:op.signal,
+      headers:auth, body,
+    });
+    if (!active() || op.signal.aborted) { void response.body?.cancel().catch(()=>{}); return; }
+    const attempt = response.headers.get('x-request-id');
+    const valid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attempt);
+    if (valid) mh.result = {stream:true, attemptId:attempt};
+    if (response.status !== 200 || !valid || !response.body ||
+        !/^text\/event-stream;\s*charset=utf-8$/i.test(response.headers.get('content-type'))) {
+      void response.body?.cancel().catch(()=>{});
+      mh.status = response.status === 401 || response.status === 403 ? 'mhDenied'
+        : response.status === 404 ? 'mhUnavailable'
+        : response.status === 429 && !valid ? 'mhNotDispatched' : 'mhUnknownOutcome';
+      return;
+    }
+    const final = await mhReadStream(response.body,op.signal,attempt,selection.key,value=>{
+      if (!active() || op.signal.aborted) { op.abort(); return; }
+      mh.result.text = value;
+      // Coalesce bursts. Do not speak or render HTML for every token.
+      if (frame === null) frame = requestAnimationFrame(()=>{
+        frame = null;
+        if (!active() || op.signal.aborted) return;
+        if (mh.status !== 'mhStreaming') { mh.status = 'mhStreaming'; mhRender(); }
+        else mhText('#mhResponse',mh.result.text);
+      });
+    });
+    if (!active() || op.signal.aborted) return;
+    Object.assign(mh.result,final);
+    mh.status = 'mhStreamDone';
+  } catch {
+    if (active()) mh.status = mh.result?.text ? 'mhStreamPartial' : 'mhUnknownOutcome';
+  } finally {
+    clearTimeout(timeout);
+    if (frame !== null) cancelAnimationFrame(frame);
+    if (mh.request === op) {
+      if (!active()) mhReset();
+      else {
+        const restore = document.activeElement === $('#mhStop');
+        if (op.signal.aborted) mh.status = op.signal.reason === 'stop' ? 'mhStreamStopped' : 'mhUnknownOutcome';
+        mh.request = null; mh.stream = false; mhRender();
+        if (restore) $('#mhStream').focus();
+      }
+    }
+  }
+}
+
 async function mhSend(event) {
   event.preventDefault();
   const selection = mh.models.find(entry => entry.key === $('#mhModel').value), input = $('#mhPrompt').value;
@@ -3012,12 +3203,18 @@ async function mhSend(event) {
     if (mh.request === op) { mh.request = null; mhRender(); }
   }
 }
+$('#mhStream').addEventListener('click', mhStream);
 $('#mhRefresh').addEventListener('click', mhLoad);
 $('#mhForm').addEventListener('submit', mhSend);
-$('#mhPrompt').addEventListener('input', mhRender);
-$('#mhModel').addEventListener('change', () => { mhClearCheck(); mhRender(); });
+function mhEdited() {
+  if (mh.stream) { mhReset(); return; }
+  if (mh.result?.stream) { mh.result = null; mh.status = 'mhReady'; }
+  mhRender();
+}
+$('#mhPrompt').addEventListener('input', mhEdited);
+$('#mhModel').addEventListener('change', () => { mhClearCheck(); mhEdited(); });
 $('#mhCheck').addEventListener('click', mhCheck);
-$('#mhStop').addEventListener('click', () => { mh.request?.abort(); });
+$('#mhStop').addEventListener('click', () => { mh.request?.abort('stop'); });
 
 // ─── Temporary provider credentials ───────────────────────────────────────────
 const mc = {slots:new Map(), op:null, status:null, visible:false, dirty:true, encrypted:false};
@@ -3133,8 +3330,8 @@ $('#mcSecret').addEventListener('input', () => {
   if ($('#mcSecret').value) mdReset();
   mcRender();
 });
-window.addEventListener('pagehide', () => { mhClearCheck(); mhRender(); mcReset(); });
-window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') mcLoad(); });
+window.addEventListener('pagehide', () => { mhLeaveStream(); mhClearCheck(); mhRender(); mcReset(); });
+window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') { if (mh.dirty) mhLoad(); mcLoad(); } });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
 const md = {op:null,timer:null,view:null,changed:false,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
