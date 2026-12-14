@@ -1,0 +1,55 @@
+name: One-shot standard Windows profile qualification
+on:
+  push:
+    branches: ['qual/windows-native-profile-vm-1214']
+
+permissions:
+  contents: read
+
+# Temporary experiment, not a workflow for main. No PRs, forks, dispatch or reruns.
+jobs:
+  ordinary-profiles:
+    if: >-
+      github.event_name == 'push' && github.run_attempt == '1' &&
+      github.repository == 'HarrisonCN/sigilrail' && github.repository_id == '1190467787' &&
+      github.event.repository.fork == false &&
+      github.actor_id == '88879497' && github.event.sender.id == 88879497 &&
+      github.ref == 'refs/heads/qual/windows-native-profile-vm-1214' &&
+      github.event.before == 'a84a8e461f0b61afefbb7e535880c2a6626c1ad0' && github.event.after == github.sha &&
+      github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Require a disposable GitHub-hosted Windows x64 VM
+        if: runner.environment != 'github-hosted' || runner.os != 'Windows' || runner.arch != 'X64'
+        shell: powershell
+        run: throw 'Unsupported runner.'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'a84a8e461f0b61afefbb7e535880c2a6626c1ad0'
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify the reviewed harness, then exercise two ordinary profiles
+        shell: powershell -NoLogo -NoProfile -NonInteractive -File {0}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne 'a84a8e461f0b61afefbb7e535880c2a6626c1ad0' -or
+              (git rev-parse 'HEAD^{tree}') -cne '82a01aac8a1bc4a4bbfb5d24ac763a4e3b7d3042') {
+              throw 'Wrong fixture tree.'
+          }
+          $hashes = @{
+              'ordinary-profiles.ps1' = '3239eede6d95b10f041115f02472f83d69784f969bf3cde7d252df787821a139'
+              'ordinary-profile-worker.mjs' = 'a87574acea3f36a3f26f8f25ccae780e37689b2bdc9177efd077e1a4927d5552'
+              'sqlite-standard-restart.mjs' = '49606193b3a686b032baf83e14dca1212682a1015081f2031ad8f8c70ca8b09a'
+              'ntfs-writer-qualification.cpp' = 'abd132744b0f7234dff067898bea515985474b808fb9c8982748dc76e65fee7b'
+              'dpapi-key-custody.cpp' = '53450ca2735088fcda805a83f70d18a28f9ad6b8fb5b3bb283a06296322b50de'
+          }
+          if (Test-Path -LiteralPath 'reviewed') { throw 'Fixture staging already exists.' }
+          foreach ($file in $hashes.Keys) {
+              $path = "experiments/windows-model-storage/$file"
+              git -c core.autocrlf=false checkout-index --prefix=reviewed/ -- $path
+              if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath "reviewed/$path" -Algorithm SHA256).Hash -ne $hashes[$file]) {
+                  throw 'Fixture integrity mismatch.'
+              }
+          }
+          & .\reviewed\experiments\windows-model-storage\ordinary-profiles.ps1
