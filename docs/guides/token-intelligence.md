@@ -17,6 +17,21 @@ tokenIntelligence:
 
 Restart to change these settings. Keep the optional SQLite file and its WAL/SHM in an operator-owned, private directory; share it only across same-host Gateway processes with the same retention and capture settings. Without SQLite, observations and deduplication are process-local. Cross-host Redis collection is not implemented. A queue of at most 256 records is drained in batches of 32; a full or locked store can drop observations without blocking execution on a database lock. The global drop counter is local to the queried process and visible only to operators. Tenant summaries cannot assert complete capture. Retention affects the deduplication window. SQLite storage uses WAL, with no wait for a competing writer; it is not an immutable evidence store. Do not copy the live database file on its own.
 
+An unrestricted operator's `GET /api/v1/token-usage/summary` includes
+`localDropped` and its breakdown `localDropReasons`. Both are omitted for
+tenant and SI-key queries. They count automatic observations since this
+Gateway ledger started, **not** just the selected time range, agent, model,
+session or provider. They reset on restart even with shared SQLite:
+
+- `queueFull`: no free slot in the 256-event queue.
+- `storeFull`: retention capacity reached; existing records were not evicted.
+- `writeFailure`: events in a failed batch, including SQLite writer contention.
+- `other`: other detected losses, such as a conflicting attempt or capture error.
+
+An exact duplicate detected during insert is not a drop. Synchronous SDK
+ingestion refusals are returned to the producer, not counted here. Zero
+detected drops does not guarantee complete capture or imply a zero bill.
+
 Default mode observes the outcome of an actual MCP upstream tool attempt, using its reported usage fields. Gateway cache hits and plugin-only responses do not re-observe the tool. A configured server may use a documented provider field format; the provenance is still **Tool Reported** because this Gateway received it from the tool. In controlled workloads with verified delegated principals, attribution uses the authenticated actor chain and the acting tenant. Model labels are not identities. The dashboard distinguishes unknown counts from explicit zeros.
 
 When Model Hub and Token Intelligence are both enabled in automatic mode, the
