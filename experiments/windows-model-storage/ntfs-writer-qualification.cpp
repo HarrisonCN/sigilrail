@@ -5,6 +5,10 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <userenv.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "Userenv.lib")
+#endif
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -29,14 +33,15 @@ struct Descriptor {
 
 // Directory and sentinel still require protected, explicit DACLs. SQLite's
 // own children may inherit only the same single account's full-control ACE.
-enum class Object { Directory, EmptyFile, Database, Journal };
+enum class Object { Directory, EmptyFile, Database, Journal, BootstrapDatabase, BootstrapJournal };
 bool private_handle(HANDLE handle, PSID expected, Object kind) {
   const bool directory = kind == Object::Directory;
-  const bool sqlite = kind == Object::Database || kind == Object::Journal;
+  const bool database = kind == Object::Database || kind == Object::BootstrapDatabase;
+  const bool sqlite = database || kind == Object::Journal || kind == Object::BootstrapJournal;
   // Test diagnostics use fixed classes only: never print a SID, ACL or path.
-  const auto reject = [sqlite, kind](const char* reason) {
+  const auto reject = [sqlite, database](const char* reason) {
     if (sqlite) std::fprintf(stderr, "SQLite %s check failed: %s\n",
-                            kind == Object::Database ? "database" : "journal", reason);
+                            database ? "database" : "journal", reason);
     return false;
   };
   BY_HANDLE_FILE_INFORMATION info{};
@@ -46,7 +51,12 @@ bool private_handle(HANDLE handle, PSID expected, Object kind) {
       ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory ||
       (!directory && (info.nNumberOfLinks != 1 || info.nFileSizeHigh))) return reject("metadata");
   if (kind == Object::EmptyFile && info.nFileSizeLow != 0) return false;
-  if (sqlite && (info.nFileSizeLow < 4096 ||
+  // Only for the empty first transaction in the synthetic restart control.
+  // Never accept these bootstrap shapes via inspect-db or inspect-live.
+  if (kind == Object::BootstrapDatabase && info.nFileSizeLow != 0) return reject("size");
+  if (kind == Object::BootstrapJournal && (info.nFileSizeLow < 512 ||
+      info.nFileSizeLow > 65536 || (info.nFileSizeLow & (info.nFileSizeLow - 1)))) return reject("size");
+  if ((kind == Object::Database || kind == Object::Journal) && (info.nFileSizeLow < 4096 ||
       info.nFileSizeLow > (kind == Object::Database ? 131072u : 262144u))) return reject("size");
 
   PSID owner = nullptr;
@@ -85,11 +95,52 @@ bool new_object_acl(PSID user, bool directory, Descriptor& result) {
       sddl.c_str(), SDDL_REVISION_1, &result.value, nullptr) != FALSE;
 }
 
+// Read-only preflight for the separate interactive standard-account smoke.
+// Enabled-only membership tests can miss a deny-only Administrators SID.
+bool standard_profile(HANDLE token) {
+  DWORD used = 0;
+  DWORD filtered = 0;
+  TOKEN_ELEVATION elevation{};
+  TOKEN_ELEVATION_TYPE type{};
+  if (!GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &used) ||
+      !GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &used) ||
+      !GetTokenInformation(token, TokenHasRestrictions, &filtered, sizeof(filtered), &used)) return false;
+  if (elevation.TokenIsElevated || type != TokenElevationTypeDefault || filtered) return std::puts("other") >= 0;
+
+  alignas(TOKEN_MANDATORY_LABEL) std::array<BYTE, sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE> label{};
+  if (!GetTokenInformation(token, TokenIntegrityLevel, label.data(),
+                           static_cast<DWORD>(label.size()), &used)) return false;
+  const auto integrity = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(label.data())->Label.Sid;
+  if (!integrity || !IsValidSid(integrity)) return false;
+  if (!IsWellKnownSid(integrity, WinMediumLabelSid)) return std::puts("other") >= 0;
+
+  // Unusually large group sets fail qualification, not an unbounded allocation.
+  alignas(TOKEN_GROUPS) std::array<BYTE, 16384> storage{};
+  if (!GetTokenInformation(token, TokenGroups, storage.data(),
+                           static_cast<DWORD>(storage.size()), &used)) return false;
+  const auto groups = reinterpret_cast<TOKEN_GROUPS*>(storage.data());
+  bool interactive = false;
+  for (DWORD i = 0; i < groups->GroupCount; ++i) {
+    const auto& group = groups->Groups[i];
+    if (!group.Sid || !IsValidSid(group.Sid)) return false;
+    if (IsWellKnownSid(group.Sid, WinBuiltinAdministratorsSid)) return std::puts("other") >= 0;
+    if (IsWellKnownSid(group.Sid, WinInteractiveSid) && (group.Attributes & SE_GROUP_ENABLED) &&
+        !(group.Attributes & SE_GROUP_USE_FOR_DENY_ONLY)) interactive = true;
+  }
+  if (!interactive) return std::puts("other") >= 0;
+  // Unlike HKCU or the environment, this fails when the profile isn't loaded.
+  DWORD flags = 0;
+  if (!GetProfileType(&flags)) return false;
+  return std::puts(flags == 0 ? "standard" : "other") >= 0;
+}
+
 bool run(std::string_view mode) {
   const bool create = mode == "init";
-  const bool inspect = mode == "inspect-db" || mode == "inspect-live";
+  const bool bootstrap = mode == "inspect-bootstrap" || mode == "inspect-seeded";
+  const bool inspect = mode == "inspect-db" || mode == "inspect-live" || bootstrap;
   const bool provision = mode == "create-db" || mode == "create-journal";
-  if (!create && !inspect && !provision && mode != "owner-profile" && mode != "probe" && mode != "hold") return false;
+  if (!create && !inspect && !provision && mode != "standard-profile" &&
+      mode != "owner-profile" && mode != "probe" && mode != "hold") return false;
   // Only the driver selects the trusted working directory. No caller-supplied
   // file or relative path. Parent replacement and hostile ancestors are out of scope.
   Handle parent{CreateFileW(L".", FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -109,6 +160,7 @@ bool run(std::string_view mode) {
                            static_cast<DWORD>(storage.size()), &used)) return false;
   const auto user = reinterpret_cast<TOKEN_USER*>(storage.data())->User.Sid;
   if (!user || !IsValidSid(user)) return false;
+  if (mode == "standard-profile") return standard_profile(token.value);
 
   if (create) {
     Descriptor directory_acl;
@@ -144,17 +196,18 @@ bool run(std::string_view mode) {
   }
 
   if (inspect) {
-    // Metadata-only observer. The driver holds a distinct sentinel process;
+    // Metadata-only observer. Even when the driver holds a separate sentinel,
     // these handles never confer writer ownership or authorize a transaction.
     constexpr DWORD access = FILE_READ_ATTRIBUTES | READ_CONTROL;
     constexpr DWORD shared = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     Handle db{CreateFileW(kDb, access, shared, nullptr,
                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-    if (!private_handle(db.value, user, Object::Database)) return false;
+    const auto kind = mode == "inspect-bootstrap" ? Object::BootstrapDatabase : Object::Database;
+    if (!private_handle(db.value, user, kind)) return false;
     if (mode == "inspect-db") return true;
     Handle journal{CreateFileW(kJournal, access, shared, nullptr,
                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-    return private_handle(journal.value, user, Object::Journal);
+    return private_handle(journal.value, user, bootstrap ? Object::BootstrapJournal : Object::Journal);
   }
 
   Descriptor lock_acl;

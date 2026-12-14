@@ -6,6 +6,7 @@ import {
   linkSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { isAbsolute, join } from 'node:path';
 import { qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
 
@@ -186,4 +187,19 @@ try {
     : 'NTFS: group-owned SQLite-created and recreated journals rejected; automatic storage unsupported.');
 } finally {
   rmSync(root, { force: true, recursive: true, maxRetries: 3 });
+}
+
+// A hosted administrator's rejection is not a standard-user qualification.
+const restart = fileURLToPath(new URL('../../experiments/windows-model-storage/sqlite-standard-restart.mjs', import.meta.url));
+const result = spawnSync(process.execPath, [restart, executable], { ...options, timeout: 100_000 });
+assert.ifError(result.error);
+if (result.status === 2) {
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr.trim(), 'Standard-account restart blocked: requires a loaded ordinary interactive Windows profile.');
+  console.log('NTFS: standard-account preflight refused this profile; clean restart NOT qualified.');
+} else {
+  assert.equal(result.status, 0, 'standard-account restart qualification failed');
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout.trim(), 'NTFS: standard-account SQLite creation, bootstrap and two recreated journals and clean restart passed.');
+  console.log(result.stdout.trim());
 }

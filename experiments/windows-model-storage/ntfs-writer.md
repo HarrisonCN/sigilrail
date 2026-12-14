@@ -95,3 +95,52 @@ For the portable SQLite lifecycle control only, run
 `node experiments/windows-model-storage/sqlite-live-journal.mjs`.
 A portable pass is not evidence that Windows ACLs, ownership, or native
 sharing semantics work; those require the Windows Dashboard job.
+
+## Ordinary account: automatic journals across clean restarts
+
+This separate control **requires an existing, interactive, non-administrator
+account** on a disposable Windows machine. Use its normal desktop and a trusted
+local fixed NTFS temporary directory. Build the helper as above, without an
+elevated shell, then run from the checkout:
+
+```powershell
+node experiments/windows-model-storage/sqlite-standard-restart.mjs $writer
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+```
+
+A successful run exits 0. Exit 2 means **blocked**, not qualified: the native
+preflight did not find the specified account profile. Other failures also
+block qualification. Do not retry with administrative privileges or change
+the machine's account settings. The preflight checks the inherited process
+token, not an account name: no elevation, linked token or prior filtering,
+medium integrity, enabled interactive group and no local Administrators SID
+(even deny-only). The native helper also requires a loaded, ordinary profile:
+[GetProfileType](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-getprofiletype)
+must succeed with no temporary, mandatory or roaming profile flags.
+Group information is bounded at 16 KiB. Each worker also requires the token's
+default owner to be the user. No account is created or impersonated. The
+existing smoke accepts a reported blocked profile only as a **negative**
+result; the [GitHub-hosted Windows image](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges)
+normally runs as an administrator with UAC disabled.
+
+Four sequential Node processes create the SQLite fixture, commit revision
+1 → 2, commit 2 → 3 and read revision 3 back read-only. The first process
+lets SQLite itself create the database in an empty slot. The seed and both
+updates start without a journal and check the automatically created database
+and journal handles before and after COMMIT. EXCLUSIVE locking retains
+the DELETE journal until close. Only the seed transaction gets dedicated
+checks for an initially empty database and a sector-sized header journal;
+normal database and journal size checks remain mandatory for the updates.
+Every close must remove the journal. The parent compares database identity
+across all four processes. Journal IDs are compared only within one write:
+file IDs and timestamps can be reused following deletion. A stale sidecar
+is rejected before opening SQLite, not consumed as part of this test.
+
+The sentinel is probed before each open, not held by the SQLite writer.
+Trusted temporary ancestors and a trusted account are required. No account
+provisioning or cross-user DPAPI test is performed. There is no prepared
+file, permission repair, real credential, forced crash, concurrency or
+power-loss test in this control. It does not enable Gateway storage.
+
+On another OS, `node experiments/windows-model-storage/sqlite-standard-restart.mjs --sqlite-control-only`
+checks only the four-process SQLite sequence. That flag is refused on Windows.
