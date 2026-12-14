@@ -3,16 +3,41 @@ import assert from 'node:assert/strict';
 import { fork, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-function identity(file) {
-  const stat = lstatSync(file, { bigint: true });
+function fileIdentity(stat) {
   assert.ok(stat.isFile() && stat.nlink === 1n && stat.ino !== 0n);
   return [stat.dev, stat.ino, stat.birthtimeNs];
+}
+
+function identity(file) {
+  return fileIdentity(lstatSync(file, { bigint: true }));
+}
+
+// Verify the descriptor that supplies the bytes, not just an earlier stat
+// of the name. Never read more than the bounded fixture size at open.
+function snapshot(path, expectedId, budget) {
+  const flags = process.platform === 'win32' ? constants.O_RDONLY
+    : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(path, flags);
+  try {
+    const inspect = () => {
+      const stat = fstatSync(fd, { bigint: true });
+      assert.deepEqual(fileIdentity(stat), expectedId, 'unexpected snapshot identity');
+      assert.deepEqual(identity(path), expectedId);
+      assert.ok(stat.size >= 4096n && stat.size <= BigInt(budget), 'snapshot size outside budget');
+      return [Number(stat.size), stat.mtimeNs];
+    };
+    const before = inspect();
+    const bytes = Buffer.alloc(before[0]);
+    assert.equal(readSync(fd, bytes, 0, bytes.length, 0), bytes.length);
+    assert.deepEqual(inspect(), before);
+    return bytes;
+  } finally { closeSync(fd); }
 }
 
 // A fresh process must be blocked by the live exclusive writer and must see
@@ -36,17 +61,17 @@ function checkFixtureDirectory() {
   identity('fixture.sqlite');
 }
 
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const digest = (id, bytes) => createHash('sha256').update(id.join(':') + '\n').update(bytes).digest('hex');
 
 function readFixture(recover) {
   checkFixtureDirectory();
   if (recover) {
     // Bind this writable open to the two non-secret files just inspected in
     // the parent. This comparison is not an independent trust anchor.
-    identity('fixture.sqlite-journal');
-    assert.ok(lstatSync('fixture.sqlite').size <= 131072 && lstatSync('fixture.sqlite-journal').size <= 262144);
-    assert.equal(digest(readFileSync('fixture.sqlite')), process.argv[3]);
-    assert.equal(digest(readFileSync('fixture.sqlite-journal')), process.argv[4]);
+    const fileId = identity('fixture.sqlite');
+    const journalId = identity('fixture.sqlite-journal');
+    assert.equal(digest(fileId, snapshot('fixture.sqlite', fileId, 131072)), process.argv[3]);
+    assert.equal(digest(journalId, snapshot('fixture.sqlite-journal', journalId, 262144)), process.argv[4]);
   }
   const db = new DatabaseSync('fixture.sqlite', { readOnly: !recover });
   try {
@@ -181,10 +206,16 @@ export async function qualifyHotJournal(dir, control) {
   assert.deepEqual(names(), ['fixture.sqlite']);
   control.inspectDatabase();
   const fileId = identity(file);
-  assert.equal(lstatSync(file).size, 8192);
-  const committed = readFileSync(file);
+  const readDatabase = () => snapshot(file, fileId, 131072);
+  const committed = readDatabase();
+  assert.equal(committed.length, 8192);
   control.createJournal();
   const journalId = identity(journal);
+  const readJournal = () => snapshot(journal, journalId, 262144);
+  // Neither another real fixture identity nor too small a read budget may
+  // authorize reading this database. No manipulation of either file needed.
+  assert.throws(() => snapshot(file, journalId, 131072), /unexpected snapshot identity/);
+  assert.throws(() => snapshot(file, fileId, 4096), /snapshot size outside budget/);
   function inspectBoth() {
     assert.deepEqual(names(), ['fixture.sqlite', 'fixture.sqlite-journal']);
     assert.deepEqual(identity(file), fileId);
@@ -217,21 +248,21 @@ export async function qualifyHotJournal(dir, control) {
   // Inspect *before* opening any SQLite connection that can recover. Require
   // a changed pre-existing sample page, not just file growth or a sidecar.
   inspectBoth();
-  const dirty = readFileSync(file);
+  const dirty = readDatabase();
   assert.ok(dirty.length > committed.length);
   assert.ok(!dirty.subarray(4096, 8192).equals(committed.subarray(4096)));
-  const hot = readFileSync(journal);
+  const hot = readJournal();
   assert.equal(hot.subarray(0, 8).toString('hex'), 'd9d505f920a163d7');
   assert.equal(hot.readUInt32BE(16), 2); // Original page count.
   assert.equal(hot.readUInt32BE(24), 4096);
   checkReader(dir, 'hot');
   inspectBoth();
-  assert.ok(hot.equals(readFileSync(journal)) && dirty.equals(readFileSync(file)));
-  checkReader(dir, 1, [digest(dirty), digest(hot)]);
+  assert.ok(hot.equals(readJournal()) && dirty.equals(readDatabase()));
+  checkReader(dir, 1, [digest(fileId, dirty), digest(journalId, hot)]);
   assert.deepEqual(names(), ['fixture.sqlite']);
   assert.deepEqual(identity(file), fileId);
   control.inspectDatabase();
-  assert.ok(committed.equals(readFileSync(file)), 'rollback must restore every committed byte');
+  assert.ok(committed.equals(readDatabase()), 'rollback must restore every committed byte');
   checkReader(dir, 1);
 }
 

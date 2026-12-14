@@ -107,7 +107,9 @@ it checks that:
 - A new read-only process reports [SQLITE_READONLY_ROLLBACK](https://www.sqlite.org/rescode.html#readonly_rollback),
   not just BUSY. Neither file changes and both pass native inspection again.
 
-A separate recovery process checks both inspected byte digests before its
+A bounded read uses the same descriptor for validation and reading, checking
+its identity, size, modification time and path identity around the read.
+A separate recovery process checks both inspected identity-and-byte digests before its
 writable open, lets **SQLite** roll back the transaction, runs integrity_check
 and reads the revision. The parent requires the original database identity,
 unchanged committed bytes, no journal, a valid owner and ACL, and the original
@@ -117,7 +119,9 @@ journal to make the recovery succeed.
 This tests process interruption in a trusted, disposable same-account fixture,
 not power failure, automatic provisioning, privileged-path replacement,
 unprivileged-account acceptance, DPAPI integration or either production store.
-The parent digests correlate the fixture, not a trusted recovery checkpoint.
+SQLite reopens by name; the check does not defend against a hostile account
+swapping paths. The parent digests correlate the fixture, not a trusted
+recovery checkpoint.
 
 For the portable SQLite lifecycle control only, run
 `node experiments/windows-model-storage/sqlite-live-journal.mjs`.
