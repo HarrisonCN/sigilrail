@@ -14,11 +14,30 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
+#include <type_traits>
 
 static_assert(SQLITE_VERSION_NUMBER == 3054001, "review the pinned VFS before changing SQLite");
 
 namespace {
-enum class Phase { Seed, Automatic, Readback };
+enum class Phase { Seed, Automatic, Readback, Spill, Reader, Recovery, Persist, Cold };
+bool existing(Phase phase) {
+  return phase == Phase::Reader || phase == Phase::Recovery || phase == Phase::Cold;
+}
+
+// Read only from the actual admitted file. Empty means failure; none of
+// the page/journal snapshots in the recovery control can be empty.
+using Image = std::vector<unsigned char>;
+Image snapshot(sqlite3_file* file, int maximum) noexcept try {
+  sqlite3_int64 bytes = 0;
+  if (!file || !file->pMethods || !file->pMethods->xFileSize || !file->pMethods->xRead ||
+      file->pMethods->xFileSize(file, &bytes) != SQLITE_OK || bytes < 4096 || bytes > maximum) return {};
+  Image data(static_cast<size_t>(bytes));
+  if (file->pMethods->xRead(file, data.data(), static_cast<int>(bytes), 0) != SQLITE_OK) return {};
+  return data;
+} catch (...) {
+  return {};  // No exceptions through C callbacks.
+}
 
 #ifdef _WIN32
 constexpr char kBacking[] = "win32";
@@ -120,11 +139,13 @@ struct Fixture {
     const std::wstring_view finalPath(path, n);
     if (finalPath.substr(0, prefix.size()) != prefix ||
         finalPath.substr(prefix.size()) != (isDb ? L"\\fixture.sqlite" : L"\\fixture.sqlite-journal")) return false;
-    if (isDb || phase == Phase::Seed) {
+    if (isDb || phase != Phase::Automatic) {
       const auto& id = isDb ? db : journal;
       if (id.dwVolumeSerialNumber != actual.dwVolumeSerialNumber ||
           id.nFileIndexHigh != actual.nFileIndexHigh || id.nFileIndexLow != actual.nFileIndexLow) return false;
-      return private_handle(h, user, phase == Phase::Seed ? Object::EmptyFile : Object::Database);
+      const auto kind = isDb ? (phase == Phase::Seed ? Object::EmptyFile : Object::Database)
+                             : (existing(phase) ? Object::Journal : Object::EmptyFile);
+      return private_handle(h, user, kind);
     }
     return private_handle(h, user, Object::UnwrittenJournal, &denied) && !group;
   }
@@ -152,7 +173,7 @@ struct Fixture {
   }
   static bool safePath(bool db, Phase phase) { return db || phase != Phase::Automatic || absent(); }
   static bool inspect(sqlite3_file* file, bool db, Phase phase, bool& denied) {
-    if (db || phase == Phase::Seed) return true;
+    if (db || phase != Phase::Automatic) return true;
     void* h = nullptr;
     denied = file->pMethods->xFileControl(file, SQLITE_FCNTL_WIN32_GET_HANDLE, &h) == SQLITE_NOTFOUND && !h;
     return false;
@@ -172,6 +193,78 @@ struct Gate : sqlite3_vfs {
   bool denied = false;
   int admittedDb = 0, admittedJournal = 0, rejected = 0;
 
+  // The stock file stays in place. Override close to retire borrowed
+  // references immediately; the pager may reuse the same address for
+  // probe and playback, and sqlite3OsClose ignores the xClose result.
+  struct Hook {
+    sqlite3_io_methods methods;  // first member: recover this fixture's hook
+    const sqlite3_io_methods* native;
+    Gate* gate;
+    bool probe;
+  } dbHook{}, logHook{};
+  static_assert(std::is_standard_layout_v<Hook>);
+  enum class Next { None, Repair, Delete } next = Next::None;
+  bool poisoned = false, badClose = false, inspected = false, outage = false;
+  bool changeExpectationAfterProbe = false;
+  int probes = 0, repairs = 0, deletes = 0, blocked = 0, mismatches = 0;
+  Image expectedDb, expectedLog;
+
+  static const Hook& hook(sqlite3_file* f) {
+    return *reinterpret_cast<const Hook*>(f->pMethods);
+  }
+  static int firstByte(sqlite3_file* f, void* out, int bytes, sqlite3_int64 offset) {
+    auto& g = *hook(f).gate;
+    if (f == g.journalFile && bytes == 1 && offset == 0 && !g.inspected &&
+        hook(f).native->xRead(f, out, bytes, offset) == SQLITE_OK &&
+        *static_cast<unsigned char*>(out) == g.expectedLog[0]) {
+      g.inspected = true;
+      return SQLITE_OK;
+    }
+    g.poisoned = true;
+    return SQLITE_IOERR_READ;
+  }
+
+  static int retire(sqlite3_file* f) {
+    auto& g = *hook(f).gate;
+    const bool probe = hook(f).probe;
+    f->pMethods = hook(f).native;
+    const bool log = f == g.journalFile;
+    const bool valid = log || (f == g.mainFile && !g.journalFile);
+    if (log) g.journalFile = nullptr;
+    else g.mainFile = nullptr;
+    const int rc = f->pMethods->xClose(f);
+    if (rc != SQLITE_OK || !valid) g.badClose = true;
+    if (probe && !g.inspected) g.poisoned = true;
+    g.inspected = false;
+    g.next = Next::None;
+    if (log && !g.poisoned && !g.outage && !g.badClose) {
+      if (probe && g.phase == Phase::Recovery && g.expectedLog[0]) {
+        g.next = Next::Repair;
+        // Negative control only: alter the fixture expectation, never
+        // the file, after the pager's successful read-only check.
+        if (g.changeExpectationAfterProbe) g.expectedLog[0] ^= 1;
+      }
+      if (!probe && g.phase != Phase::Persist) g.next = Next::Delete;
+    }
+    return rc;
+  }
+
+  // A local simulated I/O outage on rollback, not a process or power
+  // failure. Mutations from both admitted files must stop at this point.
+  void cutWrites() {
+    outage = true;
+    for (auto* io : {&dbHook.methods, &logHook.methods}) {
+      io->xWrite = [](sqlite3_file* f, const void*, int, sqlite3_int64) {
+        ++hook(f).gate->blocked;
+        return SQLITE_IOERR_WRITE;
+      };
+      io->xTruncate = [](sqlite3_file* f, sqlite3_int64) {
+        ++hook(f).gate->blocked;
+        return SQLITE_IOERR_TRUNCATE;
+      };
+    }
+  }
+
   static Gate& get(sqlite3_vfs* v) { return *static_cast<Gate*>(v); }
   bool init() {
     if (!base || base != sqlite3_vfs_find(nullptr) || base->mxPathname <= 0 ||
@@ -190,8 +283,11 @@ struct Gate : sqlite3_vfs {
     };
     xDelete = [](sqlite3_vfs* v, const char* name, int sync) {
       auto& g = get(v);
-      return name && g.journal == name && g.journalFile && !g.denied
-        ? g.base->xDelete(g.base, name, sync) : SQLITE_IOERR_DELETE;
+      if (!name || g.journal != name || !g.mainFile || g.journalFile || g.next != Next::Delete ||
+          g.denied || g.poisoned || g.outage) return SQLITE_IOERR_DELETE;
+      g.next = Next::None;
+      ++g.deletes;
+      return g.base->xDelete(g.base, name, sync);
     };
     xAccess = [](sqlite3_vfs* v, const char* name, int mode, int* result) {
       auto* b = get(v).base;
@@ -208,29 +304,64 @@ struct Gate : sqlite3_vfs {
     return !sqlite3_vfs_find(zName) && sqlite3_vfs_register(this, 0) == SQLITE_OK;
   }
 
+  bool sameImage(sqlite3_file* f, bool db) {
+    if (!existing(phase)) return true;
+    const auto data = snapshot(f, db ? 131072 : 262144);
+    if (data.empty()) return false;
+    if (data == (db ? expectedDb : expectedLog)) return true;
+    ++mismatches;
+    return false;
+  }
+
   int admit(const char* name, sqlite3_file* f, int flags, int* out) {
     f->pMethods = nullptr;
     if (out) *out = 0;
-    const bool db = name && database == name && flags == (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READWRITE);
-    const bool log = name && journal == name && phase != Phase::Readback &&
-        flags == (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    const bool reader = phase == Phase::Reader || phase == Phase::Cold;
+    const bool db = name && database == name &&
+      flags == (SQLITE_OPEN_MAIN_DB | (reader ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE));
+    const bool probe = existing(phase) && next == Next::None &&
+      flags == (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_READONLY);
+    const bool repair = phase == Phase::Recovery && next == Next::Repair &&
+      flags == (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_READWRITE);
+    const bool create = !existing(phase) && phase != Phase::Readback &&
+      flags == (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    const bool log = name && journal == name && (create || probe || repair);
     if ((!db && !log) || (db ? mainFile != nullptr : !mainFile || journalFile) ||
-        (denied && phase != Phase::Readback) || !fixture.safePath(db, phase)) return SQLITE_CANTOPEN;
+        (denied && phase != Phase::Readback) || poisoned || badClose || outage || !fixture.safePath(db, phase)) {
+      poisoned = true;
+      return SQLITE_IOERR_ACCESS;
+    }
 
     int actual = 0;
     const int rc = base->xOpen(base, name, f, flags, &actual);
     const auto* io = f->pMethods;
+    const int access = SQLITE_OPEN_READWRITE | SQLITE_OPEN_READONLY;
     if (rc != SQLITE_OK || !io || !io->xClose || !io->xFileControl ||
-        !(actual & SQLITE_OPEN_READWRITE) || (actual & SQLITE_OPEN_READONLY) ||
-        !fixture.inspect(f, db, phase, denied)) {
+        (actual & access) != (flags & access) || !fixture.inspect(f, db, phase, denied) ||
+        !sameImage(f, db)) {
       ++rejected;
       const int closed = !io ? SQLITE_OK : io->xClose ? io->xClose(f) : SQLITE_IOERR_CLOSE;
       f->pMethods = nullptr;
-      if (closed != SQLITE_OK) return SQLITE_IOERR_CLOSE;
+      if (closed != SQLITE_OK) { badClose = true; return SQLITE_IOERR_CLOSE; }
+      // hasHotJournal treats CANTOPEN as a possible hot journal. Never
+      // let a refused existing-file check promote itself to playback.
+      if (existing(phase)) poisoned = true;
+      if (poisoned) return SQLITE_IOERR_ACCESS;
       return rc == SQLITE_OK ? SQLITE_CANTOPEN : rc;
     }
+    Hook& h = db ? dbHook : logHook;
+    h = {*io, io, this, probe};
+    h.methods.xClose = retire;
+    f->pMethods = &h.methods;
+    if (probe) h.methods.xRead = firstByte;
+    next = Next::None;
     if (db) { ++admittedDb; mainFile = f; }
-    else { ++admittedJournal; journalFile = f; }
+    else {
+      ++admittedJournal;
+      if (probe) ++probes;
+      if (repair) ++repairs;
+      journalFile = f;
+    }
     if (out) *out = actual;
     return SQLITE_OK;
   }
@@ -288,7 +419,8 @@ bool run(Gate& gate) {
     const bool ok = sqlite3_open_v2(gate.database.c_str(), &db, SQLITE_OPEN_READWRITE, gate.zName) == SQLITE_OK &&
       transaction(gate, db);
     const int close = sqlite3_close(db);
-    gate.mainFile = gate.journalFile = nullptr;
+    if (gate.mainFile || gate.journalFile || gate.poisoned || gate.badClose ||
+        gate.next != Gate::Next::None) return false;
     // A refused automatic open may leave only an unwritten journal. Check
     // this before reopening: subsequent SQLite activity cannot mask a leak.
     const bool refusal = phase != Phase::Seed && !allowed;
@@ -305,21 +437,140 @@ bool run(Gate& gate) {
   }
   return true;
 }
+
+// #436's real dirty-page spill on #439's pre-owned files. No directory
+// contents or SQL can be furnished by a caller.
+bool spill(Gate& gate, sqlite3* db, const Image& committed) {
+  const auto exec = [db](const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; };
+  if (!scalar(db, "PRAGMA locking_mode=EXCLUSIVE", "exclusive") ||
+      !scalar(db, "PRAGMA journal_mode=DELETE", "delete") ||
+      !exec("PRAGMA trusted_schema=OFF;PRAGMA synchronous=EXTRA;PRAGMA cache_size=3;PRAGMA cache_spill=ON") ||
+      !scalar(db, "PRAGMA synchronous", "3") || !scalar(db, "PRAGMA max_page_count=32", "32") ||
+      !gate.fixture.seedJournal() || !exec("BEGIN EXCLUSIVE") ||
+      !scalar(db, "SELECT rootpage FROM sqlite_schema WHERE name='fixture'", "2") ||
+      !exec("UPDATE fixture SET revision=3 WHERE revision=2") || sqlite3_changes(db) != 1 ||
+      !exec("CREATE TABLE spill(payload BLOB NOT NULL) STRICT")) return false;
+  for (int i = 0; i < 12; ++i) if (!exec("INSERT INTO spill VALUES(zeroblob(3000))")) return false;
+  if (!scalar(db, "SELECT revision FROM fixture", "3") || sqlite3_get_autocommit(db) ||
+      !gate.attached(db, true)) return false;
+  gate.expectedDb = snapshot(gate.mainFile, 131072);
+  gate.expectedLog = snapshot(gate.journalFile, 262144);
+  const auto& dirty = gate.expectedDb;
+  const auto& hot = gate.expectedLog;
+  if (dirty.size() <= committed.size() || !std::memcmp(dirty.data() + 4096, committed.data() + 4096, 4096) ||
+      hot.empty() || std::memcmp(hot.data(), "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", 8) ||
+      std::memcmp(hot.data() + 16, "\0\0\0\2", 4) || std::memcmp(hot.data() + 24, "\0\0\x10\0", 4)) return false;
+  gate.cutWrites();
+  return true;
+}
+
+bool recovery(Gate& g) {
+  // One SQLite connection at a time. Never reuse live or failed file
+  // objects. No automatic creation in this control.
+  const auto step = [&g](Phase phase, auto operation, bool reject = false) {
+    g.phase = phase;
+    sqlite3* db = nullptr;
+    const int mode = phase == Phase::Reader || phase == Phase::Cold ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
+    const bool ok = sqlite3_open_v2(g.database.c_str(), &db, mode, g.zName) == SQLITE_OK &&
+      g.attached(db, false) && operation(db);
+    const int rc = sqlite3_close(db);
+    if (!ok || rc != SQLITE_OK || g.mainFile || g.journalFile || g.badClose ||
+        g.next != Gate::Next::None || g.poisoned != reject) {
+      std::fprintf(stderr, "phase %d failed (%d/%d/%d probes=%d repairs=%d deletes=%d blocked=%d)\n",
+        static_cast<int>(phase), g.admittedDb, g.admittedJournal, g.rejected, g.probes, g.repairs, g.deletes, g.blocked);
+      return false;
+    }
+    return true;
+  };
+
+  Image committed;
+  if (!step(Phase::Seed, [&](sqlite3* db) {
+        if (!transaction(g, db)) return false;
+        committed = snapshot(g.mainFile, 131072);
+        return committed.size() == 8192;
+      }) || !g.fixture.absent() || g.deletes != 1 ||
+      !step(Phase::Spill, [&](sqlite3* db) { return spill(g, db, committed); }) ||
+      !g.blocked || g.deletes != 1) return false;
+  g.outage = false;
+  std::printf("Rollback outage: dirty DB %zu, hot journal %zu bytes, %d mutation(s) blocked\n",
+              g.expectedDb.size(), g.expectedLog.size(), g.blocked);
+
+  const auto refused = [](sqlite3* db, int expected) {
+    return sqlite3_extended_result_codes(db, 1) == SQLITE_OK &&
+      sqlite3_exec(db, "SELECT revision FROM fixture", nullptr, nullptr, nullptr) == expected;
+  };
+  // Verify a refusal at each open: a failed probe cannot authorize a
+  // repair, and a successful probe is not approval of the next handle.
+  g.expectedLog[0] ^= 1;
+  if (!step(Phase::Recovery, [&](sqlite3* db) { return refused(db, SQLITE_IOERR_ACCESS); }, true) ||
+      g.rejected != 1 || g.mismatches != 1 || g.probes || g.repairs || g.deletes != 1) return false;
+  g.expectedLog[0] ^= 1;
+  g.poisoned = false;
+  g.changeExpectationAfterProbe = true;
+  if (!step(Phase::Recovery, [&](sqlite3* db) { return refused(db, SQLITE_IOERR_ACCESS); }, true) ||
+      g.rejected != 2 || g.mismatches != 2 || g.probes != 1 || g.repairs || g.deletes != 1) return false;
+  g.expectedLog[0] ^= 1;
+  g.changeExpectationAfterProbe = false;
+  g.poisoned = false;
+  if (!step(Phase::Reader, [&](sqlite3* db) { return refused(db, SQLITE_READONLY_ROLLBACK); }) ||
+      g.probes != 2 || g.repairs || g.deletes != 1 ||
+      !step(Phase::Recovery, [&](sqlite3* db) {
+        return scalar(db, "SELECT revision FROM fixture", "2") && scalar(db, "PRAGMA integrity_check", "ok") &&
+          snapshot(g.mainFile, 131072) == committed;
+      }) || g.probes != 3 || g.repairs != 1 || g.deletes != 2 || !g.fixture.absent()) return false;
+  std::puts("Rejected mismatches at probe and playback; read-only rollback required; restored all 8192 bytes");
+
+  // A clean retained PERSIST journal takes the read-only probe only.
+  if (!step(Phase::Persist, [&](sqlite3* db) {
+        if (!scalar(db, "PRAGMA locking_mode=EXCLUSIVE", "exclusive") ||
+            !scalar(db, "PRAGMA journal_mode=PERSIST", "persist") ||
+            !scalar(db, "PRAGMA max_page_count=32", "32") ||
+            sqlite3_exec(db, "PRAGMA synchronous=EXTRA", nullptr, nullptr, nullptr) != SQLITE_OK ||
+            !g.fixture.seedJournal() ||
+            sqlite3_exec(db, "UPDATE fixture SET revision=4", nullptr, nullptr, nullptr) != SQLITE_OK ||
+            !g.attached(db, true)) return false;
+        g.expectedDb = snapshot(g.mainFile, 131072);
+        g.expectedLog = snapshot(g.journalFile, 262144);
+        return g.expectedDb.size() == committed.size() && !g.expectedLog.empty() && g.expectedLog[0] == 0;
+      }) || !step(Phase::Cold, [](sqlite3* db) {
+        return scalar(db, "PRAGMA locking_mode=EXCLUSIVE", "exclusive") &&
+          scalar(db, "SELECT revision FROM fixture", "4");
+      }) ||
+      g.probes != 4 || g.repairs != 1 || g.deletes != 2 || g.admittedDb != 8 || g.admittedJournal != 8 ||
+      g.rejected != 2) {
+    std::fprintf(stderr, "cold control failed (%d/%d/%d probes=%d repairs=%d deletes=%d)\n",
+                  g.admittedDb, g.admittedJournal, g.rejected, g.probes, g.repairs, g.deletes);
+    return false;
+  }
+  std::puts("Cold PERSIST: read-only probe, no playback or deletion, revision 4");
+  return true;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
   constexpr char kMode[] = "--ntfs-handle-control";
+  constexpr char kRecovery[] = "--ntfs-recovery";
 #else
   constexpr char kMode[] = "--portable-control";
+  constexpr char kRecovery[] = "--portable-recovery";
 #endif
-  if (argc != 2 || std::string_view(argv[1]) != kMode ||
+  const bool recover = argc == 2 && std::string_view(argv[1]) == kRecovery;
+  if (argc != 2 || (!recover && std::string_view(argv[1]) != kMode) ||
       std::strcmp(sqlite3_sourceid(), SQLITE_SOURCE_ID) ||
-      !sqlite3_compileoption_used("OMIT_LOAD_EXTENSION")) return 1;
+      !sqlite3_compileoption_used("THREADSAFE=1") || !sqlite3_compileoption_used("OMIT_LOAD_EXTENSION")) return 1;
   Gate gate{};
   if (!gate.init()) return 1;
-  const bool ok = run(gate);
+  const bool ok = recover ? recovery(gate) : run(gate);
   if (sqlite3_vfs_unregister(&gate) != SQLITE_OK || !ok) return 1;
+  if (recover) {
+#ifdef _WIN32
+    std::puts("Pre-owned NTFS handle control only; NOT Gateway qualification.");
+#else
+    std::puts("Portable pager control only. NOT Windows.");
+#endif
+    return 0;
+  }
 #ifdef _WIN32
   std::puts(gate.fixture.acceptsAutomatic()
     ? "SQLite handle control: pre-owned and automatic journal accepted; revision 3"

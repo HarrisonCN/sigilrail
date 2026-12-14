@@ -37,7 +37,7 @@ dir="$(mktemp -d)"
 ## Assertion boundary
 
 * The named non-default VFS wraps the stock platform VFS. Only the exact
-  main DB and its DELETE journal pass the filename, mode and flag checks.
+  main DB and its rollback journal pass the filename, mode and flag checks.
   File operations belong to the stock VFS. The fixture accepts no SQL,
   database path, filename URI or connection configuration from its caller.
 * On Windows `--ntfs-handle-control`, the parent, NTFS directory and
@@ -72,7 +72,65 @@ dir="$(mktemp -d)"
   use lstat. Missing file is distinct from e.g. access denied. Existing
   fixtures are never reused. Discard the whole disposable workspace.
 
-## Scoped native check
+## Existing rollback-journal control (separate private experiment)
+
+Run the same executable with `--portable-recovery` in a **second fresh**
+directory for the Linux pager control. Its Windows counterpart is
+`--ntfs-recovery`; they are mutually exclusive at build time. The Windows
+path requires independent evidence. The old #439 check cannot establish
+this result: its source pin deliberately excludes these changes.
+
+The separate `qual-sqlite-recovery.yml` is disposable wiring, **not for
+merge**. It accepts only the opening event (first attempt) of the
+owner-authored same-repository Draft from `qual/si-win-recovery-ci-1214`
+to `qual/si-win-handle-ci-1214` at #439's pinned head. It verifies all
+four source digests before MSVC compilation in a new hosted Windows
+directory. Only `--ntfs-recovery` runs. It requires the complete output
+including spill, two mismatch refusals, read-only refusal, exact recovery
+and cold control, not just a successful build or an exit code. The job
+has no repository permissions and makes no account or privilege changes.
+
+This single-process fixture combines #436's forced dirty-page spill with
+#439's held-file checks. The DB and every journal are pre-provisioned.
+No supplied state, credential, dynamic SQL, filesystem repair, or automatic
+journal adoption. It does **not** kill a process. It simulates an I/O outage
+on close by rejecting writes and truncates through the two VFS files and
+refusing deletion. At least one real rollback mutation must be blocked.
+
+1. Save all 8,192 committed bytes (revision 2). Force the uncommitted
+   revision 3 to disk with cache spill. Require growth, dirty page 2 and
+   the hot journal signature, original page count and 4,096-byte page size.
+   Full snapshots use the actual file's xRead, capped at 128 KiB for the
+   database and 256 KiB for the journal. Both remain private in memory.
+2. On reopening, inspect each existing handle independently. On Windows,
+   both journal opens must still match the provisioned ID, NTFS and DACL
+   checks before any snapshot read. Compare exact images, requested flags
+   and returned access. Never retain or close a borrowed Win32 HANDLE.
+3. For the pinned pager (`hasHotJournal`, `sqlite3PagerSharedLock`), a
+   successful one-byte READONLY journal probe **and successful close** on
+   the recovering connection permit one READWRITE attempt without CREATE.
+   A failed open poisons that connection and returns IOERR_ACCESS instead
+   of CANTOPEN, which SQLite can interpret as possible hot state. Change
+   only the expected bytes to test rejection first at the probe and then
+   between probe close and playback. Neither may repair or delete. A new
+   read-only connection must report SQLITE_READONLY_ROLLBACK. A subsequent
+   writable connection must restore all committed bytes, pass integrity
+   checking and leave the DELETE journal absent.
+4. Commit revision 4 with a clean PERSIST journal in EXCLUSIVE mode. The
+   retained nonempty zero-header journal must receive a READONLY probe
+   but no playback or deletion. PERSIST is a test contrast only.
+5. The fixture copies each stock I/O method table to track actual closes;
+   the pager may reuse the same file pointer. Close faults are sticky.
+   Deletion requires a closed writable journal, a live database and a
+   single-use permission which ends at database close. This is **not**
+   protection against a hostile path swap at deletion.
+
+A successful portable run only verifies the pager path and byte checks
+with the stock unix VFS, not Windows ownership, POSIX security, startup
+recovery from external state, #436's abrupt process death, power loss,
+or either actual Gateway store. Discard each whole scratch directory.
+
+## Earlier scoped native check (#439 only)
 
 The separate qual-sqlite-handle workflow is for the stacked Draft only,
 not for merging. It accepts a same-repository, owner-authored Draft from
