@@ -86,14 +86,20 @@ jobs:
       - name: Browser provider onboarding and durable SI Key lifecycle across Gateway restarts
         if: matrix.os == 'ubuntu-latest' && matrix.browser == 'chromium'
         run: node scripts/omnigate/provider-restart-acceptance.mjs .dashboard-browser/node_modules/playwright/index.mjs
-      - name: Install private npm tarball and validate the same browser contract
+      - name: Check both installed packages (POSIX reopen, Windows refusal only)
         if: matrix.browser == 'chromium'
         run: |
-          mkdir -p .dashboard-package .dashboard-install
-          npm pack --ignore-scripts --pack-destination .dashboard-package
-          npm install --prefix .dashboard-install --omit=dev --ignore-scripts --no-audit --no-fund .dashboard-package/*.tgz
-          export DASHBOARD_SMOKE_CLI=.dashboard-install/node_modules/@winstonsayno/mcp-gateway/dist/cli.js
-          export DASHBOARD_SMOKE_ASSETS=.dashboard-install/node_modules/@winstonsayno/mcp-gateway/dashboard
+          # Keep the installs outside the checkout so its dev dependencies cannot mask missing files.
+          mkdir .dashboard-package "$RUNNER_TEMP/si-legacy" "$RUNNER_TEMP/si-renamed"
+          npm run pack:dual -- --out .dashboard-package
+          npm install --prefix "$RUNNER_TEMP/si-legacy" --omit=dev --ignore-scripts --no-audit --no-fund .dashboard-package/winstonsayno-mcp-gateway-*.tgz
+          npm install --prefix "$RUNNER_TEMP/si-renamed" --omit=dev --ignore-scripts --no-audit --no-fund .dashboard-package/winstonsayno-sigilrail-*.tgz
+          node scripts/omnigate/package-storage-preflight.mjs "$RUNNER_TEMP/si-legacy" "$RUNNER_TEMP/si-renamed"
+      - name: Validate the installed legacy package with the same browser contract
+        if: matrix.browser == 'chromium'
+        run: |
+          export DASHBOARD_SMOKE_CLI="$RUNNER_TEMP/si-legacy/node_modules/@winstonsayno/mcp-gateway/dist/cli.js"
+          export DASHBOARD_SMOKE_ASSETS="$RUNNER_TEMP/si-legacy/node_modules/@winstonsayno/mcp-gateway/dashboard"
           node scripts/dashboard-runtime-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
           if [[ "$RUNNER_OS" == Linux ]]; then
             node scripts/local-bootstrap-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
