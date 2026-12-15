@@ -1,0 +1,343 @@
+# One diagnostic branch only. Never merge. No checkout, secret, token input or installs.
+name: Win22 read-only anchors f087165c
+'on':
+  push:
+    branches: ['diag/win22-observe-1215-f087165c']
+    paths: ['.github/workflows/win22-observe-1215-f087165c.yml']
+
+permissions: {}
+
+jobs:
+  observe:
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.repository == 'HarrisonCN/sigilrail' &&
+      github.repository_id == '1190467787' &&
+      github.repository_owner_id == '88879497' &&
+      github.actor == 'HarrisonCN' && github.triggering_actor == 'HarrisonCN' &&
+      toJSON(github.event.sender.id) == '88879497' &&
+      github.event.sender.type == 'User' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/diag/win22-observe-1215-f087165c' &&
+      github.workflow_ref == 'HarrisonCN/sigilrail/.github/workflows/win22-observe-1215-f087165c.yml@refs/heads/diag/win22-observe-1215-f087165c' &&
+      github.run_number == '1' && github.run_attempt == '1' &&
+      toJSON(github.event.created) == 'false' &&
+      toJSON(github.event.deleted) == 'false' &&
+      toJSON(github.event.forced) == 'false' &&
+      github.event.before == 'c9535cc3b5d0121646b135dfffa9f2124d83578e' &&
+      github.sha && github.event.after == github.sha &&
+      github.event.head_commit.id == github.sha &&
+      github.event.commits[0].id == github.sha &&
+      !github.event.commits[1] && github.workflow_sha == github.sha
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - name: Parse, self-test and observe twelve anchors (no qualification)
+        if: runner.environment == 'github-hosted' && runner.os == 'Windows' && runner.arch == 'X64'
+        timeout-minutes: 3
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSModuleAutoLoadingPreference = 'None'
+          $ProgressPreference = 'SilentlyContinue'
+          $phase = 'runner'
+          try {
+              if (!$IsWindows -or $PSVersionTable.PSVersion -lt [version]'7.4' -or
+                  $PSHOME -ine 'C:\Program Files\PowerShell\7' -or
+                  $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:ImageOS -cne 'win22' -or
+                  $env:GITHUB_REPOSITORY_ID -cne '1190467787' -or $env:GITHUB_ACTOR_ID -cne '88879497' -or
+                  $env:GITHUB_REF -cne 'refs/heads/diag/win22-observe-1215-f087165c' -or
+                  $env:GITHUB_RUN_NUMBER -cne '1' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+                  $env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or
+                  $env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA -or
+                  $env:GITHUB_WORKFLOW_REF -cne 'HarrisonCN/sigilrail/.github/workflows/win22-observe-1215-f087165c.yml@refs/heads/diag/win22-observe-1215-f087165c') {
+                  throw 'Unexpected context'
+              }
+              $env:PSModulePath = "$PSHOME\Modules"
+              $env:PATH = "$PSHOME;C:\Windows\System32"
+              $phase = 'pin'
+              # Literal LF-normalized original, including the final newline.
+              $source = @'
+          #requires -Version 7.4
+          # Private fixture. Run with pwsh -NoLogo -NoProfile -NonInteractive -File.
+          # The workflow, not this script, must enforce a fresh github-hosted windows-2022
+          # runner, trusted shell/script bytes, no checkout credentials and a hard timeout.
+          # -Mode Observe is NOT verification. Never adopt its output as a trusted lock.
+          # -Mode Verify requires the independent, preauthenticated lowercase lock digest.
+          [CmdletBinding(PositionalBinding=$false)]
+          param([string]$Mode = 'Verify', [string]$ApprovedLock = '')
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $WarningPreference = 'SilentlyContinue'
+          $VerbosePreference = 'SilentlyContinue'
+          $DebugPreference = 'SilentlyContinue'
+          $ProgressPreference = 'SilentlyContinue'
+
+          # Fixed selectors, not a dynamic search, nor a complete compiler dependency graph.
+          $Paths = @(
+              'msvc/14.44.35230/bin/Hostx64/x64/cl.exe'
+              'msvc/14.44.35230/bin/Hostx64/x64/link.exe'
+              'msvc/14.44.35230/bin/Hostx64/x64/dumpbin.exe'
+              'msvc/14.44.35230/include/vcruntime.h'
+              'msvc/14.44.35230/lib/x64/libcmt.lib'
+              'msvc/14.44.35230/lib/x64/libvcruntime.lib'
+              'sdk/Include/10.0.26100.0/um/Windows.h'
+              'sdk/Include/10.0.26100.0/shared/sdkddkver.h'
+              'sdk/Include/10.0.26100.0/ucrt/corecrt.h'
+              'sdk/Include/10.0.26100.0/ucrt/stdio.h'
+              'sdk/Lib/10.0.26100.0/um/x64/kernel32.lib'
+              'sdk/Lib/10.0.26100.0/ucrt/x64/libucrt.lib'
+          )
+          $Roots = @{
+              msvc = 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC'
+              sdk  = 'C:\Program Files (x86)\Windows Kits\10'
+          }
+          $Hex = '\A[a-f0-9]{64}\z'
+          $Domain = 'sigilrail/win22-anchor-inventory/v1'
+
+          function Check([bool]$Condition) {
+              if (!$Condition) { throw 'Refused' }
+          }
+
+          function Assert-Runner($Meta) {
+              Check ($Meta.actions -ceq 'true' -and $Meta.environment -ceq 'github-hosted')
+              Check ($Meta.os -ceq 'Windows' -and $Meta.arch -ceq 'X64' -and $Meta.imageOS -ceq 'win22')
+              Check ($Meta.windows -eq $true -and $Meta.osArch -ceq 'X64' -and $Meta.processArch -ceq 'X64')
+              Check ($Meta.build -ceq '10.0.20348')
+              Check ($Meta.version -cmatch '\A20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}\z')
+              Check ([datetime]::ParseExact($Meta.version.Substring(0,8), 'yyyyMMdd',
+                  [Globalization.CultureInfo]::InvariantCulture).Year -ge 2022)
+          }
+
+          function To-Hex([byte[]]$Bytes) {
+              return [Convert]::ToHexString($Bytes).ToLowerInvariant()
+          }
+
+          function Assert-Pe([IO.Stream]$File) {
+              $Reader = [IO.BinaryReader]::new($File, [Text.Encoding]::ASCII, $true)
+              try {
+                  Check ($Reader.ReadUInt16() -eq 0x5a4d)
+                  $File.Position = 60
+                  $Offset = $Reader.ReadUInt32()
+                  Check ($Offset -ge 64 -and $Offset -le ($File.Length - 26))
+                  $File.Position = $Offset
+                  Check ($Reader.ReadUInt32() -eq 0x4550 -and $Reader.ReadUInt16() -eq 0x8664)
+                  $File.Position = $Offset + 24
+                  Check ($Reader.ReadUInt16() -eq 0x20b)
+              } finally { $Reader.Dispose(); $File.Position = 0 }
+          }
+
+          function Read-Anchor([string]$Name) {
+              Check ($Name -cin $Paths)
+              $Parts = $Name.Split('/')
+              $Path = [IO.Path]::Combine($Roots[$Parts[0]], ($Parts[1..($Parts.Length-1)] -join '\'))
+              # Assume the trusted runner is quiescent. This is not a hostile-writer boundary.
+              $Dir = [IO.Directory]::GetParent($Path)
+              while ($null -ne $Dir) {
+                  Check ($Dir.Exists -and !($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint))
+                  $Dir = $Dir.Parent
+              }
+              $Attrs = [IO.File]::GetAttributes($Path)
+              Check (!($Attrs -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)))
+              $File = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+              try {
+                  $Size = $File.Length
+                  Check ($Size -gt 0 -and $Size -le 32MB)
+                  $Status = 'unknown-data-type'
+                  $Certificate = '-'
+                  if ($Name.EndsWith('.exe', [StringComparison]::Ordinal)) {
+                      Assert-Pe $File
+                      $Signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path
+                      $Status = $Signature.Status.ToString()
+                      if ($Status -cnotmatch '\A[A-Za-z]{1,48}\z') { $Status = 'Unknown' }
+                      if ($null -ne $Signature.SignerCertificate) {
+                          $Certificate = To-Hex ([Security.Cryptography.SHA256]::HashData($Signature.SignerCertificate.RawData))
+                      }
+                  }
+                  $Digest = To-Hex ([Security.Cryptography.SHA256]::HashData($File))
+                  Check ($Size -eq $File.Length -and $File.Position -eq $Size)
+                  return [ordered]@{ path=$Name; bytes=$Size; sha256=$Digest; signature=$Status; signerSha256=$Certificate }
+              } finally { $File.Dispose() }
+          }
+
+          # Exact ASCII/LF snapshot, not serialized JSON: rejects omission, reorder, drift
+          # or an unverified executable even if the caller has the digest of that record.
+          function Assert-Lock($Meta, [object[]]$Records, [string]$Expected) {
+              Assert-Runner $Meta
+              Check ($Expected -cmatch $Hex -and $Records.Count -eq $Paths.Count)
+              $Rows = @($Domain, "windows-2022|X64|10.0.20348|$($Meta.version)")
+              for ($i=0; $i -lt $Records.Count; $i++) {
+                  $R = $Records[$i]
+                  Check ([string]::Equals($R.path,$Paths[$i],[StringComparison]::Ordinal))
+                  Check ($R.bytes -is [long] -and $R.bytes -gt 0 -and $R.bytes -le 32MB)
+                  Check ($R.sha256 -cmatch $Hex)
+                  if ($i -lt 3) {
+                      Check ($R.signature -ceq 'Valid' -and $R.signerSha256 -cmatch $Hex)
+                  } else {
+                      Check ($R.signature -ceq 'unknown-data-type' -and $R.signerSha256 -ceq '-')
+                  }
+                  $Rows += @($R.path,$R.bytes.ToString([Globalization.CultureInfo]::InvariantCulture),
+                      $R.sha256,$R.signature,$R.signerSha256) -join '|'
+              }
+              $Data = [Text.Encoding]::ASCII.GetBytes(($Rows -join [char]10) + [char]10)
+              Check ((To-Hex ([Security.Cryptography.SHA256]::HashData($Data))) -ceq $Expected)
+          }
+
+          function Test-Refusal([scriptblock]$Operation) {
+              try { & $Operation } catch { if ($_.Exception.Message -ceq 'Refused') { return }; throw }
+              throw 'Expected refusal did not occur'
+          }
+
+          function Test-Synthetic {
+              # Never reads host metadata or toolchain files. Digest fixed by independent reference.
+              $Case = @{ actions='true'; environment='github-hosted'; os='Windows'; arch='X64'; imageOS='win22';
+                  windows=$true; osArch='X64'; processArch='X64'; build='10.0.20348'; version='20261213.394.1' }
+              $Fixture = @(foreach ($Name in $Paths) {
+                  $Pe = $Name.EndsWith('.exe', [StringComparison]::Ordinal)
+                  [ordered]@{ path=$Name; bytes=[long]42; sha256=('a'*64)
+                      signature=$(if ($Pe) {'Valid'} else {'unknown-data-type'})
+                      signerSha256=$(if ($Pe) {'b'*64} else {'-'}) }
+              })
+              $Pin = 'bedac931f0c5883db0e1ffc1328ddf80294716adcc920af238bcb30293bbf71a'
+              Assert-Lock $Case $Fixture $Pin
+              Test-Refusal { Assert-Lock $Case $Fixture '' }
+              Test-Refusal { Assert-Lock $Case $Fixture ('c'*64) }
+              Test-Refusal { Assert-Lock $Case ($Fixture[1..11]) $Pin }
+              foreach ($Field in @('actions','environment','os','arch','imageOS','osArch','processArch','build','version')) {
+                  $Changed = $Case.Clone()
+                  $Changed[$Field] = 'unexpected'
+                  Test-Refusal { Assert-Runner $Changed }
+              }
+              $Changed = $Case.Clone()
+              $Changed.version = '20261213.395.1'
+              Test-Refusal { Assert-Lock $Changed $Fixture $Pin }
+              $Fixture[0].signature = 'NotSigned'
+              Test-Refusal { Assert-Lock $Case $Fixture $Pin }
+              $Fixture[0].signature = 'Valid'
+              $Fixture[3].sha256 = 'f'*64
+              Test-Refusal { Assert-Lock $Case $Fixture $Pin }
+              $Fixture[3].sha256 = 'a'*64
+              $Fixture[4].path = $Fixture[3].path
+              Test-Refusal { Assert-Lock $Case $Fixture $Pin }
+              # Only the small read-only PE architecture probe, not a loader or a PE validator.
+              $Buffer = [byte[]]::new(90)
+              $Buffer[0]=77; $Buffer[1]=90; $Buffer[60]=64
+              $Buffer[64]=80; $Buffer[65]=69; $Buffer[68]=100; $Buffer[69]=134
+              $Buffer[88]=11; $Buffer[89]=2
+              $Mem = [IO.MemoryStream]::new($Buffer,$false)
+              try {
+                  Assert-Pe $Mem
+                  foreach ($Index in @(0,60,64,68,89)) {
+                      $Before = $Buffer[$Index]
+                      $Buffer[$Index] = 0
+                      Test-Refusal { Assert-Pe $Mem }
+                      $Buffer[$Index] = $Before
+                  }
+                  Assert-Pe $Mem
+              } finally { $Mem.Dispose() }
+              [Console]::WriteLine('Synthetic inventory controls only. No installed tools verified.')
+          }
+
+          try {
+              if ($Mode -ceq 'SelfTest' -and !$ApprovedLock) { Test-Synthetic; exit 0 }
+              Check (($Mode -ceq 'Observe' -and !$ApprovedLock) -or ($Mode -ceq 'Verify' -and $ApprovedLock -cmatch $Hex))
+              $Runner = @{
+                  actions=$env:GITHUB_ACTIONS; environment=$env:RUNNER_ENVIRONMENT; os=$env:RUNNER_OS
+                  arch=$env:RUNNER_ARCH; imageOS=$env:ImageOS; version=$env:ImageVersion
+                  windows=$IsWindows; build=[Environment]::OSVersion.Version.ToString(3)
+                  osArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+                  processArch=[Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+              }
+              Assert-Runner $Runner
+              $Timer = [Diagnostics.Stopwatch]::StartNew()
+              $Samples = @(foreach ($PathKey in $Paths) {
+                  Check ($Timer.Elapsed.TotalSeconds -le 90)
+                  Read-Anchor $PathKey
+              })
+              Check ($Timer.Elapsed.TotalSeconds -le 90 -and $Samples.Count -eq $Paths.Count)
+              if ($Mode -ceq 'Verify') { Assert-Lock $Runner $Samples $ApprovedLock }
+              $Report = [ordered]@{ schema=$Domain; image='windows-2022'; arch='X64'; build=$Runner.build
+                  imageVersion=$Runner.version; matchedExternalLock=($Mode -ceq 'Verify')
+                  permitsLoad=$false; anchors=$Samples }
+              [Console]::WriteLine(($Report | ConvertTo-Json -Compress -Depth 4))
+          } catch {
+              [Console]::Error.WriteLine('Inventory refused. Check hosted image, anchor set and external lock.')
+              exit 1
+          }
+          '@
+              $bytes = [Text.Encoding]::UTF8.GetBytes($source.Replace("`r`n","`n") + "`n")
+              $expected = 'f087165c8a64cdcd3d333e05eb158fe5306c8acc749235897433c4cea9cd8fd2'
+              if ($bytes.Length -ne 9830 -or
+                  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant() -cne $expected) {
+                  throw 'Invalid source'
+              }
+
+              # Only a runner-temp file created here. Keep the read handle through both calls.
+              $root = [IO.DirectoryInfo]::new($PSScriptRoot)
+              if (!$root.Exists -or $root.FullName -ine [IO.Path]::TrimEndingDirectorySeparator($env:RUNNER_TEMP) -or
+                  ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw 'Unexpected temp directory'
+              }
+              $file = [IO.Path]::Combine($root.FullName, ([Guid]::NewGuid().ToString('N') + '.ps1'))
+              $writer = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+              try {
+                  try { $writer.Write($bytes, 0, $bytes.Length) } finally { $writer.Dispose() }
+                  $lease = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                  try {
+                      if ($lease.Length -ne $bytes.Length -or
+                          [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($lease)).ToLowerInvariant() -cne $expected) {
+                          throw 'Invalid file'
+                      }
+                      $phase = 'parser'
+                      $tokens = $errors = $null
+                      $null = [System.Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
+                      if ($errors.Count -ne 0) { throw 'Syntax error' }
+                      [Console]::WriteLine("Parsed $expected commit=$env:GITHUB_SHA")
+
+                      $phase = 'selftest'
+                      $stdout = [Console]::Out
+                      $capture = [IO.StringWriter]::new()
+                      try {
+                          [Console]::SetOut($capture)
+                          $global:LASTEXITCODE = 1
+                          & $file -Mode SelfTest
+                          if (!$? -or $LASTEXITCODE -ne 0 -or
+                              $capture.ToString().Trim() -cne 'Synthetic inventory controls only. No installed tools verified.') {
+                              throw 'Self-test failed'
+                          }
+                      } finally { [Console]::SetOut($stdout); $capture.Dispose() }
+                      [Console]::WriteLine('Synthetic checks passed; no trusted lock supplied.')
+
+                      $phase = 'observe'
+                      Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1"
+                      Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
+                      $capture = [IO.StringWriter]::new()
+                      try {
+                          [Console]::SetOut($capture)
+                          # Observe success falls through without setting LASTEXITCODE.
+                          $global:LASTEXITCODE = 0
+                          & $file -Mode Observe
+                          if (!$? -or $LASTEXITCODE -ne 0) { throw 'Observation failed' }
+                          $line = $capture.ToString().Trim()
+                      } finally { [Console]::SetOut($stdout); $capture.Dispose() }
+                      if ($line.Length -lt 1 -or $line.Length -gt 8192 -or $line -match '[\r\n]') { throw 'Output rejected' }
+                      $report = Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject $line -Depth 6
+                      if ($report.schema -cne 'sigilrail/win22-anchor-inventory/v1' -or
+                          $report.image -cne 'windows-2022' -or $report.imageVersion -cne $env:ImageVersion -or
+                          $report.arch -cne 'X64' -or $report.build -cne '10.0.20348' -or
+                          $report.anchors.Count -ne 12 -or
+                          $report.permitsLoad -isnot [bool] -or $report.permitsLoad -or
+                          $report.matchedExternalLock -isnot [bool] -or $report.matchedExternalLock) {
+                          throw 'Invalid record'
+                      }
+                  } finally { $lease.Dispose() }
+              } finally { [IO.File]::Delete($file) }
+              [Console]::WriteLine('Observation only; neither provenance nor load authority.')
+              [Console]::WriteLine($line)
+          } catch {
+              [Console]::Error.WriteLine("Inventory stopped at $phase.")
+              exit 1
+          }
+          exit 0
