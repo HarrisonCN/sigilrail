@@ -1,15 +1,13 @@
-import { createHmac, createSecretKey, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
 import { hashApiKey } from '../auth/middleware.js';
-import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
+import type { SqliteDatabase } from '../monitor/audit.js';
 import type { ModelHubConfig } from '../providers/model-hub-config.js';
-import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
+import { openModelHubDatabase } from './model-hub-database.js';
+import { importUniversalIntegrityKey } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
-const diskBudget = 192 * 1024;
 const snapshotBudget = 64 * 1024;
 const maxKeys = 64;
 const ddl = 'CREATE TABLE model_keys (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, mac BLOB NOT NULL CHECK(length(mac)=32)) STRICT';
@@ -48,27 +46,10 @@ export class UniversalModelKeys {
 
   static open(options: Options, initialize = false): UniversalModelKeys {
     requireModelHubStoragePlatform('Universal Model Key store');
-    const encoded = process.env[options.integrityKeyEnv];
-    if (!encoded || !/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw unavailable();
-    const raw = Buffer.from(encoded,'base64url');
-    if (raw.length !== 32 || raw.toString('base64url') !== encoded) { raw.fill(0); throw unavailable(); }
-    const key = createSecretKey(raw);
-    raw.fill(0);
-    const sqlite = loadSqlite();
-    if (!sqlite) throw unavailable();
-    const file = databasePath(options.file,initialize), identity = lstatSync(file);
-    const check = () => {
-      const current = lstatSync(databasePath(file,false));
-      if (current.dev!==identity.dev || current.ino!==identity.ino || current.size>diskBudget) throw unavailable();
-    };
-    check();
-    const db = new sqlite.DatabaseSync(file);
-    try {
-      requireRollbackJournal(db);
-      db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = EXTRA; PRAGMA busy_timeout = 150; PRAGMA locking_mode = EXCLUSIVE');
-      const pageSize = Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
-      if (!Number.isSafeInteger(pageSize) || pageSize<512 || pageSize>65536) throw unavailable();
-      db.exec('PRAGMA max_page_count = '+Math.floor(diskBudget/pageSize));
+    let key: KeyObject;
+    try { key = importUniversalIntegrityKey(process.env[options.integrityKeyEnv]); }
+    catch { throw unavailable(); }
+    return openModelHubDatabase('universal-keys', options.file, initialize, unavailable, (db, check) => {
       const store = new UniversalModelKeys(options,db,key,check);
       store.#transaction(() => {
         if (initialize) {
@@ -77,12 +58,8 @@ export class UniversalModelKeys {
         }
         store.#read();
       });
-      if (initialize) {
-        const fd = openSync(dirname(file),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
-        try { fsyncSync(fd); } finally { closeSync(fd); }
-      }
       return store;
-    } catch { db.close(); throw unavailable(); }
+    });
   }
 
   #mac(body: string) {

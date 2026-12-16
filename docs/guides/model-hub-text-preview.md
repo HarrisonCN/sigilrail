@@ -319,7 +319,11 @@ returning them. A revision-matched manager view of a listed or manual catalog
 also includes a manager-specific, opaque `catalogViewId` for page continuity. This identifier
 changes on a new snapshot, credential revision, Gateway config replacement
 or restart. It is not accepted as a credential, permission or freshness proof.
-Unpinned clients retain the original API.
+Unpinned clients retain the original response shapes. For these clients too,
+the Gateway rechecks authorization and the credential binding before returning
+a provider rejection. If the binding changed while the request was in flight,
+an otherwise authorized caller receives `409 discovery-context-changed`, not
+a diagnosis of the new key. This does not pin the slot before dispatch.
 
 The check covers the local slot at the time of the read. It cannot retract
 a request already sent or detect later changes in an idle tab. A cached

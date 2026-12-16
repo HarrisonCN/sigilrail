@@ -257,6 +257,16 @@ describe('Gateway catalog discovery', () => {
       expect(next.catalogViewId).not.toBe(verified.catalogViewId);
       expect((await (await read(current)).json()).catalogViewId).toBe(next.catalogViewId);
       expect(seen).toEqual([true,true,true,true,true]);
+      // The Playground caller cannot pin a manager revision. A late rejection
+      // for an old revision must not diagnose the replacement, even for an
+      // identical secret. This is the last available outbound request.
+      responseCode=401;
+      onRead=async()=>{ current=await save('deepseek',current); };
+      const caller={headers:headers('model-caller-fixture')};
+      const path=base+'/models/discovery/deepseek';
+      await conflict(await realFetch(path,{...caller,method:'POST'}));
+      expect(await (await realFetch(path,caller)).json()).toMatchObject({status:'unchecked',models:[]});
+      expect(seen).toEqual(Array(6).fill(true));
     } finally {
       await gw.stop();
       if (fixture.listening) await new Promise<void>(resolve=>{

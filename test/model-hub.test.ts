@@ -265,10 +265,12 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     expect(seen).toHaveLength(6);
   });
 
-  it('does not publish an in-flight discovery result after the credential changes', async () => {
+  it.each([200, 401])('does not publish an in-flight discovery result (HTTP %i) after the credential changes', async status => {
     const url = await start();
     const discovery = url + '/models/discovery/openai';
-    responseBody = { object: 'list', data: [{ object: 'model', id: 'configured-test-model' }] };
+    responseStatus = status;
+    responseBody = status === 200 ? { object: 'list', data: [{ object: 'model', id: 'configured-test-model' }] }
+      : { error: 'rejection of the superseded provider credential' };
     responseDelay = 300;
     const pending = originalFetch(discovery, { method: 'POST', headers: headers() });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
