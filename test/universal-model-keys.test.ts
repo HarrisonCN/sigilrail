@@ -170,6 +170,40 @@ it('issues a real persistent, owner-bound one-time key; permits exact SDK aliase
   expect(after.keys[0]).toMatchObject({localAttempts:1,lastUsedAt:expect.any(Number),observedTokens:3,reportedUsageAttempts:1,unknownUsageAttempts:0});
 });
 
+it('intersects an existing SI grant with the restarted deployment on every model surface', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
+  let base=await start();
+  const issued=await create(base);
+  expect(issued.status).toBe(201);
+  const {key,apiKey}=await issued.json();
+  await gateway!.stop();
+
+  // Remove one alias and add a new one. The same model ID on another
+  // provider stays granted, and the original SI key must not gain the new alias.
+  const current=hub();
+  current.openai!.models=['added'];
+  gateway=new Gateway({host:'127.0.0.1',port:0,logLevel:'error',servers:[],auth,modelHub:current});
+  await gateway.start();
+  base='http://127.0.0.1:'+gateway.address()!.port;
+  const offered=await (await call(base,'/api/v1/ai/models',issuer)).json();
+  expect(offered.models.map((row:{provider:string;id:string})=>row.provider+'/'+row.id)).toEqual(['openai/added',second]);
+  const list=await (await call(base,'/v1/models',apiKey)).json();
+  expect(list.data.map((row:{id:string})=>row.id)).toEqual([second]);
+  expect((await call(base,'/v1/models/'+encodeURIComponent(second),apiKey)).status).toBe(200);
+  for (const model of [alias,'openai/added']) {
+    expect((await call(base,'/v1/models/'+encodeURIComponent(model),apiKey)).status).toBe(404);
+    expect((await call(base,'/v1/responses',apiKey,'POST',{model,input:'hi'})).status).toBe(404);
+    expect((await call(base,'/v1/chat/completions',apiKey,'POST',{model,messages:[{role:'user',content:'hi'}]})).status).toBe(404);
+  }
+  expect((await call(base,'/api/v1/ai/inference',issuer,'POST',{provider:'openai',model:'fixture',input:'hi'})).status).toBe(403);
+  expect((await create(base)).status).toBe(403);
+  expect((await call(base,'/api/v1/ai/keys/'+key.id+'/rotate',issuer,'POST')).status).toBe(404);
+  expect((await call(base,'/api/v1/ai/keys/'+key.id+'/pause',issuer,'POST')).status).toBe(204);
+  expect((await call(base,'/api/v1/ai/keys/'+key.id+'/resume',issuer,'POST')).status).toBe(404);
+  expect((await call(base,'/v1/models',apiKey)).status).toBe(401);
+  expect(outbound).not.toHaveBeenCalled();
+});
+
 it('atomically rotates, revokes across restart and invalidates delegations when issuer material changes', async ()=>{
   const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
   let base=await start();
