@@ -265,6 +265,7 @@ try {
   gateway=undefined;
   await checkPagedInventory(6);
   await checkPagedInventory(7);
+  await checkPagedInventory(6,'anthropic');
   console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; scoped managed, environment and manual caller checks, stale response discarded, no inference dispatched.`);
 } finally {
   delete process.env[env];
@@ -276,24 +277,33 @@ try {
 
 // Isolate the rolling six-request budget. Only the Gateway sees the provider
 // page token; the browser sends an opaque owner-bound continuation on POST.
-async function checkPagedInventory(pages) {
+async function checkPagedInventory(pages, provider='gemini') {
   const credential=key(), managerKey=key(), otherKey=key();
+  const gemini=provider==='gemini', discoveryPath='/api/v1/ai/models/discovery/'+provider;
+  const host=gemini?'https://generativelanguage.googleapis.com':'https://api.anthropic.com';
+  const upstreamPath=gemini?'/v1beta/models':'/v1/models';
   const token=n=>'fixture-page/+?%='+n;
   let outbound=0, errors=0;
   const server=createServer((req,res)=>{
     const n=++outbound;
-    const url='/v1beta/models?pageSize=100'+(n===1?'':'&pageToken='+encodeURIComponent(token(n-1)));
-    if (req.url!==url || req.method!=='GET' || req.headers['x-goog-api-key']!==credential ||
+    const id='item-'+n;
+    const search=gemini?'?pageSize=100'+(n===1?'':'&pageToken='+encodeURIComponent(token(n-1)))
+      : '?limit=100'+(n===1?'':'&after_id=item-'+(n-1));
+    if (req.url!==upstreamPath+search || req.method!=='GET' || req.headers[gemini?'x-goog-api-key':'x-api-key']!==credential ||
+        (!gemini && req.headers['anthropic-version']!=='2023-06-01') ||
         req.headers['x-sigilrail-discovery-continuation']) return res.writeHead(400).end();
-    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
-      models:[{name:'models/item-'+n}],...(n<pages ? {nextPageToken:token(n)} : {}),
-    }));
+    const response=gemini ? {
+      models:[{name:'models/'+id,...(n===1 ? {version:'2.0',supportedGenerationMethods:['generateContent']}
+        : n===6 ? {supportedGenerationMethods:['embedContent']} : {})}],
+      ...(n<pages ? {nextPageToken:token(n)} : {}),
+    } : {data:[{type:'model',id,...(n===1?{lifecycle:'deprecated'}:{})}],last_id:id,has_more:n<pages};
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(response));
   });
   const g=new Gateway({
     host:'127.0.0.1', port:0, servers:[], logLevel:'error', dashboard:{enabled:true},
     auth:{strategy:'api-key',apiKeys:[{name:'manager',key:managerKey},{name:'other',key:otherKey},{name:'caller',key:caller}]},
     modelHub:{credentialManagement:{mode:'memory',managerClientIds:['key:manager','key:other']},
-      gemini:{credentialSource:'managed-memory',models:['item-1'],clientIds:['key:caller'],discoveryCacheSeconds:120},
+      [provider]:{credentialSource:'managed-memory',models:['item-1'],clientIds:['key:caller'],discoveryCacheSeconds:120},
       qwen:{credentialSource:'managed-memory',models:['manual-model'],clientIds:['key:caller']}},
   });
   let context;
@@ -301,7 +311,7 @@ async function checkPagedInventory(pages) {
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     globalThis.fetch=(input,options)=>{
       const url=new URL(String(input));
-      assert.equal(url.origin+url.pathname,'https://generativelanguage.googleapis.com/v1beta/models');
+      assert.equal(url.origin+url.pathname,host+upstreamPath);
       return nativeFetch('http://127.0.0.1:'+server.address().port+url.pathname+url.search,options);
     };
     await g.start();
@@ -316,13 +326,13 @@ async function checkPagedInventory(pages) {
       await tab.locator('#keyBtn').click();
       await tab.locator('#keyInput').fill(key);
       await Promise.all([tab.waitForEvent('load'),tab.locator('#keyInput').press('Enter')]);
-      await tab.locator('#mcProvider').selectOption('gemini');
+      await tab.locator('#mcProvider').selectOption(provider);
       return tab;
     };
     const tab=await open(managerKey), actions=[];
     tab.on('request',req=>{
       const url=new URL(req.url());
-      if (url.pathname!=='/api/v1/ai/models/discovery/gemini') return;
+      if (url.pathname!==discoveryPath) return;
       actions.push([req.method(),!!req.headers()['x-sigilrail-discovery-continuation'],
         !!req.headers()['x-sigilrail-credential-revision'],!req.postData(),url.search]);
     });
@@ -339,7 +349,13 @@ async function checkPagedInventory(pages) {
     await tab.locator('#langBtn').click();
     await tab.getByRole('button',{name:'继续同步'}).waitFor();
     assert.match(await tab.locator('#mdSummary').textContent(),/目前匹配 4/);
+    if (gemini) {
+      assert(await tab.getByText('Gemini 目录版本：2.0',{exact:true}).isVisible());
+      assert(await tab.getByText('Gemini 目录 API 方法：generateContent',{exact:true}).isVisible());
+    } else assert(await tab.getByText('Anthropic 目录生命周期：已弃用',{exact:true}).isVisible());
     await tab.locator('#langBtn').click();
+    assert(await tab.getByText(gemini?'Gemini catalog version: 2.0':'Anthropic catalog lifecycle: Deprecated',
+      {exact:true}).isVisible());
     await tab.locator('#mdSearch').fill('item-6');
     await tab.locator('#mdSearch').press('Enter');
     await tab.locator('#mdSummary').filter({hasText:'Matches so far: 0'}).waitFor();
@@ -354,6 +370,10 @@ async function checkPagedInventory(pages) {
     await tab.getByText('item-6',{exact:true}).waitFor();
     assert.equal(await tab.locator('#mdSearch').inputValue(),'item-6');
     assert.equal(await tab.locator('#mdRows input').count(),0);
+    if (gemini) {
+      assert(await tab.getByText('Gemini catalog version: Unknown',{exact:true}).isVisible());
+      assert(await tab.getByText('Gemini catalog API methods: embedContent',{exact:true}).isVisible());
+    } else assert(await tab.getByText('Anthropic catalog lifecycle: Unknown',{exact:true}).isVisible());
     assert(await tab.locator('#mdGrant').isDisabled());
     assert.match(await tab.locator('#mdSummary').textContent(),pages===6 ? /Complete listing/ : /Partial listing/);
     assert.deepEqual(actions.filter(a=>a[0]==='POST'),[['POST',false,true,true,''],['POST',true,true,true,'']]);
@@ -396,7 +416,7 @@ async function checkPagedInventory(pages) {
     }
     assert.equal(outbound,6);
     assert.equal(errors,0);
-    console.log('Manager sync: 4 → 6 pages, '+(pages===6?'complete; stale tab refused.':'partial; second manager read-only; capacity stop and explicit cache recheck.'));
+    console.log('Manager sync ('+provider+'): 4 → 6 pages, '+(pages===6?'complete; stale tab refused.':'partial; second manager read-only; capacity stop and explicit cache recheck.'));
   } finally {
     await context?.close();
     await g.stop();

@@ -458,3 +458,30 @@ Base URL on a directly accessed IPv4-loopback Dashboard. **Test model catalog**
 does not dispatch inference. There is no spending cap, TPM enforcement, browser
 storage initialization, or automatic grant of a discovered model in this flow.
 Existing protected database provisioning remains required for durable use.
+
+### Optional provider-declared catalog fields
+
+A revision-pinned manager refresh of Gemini or Anthropic adds optional
+`providerMetadata` to listed rows from that snapshot. The source is the same
+authenticated model-list response, not an inference test, release registry,
+price table, or assertion of account entitlement.
+
+- [Google Model resource](https://aistudio.google.com/api-reference/models#Resource:Model):
+  `gemini-model-list` reports the explicit `version` and
+  `supportedGenerationMethods` fields. The version is an opaque
+  identifier of up to 32 characters, not sortable evidence of the latest model. At most 12 method
+  identifiers of up to 48 characters each are retained. Empty methods means none
+  were listed, not that the model cannot be used. These are provider API
+  methods; Sigilrail's text adapter capabilities remain separate.
+- [Anthropic List Models](https://platform.claude.com/docs/en/api/models/list):
+  `anthropic-model-list` reports only an explicit `active`, `deprecated`, or
+  `retired` lifecycle. This preview keeps the existing `2023-06-01` API header;
+  records where the endpoint does not return lifecycle remain unknown. No state
+  or model family is inferred from names, model order, or dates. The endpoint
+  query is unchanged, so this is not a historical registry of retired models.
+
+Missing, invalid, filtered or conflicting duplicate fields are unknown. Detection
+of an optional metadata disagreement does not invalidate an otherwise valid catalog
+ID. No provider descriptions, arbitrary fields, secret, next-page token or embedded
+metadata URL is projected. SDK, unpinned reads, inference and SI Key permission
+checks do not consume these fields. A catalog may still be partial or expired.

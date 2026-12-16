@@ -1300,6 +1300,10 @@ const I18N = {
     mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
     mdUnknownCapabilities: 'Capabilities and pricing are unknown.',
+    mdVendorVersion: 'Gemini catalog version: {value}', mdVendorMethods: 'Gemini catalog API methods: {value}',
+    mdVendorLifecycle: 'Anthropic catalog lifecycle: {value}',
+    mdMetaUnknown: 'Unknown', mdMetaEmpty: 'None listed', mdMetaActive: 'Active',
+    mdMetaDeprecated: 'Deprecated', mdMetaRetired: 'Retired',
     mdRecheck: 'Checking the saved catalog before sign-in…', mdUnpinned: 'Refresh using an updated Gateway before continuing to SI Key.',
     mdReviewTitle: 'Selected models across pages', mdClear: 'Clear selection', mdRemove: 'Remove',
     mdRemoveLabel: 'Remove {model} from selection', mdChanged: 'The catalog changed. Review and select your models again.',
@@ -1569,6 +1573,10 @@ const I18N = {
     mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
     mdUnknownCapabilities: '能力和价格未知。',
+    mdVendorVersion: 'Gemini 目录版本：{value}', mdVendorMethods: 'Gemini 目录 API 方法：{value}',
+    mdVendorLifecycle: 'Anthropic 目录生命周期：{value}',
+    mdMetaUnknown: '未知', mdMetaEmpty: '未列出', mdMetaActive: '正常维护',
+    mdMetaDeprecated: '已弃用', mdMetaRetired: '已退役',
     mdRecheck: '正在核对本地目录，确认后再登录…', mdUnpinned: '请使用已更新的网关刷新目录，再继续创建 SI Key。',
     mdReviewTitle: '各页已选模型', mdClear: '清空选择', mdRemove: '移除',
     mdRemoveLabel: '从选择中移除 {model}', mdChanged: '目录已更改，请重新核对并选择模型。',
@@ -3457,9 +3465,34 @@ function mdRender() {
     capabilities.className = 'muted';
     capabilities.textContent = t(row.configuredForGateway?'mdTextOnly':'mdUnknownCapabilities');
     item.append(capabilities);
+    for (const [label, value] of row.facts) {
+      const fact = document.createElement('small');
+      fact.className = 'muted';
+      const shown = value === null ? t('mdMetaUnknown') : label === 'mdVendorLifecycle' ? t(value)
+        : value === '' ? t('mdMetaEmpty') : value;
+      fact.textContent = t(label,{value:shown});
+      item.append(fact);
+    }
     return item;
   });
   $('#mdRows').replaceChildren(...rows);
+}
+const mdLifecycleLabels = new Map([
+  ['active','mdMetaActive'], ['deprecated','mdMetaDeprecated'], ['retired','mdMetaRetired'],
+]);
+function mdProviderFacts(provider, metadata) {
+  // A legacy gateway sends no source. Keep its catalog and do not manufacture a claim.
+  if (provider === 'gemini' && metadata?.source === 'gemini-model-list') {
+    const {version, methods} = metadata;
+    const validVersion = typeof version === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(version);
+    const validMethods = Array.isArray(methods) && methods.length <= 12 && methods.every(method =>
+      typeof method === 'string' && /^[A-Za-z][A-Za-z0-9]{0,47}$/.test(method));
+    return [['mdVendorVersion',validVersion ? version : null],['mdVendorMethods',validMethods ? methods.join(', ') : null]];
+  }
+  if (provider === 'anthropic' && metadata?.source === 'anthropic-model-list') {
+    return [['mdVendorLifecycle',mdLifecycleLabels.get(metadata.lifecycle) ?? null]];
+  }
+  return [];
 }
 const mdUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
 function mdContinuation(out) {
@@ -3522,7 +3555,8 @@ async function mdLoad(refresh, offset, search, resume = null) {
     const rows = out.models.map(row => {
       if (typeof row?.id !== 'string' || !mdModelId.test(row.id) || typeof row.configuredForGateway !== 'boolean' ||
           row.verification !== (out.status==='manual' ? 'operator-configured' : 'listed-by-provider')) throw Error();
-      return {id:row.id,configuredForGateway:row.configuredForGateway};
+      return {id:row.id,configuredForGateway:row.configuredForGateway,
+        facts:out.status === 'listed' ? mdProviderFacts(slot.provider,row.providerMetadata) : []};
     });
     // A prior server without a view ID can still render the current page,
     // but no selection transfers to a different response without proof of continuity.
