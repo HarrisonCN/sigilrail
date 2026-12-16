@@ -14,31 +14,54 @@ const revisionPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}
 type Row = { provider: ModelProviderId; rev: string; version: number; nonce: Uint8Array; tag: Uint8Array; body: Uint8Array };
 type Slot = { secret?: string; revision: string; version: number };
 type Options = Extract<NonNullable<ModelHubConfig['credentialManagement']>, {mode:'encrypted-local'}>;
+type VaultIdentity = Readonly<Pick<Options, 'file' | 'storeId' | 'keyId' | 'keyVersion'>>;
 
 /** Explicit, deployment-owned slots in one local POSIX store, not a tenant or arbitrary connection service. */
 export class EncryptedModelHubCredentials implements ProviderCredentialStore {
+  readonly #providers: readonly ModelProviderId[];
   #key: KeyObject | undefined;
   #integrityKey: KeyObject | undefined;
   #closed = false;
   private constructor(
-    private readonly options: Options,
-    private readonly providers: readonly ModelProviderId[],
+    private readonly options: VaultIdentity,
+    providers: readonly ModelProviderId[],
     private readonly db: SqliteDatabase,
     key: KeyObject,
     integrityKey: KeyObject,
     private readonly check: () => void,
-  ) { this.#key = key; this.#integrityKey = integrityKey; }
+  ) { this.#providers = providers; this.#key = key; this.#integrityKey = integrityKey; }
 
   static async open(hub: ModelHubConfig, initialize = false): Promise<EncryptedModelHubCredentials> {
     requireModelHubStoragePlatform('Model Hub encrypted credential store');
-    const options = hub.credentialManagement;
+    const input = hub.credentialManagement;
+    // A private, newly allocated list of scalar IDs; never alias the caller's arrays.
     const providers = modelProviderIds.filter(id => hub[id]?.credentialSource === 'managed-encrypted');
-    if (options?.mode !== 'encrypted-local' || !providers.length) throw unavailable();
+    if (input?.mode !== 'encrypted-local' || !providers.length) throw unavailable();
+    // Pin the file and authenticated identity before resolving the root. The
+    // config is only a drift check, never the source of live AAD or authority.
+    const {file, storeId, keyId, keyVersion, masterKeyEnv} = input;
+    const options = Object.freeze({file, storeId, keyId, keyVersion});
+    const requireBinding = () => {
+      const current = hub.credentialManagement;
+      if (current?.mode !== 'encrypted-local' || current.file !== file || current.storeId !== storeId ||
+          current.masterKeyEnv !== masterKeyEnv || current.keyId !== keyId || current.keyVersion !== keyVersion) {
+        throw unavailable();
+      }
+      let next = 0;
+      for (const id of modelProviderIds) {
+        if (hub[id]?.credentialSource === 'managed-encrypted' && providers[next++] !== id) throw unavailable();
+      }
+      if (next !== providers.length) throw unavailable();
+    };
     try {
-      const encoded = await new EnvProvider('model-hub-vault').read(options.masterKeyEnv);
-      const {key, integrityKey} = importVaultKeys(encoded, options.storeId);
-      return openModelHubDatabase('provider-vault', options.file, initialize, unavailable, (db, check) => {
-        const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, check);
+      const encoded = await new EnvProvider('model-hub-vault').read(masterKeyEnv);
+      requireBinding();
+      const {key, integrityKey} = importVaultKeys(encoded, storeId);
+      return openModelHubDatabase('provider-vault', file, initialize, unavailable, (db, check) => {
+        const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, () => {
+          requireBinding();
+          check();
+        });
         store.#transaction(() => {
           if (initialize) {
             db.exec(ddl + '; ' + integrityDdl);
@@ -63,7 +86,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     // the complete configured slot set, and both key and credential version.
     const {storeId, keyId, keyVersion} = this.options;
     return Buffer.from(JSON.stringify(['sigilrail:model-hub:vault', 1, storeId, keyId, keyVersion,
-      this.providers, provider, provider + ':default', revision, version]), 'utf8');
+      this.#providers, provider, provider + ':default', revision, version]), 'utf8');
   }
 
   #seal(provider: ModelProviderId, version: number, secret: string | undefined): Row {
@@ -89,10 +112,10 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
       CASE WHEN length(tag)=16 THEN tag END AS tag,
       CASE WHEN length(body)<=512 THEN body END AS body
       FROM vault ORDER BY provider LIMIT 9`).all() as unknown as Row[];
-    if (rows.length !== this.providers.length) throw unavailable();
+    if (rows.length !== this.#providers.length) throw unavailable();
     const seen = new Set<ModelProviderId>();
     for (const row of rows) {
-      if (!this.providers.includes(row.provider) || seen.has(row.provider) || !revisionPattern.test(row.rev) ||
+      if (!this.#providers.includes(row.provider) || seen.has(row.provider) || !revisionPattern.test(row.rev) ||
           !Number.isSafeInteger(row.version) || row.version < 1 || row.version > 100000 ||
           !(row.nonce instanceof Uint8Array) || !(row.tag instanceof Uint8Array) || !(row.body instanceof Uint8Array)) throw unavailable();
       seen.add(row.provider);
