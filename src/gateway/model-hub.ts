@@ -349,9 +349,16 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     // The issuer hint only describes this caller. The key routes independently
     // check current authority and exact aliases, including at the actual write.
     if (req.get('X-Sigilrail-Onboarding') === '1') {
+      // Only a transport hint on the already-authorized caller projection.
+      // Never suggest switching an ordinary caller to the SDK's delegated identity path.
+      const stream = sdkCatalog && sdkHandlers && settings()?.openaiResponsesStreaming === true &&
+        !req.get('x-api-key') && /^Bearer[ ]+(?!sk-si-)[^ ]/i.test(req.get('Authorization') ?? '');
       return void res.json({
         ...(canManageKeys(req) ? { canPrepareKey: true } : {}),
-        models: models.map(row => ({ ...row, catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual' })),
+        models: models.map(row => ({
+          ...row, catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual',
+          ...(stream && row.provider === 'openai' ? { responsesStreaming: true } : {}),
+        })),
       });
     }
     res.json({ models });

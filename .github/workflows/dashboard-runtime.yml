@@ -86,6 +86,9 @@ jobs:
       - name: Browser provider onboarding and durable SI Key lifecycle across Gateway restarts
         if: matrix.os == 'ubuntu-latest' && matrix.browser == 'chromium'
         run: node scripts/omnigate/provider-restart-acceptance.mjs .dashboard-browser/node_modules/playwright/index.mjs
+      - name: Stream a single OpenAI text response in the local Playground (loopback only)
+        if: matrix.os == 'ubuntu-latest' && matrix.browser == 'chromium'
+        run: node scripts/omnigate/playground-stream-smoke.mjs .dashboard-browser/node_modules/playwright/index.mjs
       - name: Install private npm tarball and validate the same browser contract
         if: matrix.browser == 'chromium'
         run: |

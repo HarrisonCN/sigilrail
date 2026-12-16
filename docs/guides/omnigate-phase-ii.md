@@ -106,7 +106,28 @@ opt-ins above and an existing authorized OpenAI connection, then restart.
 Omission keeps streaming disabled. This enables a response format for current
 authorized model callers, including scoped SI keys; it is not a new identity
 or per-key grant. The Feature Control page reports the deployment state for
-OpenAI connections. There is no generic streaming switch or Playground here.
+OpenAI connections. There is no generic streaming switch.
+
+**Dashboard → Model Hub → Text playground:** on the direct local Gateway,
+select an authorized OpenAI alias and choose **Stream once**. This sends one
+potentially chargeable request using the current named Gateway credential.
+It neither issues nor uses a delegated SI key. Ordinary **Send to provider**
+stays non-streaming. The extra button requires a supported browser and a
+positive per-row transport hint from the existing caller-only onboarding
+projection. The hint is not a provider health, pricing or permission check.
+The SDK route independently rechecks authorization at request time.
+
+Text is provisional until the Gateway's matching completion **and** a clean
+end of the HTTP body. The browser checks the attempt ID, model alias,
+event sequence and final text. It reads at most 768 KiB of event data in
+2,056 or fewer frames (64 KiB per frame) with at most 32 KiB of JSON-escaped
+answer text. **Stop waiting**, leaving the view or changing accounts stops
+local consumption. It cannot retract an upstream request. There is no
+reconnection, retry or fallback. A broken response can leave partial text
+and unknown usage even if the server has already observed an outcome.
+The model alias is not evidence of the provider's actual model. This surface
+uses the existing SDK usage observation; the browser adds no ledger entry.
+The public demo never offers this operation.
 
 Only `POST /v1/responses` accepts this strict subset: a configured
 `openai/<model>`, one nonblank UTF-8 string `input` (8 KiB), `stream:true` and
@@ -177,8 +198,9 @@ stream helper's final text and an explicit truncated-stream failure.
 | Official Python and JavaScript SDKs | Tested with JS 7.74.0 and Python 3.68.0 for list, Chat, Responses and ambiguous outcome in a local fixture, single-turn and bounded OpenAI dialogue |
 | Cherry Studio, Chatbox, Open WebUI, LobeChat, NextChat, Cline and Roo Code | Unverified, not listed as compatible |
 | `sk-si-` issuance, rotation and scoped export | See the separately optional [local issuer](universal-model-keys.md); no remote Public Base URL |
-| OpenAI Responses stream | Single-turn text preview, controlled SDK fixtures only |
-| Chat streaming, other providers, Playground streaming, budget settlement, strict execution and remote client qualification | Pending |
+| OpenAI Responses stream | Single-turn text preview, controlled SDK and local Chromium fixtures only |
+| Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
+| Chat streaming, other providers’ streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed
 official OpenAI SDKs and
