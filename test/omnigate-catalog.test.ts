@@ -25,6 +25,36 @@ describe('OMNIGATE SDK-compatible read-only catalog', () => {
     return local(url, {headers:{...(key ? { Authorization:'Bearer '+key } : {}), ...extra}});
   }
 
+  it('only advertises the optional stream on exact OpenAI onboarding rows for a current named caller',async()=>{
+    const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('No upstream is expected'));
+    const flag = {'X-Sigilrail-Onboarding':'1'};
+    const configured = {...hub,openai:{...hub.openai!,clientIds:['key:a','key:reserved']},openaiCompatibleInference:true as const};
+    const disabled = await start({modelHub:configured});
+    const old = await (await get(disabled+'/api/v1/ai/models',keyA,flag)).json();
+    expect(JSON.stringify(old)).not.toContain('responsesStreaming');
+    await gateway!.stop();
+    const reserved = 'sk-si-test-reserved-principal';
+    const url = await start({modelHub:{...configured,openaiResponsesStreaming:true},
+      auth:{...auth,apiKeys:[...auth.apiKeys,{name:'reserved',key:reserved}]}});
+    const path = url+'/api/v1/ai/models';
+    const active = await get(path,keyA,flag);
+    expect(active.status).toBe(200);
+    expect(active.headers.get('cache-control')).toBe('no-store');
+    expect(active.headers.get('vary')).toContain('X-Sigilrail-Onboarding');
+    const result = await active.json();
+    expect(result).toEqual({models:old.models.map((row:{provider:string})=>row.provider==='openai'
+      ? {...row,responsesStreaming:true} : row)});
+    expect(result.models.filter((row:{responsesStreaming?:boolean})=>row.responsesStreaming)).toHaveLength(2);
+    expect(JSON.stringify(await (await get(path,keyA)).json())).not.toContain('responsesStreaming');
+    expect(JSON.stringify(await (await get(path,keyB,flag)).json())).not.toContain('responsesStreaming');
+    const reservedRows = await get(path,reserved,flag);
+    expect(reservedRows.status).toBe(200);
+    expect(JSON.stringify(await reservedRows.json())).not.toContain('responsesStreaming');
+    expect((await get(path,undefined,flag)).status).toBe(401);
+    expect((await get(path,keyA,{...flag,Origin:'https://example.invalid'})).status).toBe(403);
+    expect(outward).not.toHaveBeenCalled();
+  });
+
   it('projects only caller-allowed aliases and retrieves encoded qualified IDs without upstream calls', async () => {
     const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('No upstream is expected'));
     const url = await start();
@@ -76,7 +106,11 @@ describe('OMNIGATE SDK-compatible read-only catalog', () => {
   });
 
   it('fails closed under incompatible governance and refuses scoped credentials', async () => {
-    const governed = await start({costs:{enabled:true}});
+    const governed = await start({
+      modelHub:{...hub,openaiCompatibleInference:true,openaiResponsesStreaming:true},
+      costs:{budgets:[{name:'fixture',period:'day',limit:1,action:'block'}]},
+    });
+    expect((await get(governed+'/api/v1/ai/models',keyA,{'X-Sigilrail-Onboarding':'1'})).status).toBe(404);
     expect((await get(governed+'/v1/models',keyA)).status).toBe(404);
     await gateway!.stop();
     const scoped = await start({auth:{strategy:'api-key',apiKeys:[

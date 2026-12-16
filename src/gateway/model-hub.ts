@@ -349,9 +349,16 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     // The issuer hint only describes this caller. The key routes independently
     // check current authority and exact aliases, including at the actual write.
     if (req.get('X-Sigilrail-Onboarding') === '1') {
+      // Only a transport hint on the already-authorized caller projection.
+      // Never suggest switching an ordinary caller to the SDK's delegated identity path.
+      const stream = sdkCatalog && sdkHandlers && settings()?.openaiResponsesStreaming === true &&
+        !req.get('x-api-key') && /^Bearer[ ]+(?!sk-si-)[^ ]/i.test(req.get('Authorization') ?? '');
       return void res.json({
         ...(canManageKeys(req) ? { canPrepareKey: true } : {}),
-        models: models.map(row => ({ ...row, catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual' })),
+        models: models.map(row => ({
+          ...row, catalog: hasModelDiscovery(row.provider) ? 'provider' : 'manual',
+          ...(stream && row.provider === 'openai' ? { responsesStreaming: true } : {}),
+        })),
       });
     }
     res.json({ models });
@@ -555,11 +562,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (res.destroyed) return;
       if (result.status !== 'listed' || timeout.aborted) {
         const reason = timeout.aborted ? 'deadline-exceeded' : result.status === 'unavailable' ? result.reason : 'provider-unavailable';
-        if (selected.expected === undefined) {
-          return failedDiscovery(res,reason,selected.provider === 'openai' && !selected.connection.credentialSource);
-        }
-        // Recheck negative observations too: a rejection for a superseded key
-        // is not a diagnosis of the replacement.
+        // Even callers without a manager revision must pass the same final
+        // access and slot checks. A rejection cannot diagnose a replacement.
         discoveryDrafts.set(res,{binding,rejection:reason});
         return next();
       }
@@ -578,7 +582,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
           return changedSlot(res);
         }
       } catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
-      if ('rejection' in snapshot) return failedDiscovery(res,snapshot.rejection);
+      if ('rejection' in snapshot) {
+        return failedDiscovery(res,snapshot.rejection,selected.provider === 'openai' && !selected.connection.credentialSource);
+      }
       discovery.set(selected.provider, snapshot);
       emitOpsEvent({ kind: 'audit', severity: 'info', source: 'model-hub',
         subject: selected.provider, detail: 'Provider metadata catalog refreshed' });

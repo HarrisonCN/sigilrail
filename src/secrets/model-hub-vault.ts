@@ -1,44 +1,19 @@
-import { createCipheriv, createDecipheriv, createHmac, createSecretKey, hkdfSync, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
+import type { SqliteDatabase } from '../monitor/audit.js';
 import { modelProviderIds, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
-import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
+import { openModelHubDatabase } from './model-hub-database.js';
+import { importVaultKeys } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 import { EnvProvider } from './index.js';
 
 const ddl = 'CREATE TABLE vault (provider TEXT PRIMARY KEY, rev TEXT NOT NULL, version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 100000), nonce BLOB NOT NULL CHECK(length(nonce)=12), tag BLOB NOT NULL CHECK(length(tag)=16), body BLOB NOT NULL CHECK(length(body)<=512)) STRICT';
 const integrityDdl = 'CREATE TABLE vault_integrity (id INTEGER PRIMARY KEY CHECK(id=1), seal BLOB NOT NULL CHECK(length(seal)=32)) STRICT';
 const unavailable = () => new Error('Model Hub encrypted credential store unavailable');
-const limit = 128 * 1024;
 const revisionPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 type Row = { provider: ModelProviderId; rev: string; version: number; nonce: Uint8Array; tag: Uint8Array; body: Uint8Array };
 type Slot = { secret?: string; revision: string; version: number };
 type Options = Extract<NonNullable<ModelHubConfig['credentialManagement']>, {mode:'encrypted-local'}>;
-
-function openDatabase(path: string, create: boolean) {
-  const sqlite = loadSqlite();
-  if (!sqlite) throw unavailable();
-  const file = databasePath(path, create), identity = lstatSync(file);
-  const check = () => {
-    const current = lstatSync(databasePath(file, false));
-    if (identity.ino !== current.ino || identity.dev !== current.dev || current.size > limit) throw unavailable();
-  };
-  check();
-  const db = new sqlite.DatabaseSync(file);
-  try {
-    requireRollbackJournal(db);
-    db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = EXTRA; PRAGMA busy_timeout = 150; PRAGMA locking_mode = EXCLUSIVE');
-    const pageSize = Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
-    if (!Number.isSafeInteger(pageSize) || pageSize < 512 || pageSize > 65536) throw unavailable();
-    db.exec('PRAGMA max_page_count = ' + Math.floor(limit / pageSize));
-    return {db, file, check};
-  } catch {
-    db.close();
-    throw unavailable();
-  }
-}
 
 /** Explicit, deployment-owned slots in one local POSIX store, not a tenant or arbitrary connection service. */
 export class EncryptedModelHubCredentials implements ProviderCredentialStore {
@@ -59,46 +34,26 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     const options = hub.credentialManagement;
     const providers = modelProviderIds.filter(id => hub[id]?.credentialSource === 'managed-encrypted');
     if (options?.mode !== 'encrypted-local' || !providers.length) throw unavailable();
-    let db: SqliteDatabase | undefined;
     try {
       const encoded = await new EnvProvider('model-hub-vault').read(options.masterKeyEnv);
-      if (!/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw unavailable();
-      const bytes = Buffer.from(encoded, 'base64url');
-      if (bytes.length !== 32 || bytes.toString('base64url') !== encoded) {
-        bytes.fill(0);
-        throw unavailable();
-      }
-      const derive = (purpose: string) => {
-        const derived = Buffer.from(hkdfSync('sha256', bytes, options.storeId, 'sigilrail:model-hub:vault:v1:' + purpose, 32));
-        try { return createSecretKey(derived); } finally { derived.fill(0); }
-      };
-      let key, integrityKey;
-      try { key = derive('encryption'); integrityKey = derive('integrity'); }
-      finally { bytes.fill(0); }
-      const opened = openDatabase(options.file, initialize);
-      db = opened.db;
-      const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, opened.check);
-      // A single gateway owns this private SQLite file. Acquire the lock before checking
-      // its schema and retain it across transactions (SQLite exclusive locking mode).
-      store.#transaction(() => {
-        if (initialize) {
-          db!.exec(ddl + '; ' + integrityDdl);
-          const insert = db!.prepare('INSERT INTO vault VALUES (?, ?, ?, ?, ?, ?)');
-          for (const id of providers) {
-            const row = store.#seal(id, 1, undefined);
-            insert.run(row.provider, row.rev, row.version, row.nonce, row.tag, row.body);
+      const {key, integrityKey} = importVaultKeys(encoded, options.storeId);
+      return openModelHubDatabase('provider-vault', options.file, initialize, unavailable, (db, check) => {
+        const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, check);
+        store.#transaction(() => {
+          if (initialize) {
+            db.exec(ddl + '; ' + integrityDdl);
+            const insert = db.prepare('INSERT INTO vault VALUES (?, ?, ?, ?, ?, ?)');
+            for (const id of providers) {
+              const row = store.#seal(id, 1, undefined);
+              insert.run(row.provider, row.rev, row.version, row.nonce, row.tag, row.body);
+            }
+            db.prepare('INSERT INTO vault_integrity VALUES (1, ?)').run(store.#integrity(store.#rows()));
           }
-          db!.prepare('INSERT INTO vault_integrity VALUES (1, ?)').run(store.#integrity(store.#rows()));
-        }
-        store.#readAll();
+          store.#readAll();
+        });
+        return store;
       });
-      if (initialize) {
-        const directory = openSync(dirname(opened.file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-        try { fsyncSync(directory); } finally { closeSync(directory); }
-      }
-      return store;
     } catch {
-      db?.close();
       throw unavailable();
     }
   }

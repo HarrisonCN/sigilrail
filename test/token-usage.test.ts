@@ -113,12 +113,68 @@ describe('Token Intelligence',()=>{
     expect((await (await read('ops-test','/token-usage?format=csv')).text())).toContain('key:bob');
     expect((await (await read('ops-test')).json()).events).toBe(3);
   });
-  it('observes an actual MCP upstream result once across a gateway cache hit, without persisting payload text',async()=>{
+  function meterFixture() {
     dir=mkdtempSync(join(tmpdir(),'sigilrail-token-'));
     const fixture=join(dir,'mcp.cjs');
     writeFileSync(fixture,`
 const rl=require('node:readline').createInterface({input:process.stdin});
 rl.on('line',l=>{const r=JSON.parse(l);if(r.id===undefined)return;const result=r.method==='initialize'?{protocolVersion:r.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'usage-test',version:'1'}}:r.method==='tools/list'?{tools:[{name:'meter',inputSchema:{type:'object'},annotations:{readOnlyHint:true}}]}:{content:[{type:'text',text:'${secret}'}],_meta:{usage:{model:'test-model',inputTokens:10,outputTokens:4}}};console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result}));});`);
+    return fixture;
+  }
+
+  it('counts queue and retention pressure separately without counting duplicate events',()=>{
+    const ledger=new TokenUsageLedger({enabled:true,maxEvents:64},undefined,Date.now,undefined,true);
+    const attempt={
+      attemptId:'9a4f0e03-eb45-4f4e-9fd8-12bb1d28d8d1', gatewayIdentity:'key:ops', provider:'openai',
+      requestedModel:'test-model',actualModel:null,invocationSurface:'sdk' as const,durationMs:3,status:'unknown' as const,
+    };
+    try {
+      ledger.observeModelHub(attempt);
+      ledger.observeModelHub(attempt);
+      ledger.observeModelHub({...attempt,status:'timeout'});
+      for(let i=0;i<254;i++) ledger.observe({server:'one',agent:'key:alice'},
+        {success:true,durationMs:1,result:{usage:{inputTokens:1}}});
+      ledger.observeModelHub({...attempt,attemptId:'02c8dc0c-a160-41d9-b19f-425f21379607'});
+      expect(ledger.localDropped).toBe(2);
+      expect(ledger.localDropReasons).toEqual({queueFull:2,storeFull:0,writeFailure:0,other:0});
+    } finally { ledger.close(); }
+    // Of the 256 queued, 64 retained, one exact duplicate and one conflict.
+    expect(ledger.localDropReasons).toEqual({queueFull:2,storeFull:190,writeFailure:0,other:1});
+    expect(ledger.localDropped).toBe(193);
+  });
+
+  it('reports a lost MCP observation to the operator without blocking the call on a SQLite writer',async()=>{
+    const fixture=meterFixture();
+    const sqlitePath=join(dir!,'ledger.db');
+    const url=await start({tokenIntelligence:{enabled:true,sqlitePath},
+      servers:[{id:'one',name:'one',transport:'stdio',command:process.execPath,args:[fixture]}]});
+    const call=()=>fetch(url+'/tools/call',{method:'POST',headers:headers('alpha-test'),
+      body:JSON.stringify({tool:'meter',server:'one',arguments:{}})});
+    const summary=async(key='ops-test',query='')=>{
+      const response=await fetch(url+'/token-usage/summary'+query,{headers:headers(key)});
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const writer=new (loadSqlite()!.DatabaseSync)(sqlitePath);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      expect((await call()).status).toBe(200);
+      const lost=await summary();
+      expect(lost).toMatchObject({events:0,localDropped:1,totals:{totalTokens:null}});
+      expect(lost.localDropReasons).toEqual({queueFull:0,storeFull:0,writeFailure:1,other:0});
+      expect(JSON.stringify(lost)).not.toContain(sqlitePath);
+    } finally { writer.close(); }
+    expect((await call()).status).toBe(200);
+    expect(await summary()).toMatchObject({events:1,localDropped:1,localDropReasons:{writeFailure:1},totals:{totalTokens:14}});
+    for(const scoped of [await summary('alpha-test'),await summary('ops-test','?tenant=alpha'),
+      await summary('ops-test','?siKeyId=9a4f0e03-eb45-4f4e-9fd8-12bb1d28d8d1')]){
+      expect(scoped).not.toHaveProperty('localDropped');
+      expect(scoped).not.toHaveProperty('localDropReasons');
+    }
+  });
+
+  it('observes an actual MCP upstream result once across a gateway cache hit, without persisting payload text',async()=>{
+    const fixture=meterFixture();
     const url=await start({tokenIntelligence:{enabled:true},servers:[{id:'one',name:'one',transport:'stdio',command:process.execPath,args:[fixture]}],
       cache:{rules:[{tools:['one/meter'],ttlSeconds:30}]},
       agentIdentity:{signingKey:'fixture-only-agent-key-32-chars-minimum',agents:[
