@@ -1,15 +1,12 @@
 import { createHmac, createSecretKey, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { z } from 'zod';
 import { hashApiKey } from '../auth/middleware.js';
-import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
+import type { SqliteDatabase } from '../monitor/audit.js';
 import type { ModelHubConfig } from '../providers/model-hub-config.js';
-import { databasePath, requireRollbackJournal } from '../security/durable-trust.js';
+import { openModelHubDatabase } from './model-hub-database.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
-const diskBudget = 192 * 1024;
 const snapshotBudget = 64 * 1024;
 const maxKeys = 64;
 const ddl = 'CREATE TABLE model_keys (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, mac BLOB NOT NULL CHECK(length(mac)=32)) STRICT';
@@ -54,21 +51,7 @@ export class UniversalModelKeys {
     if (raw.length !== 32 || raw.toString('base64url') !== encoded) { raw.fill(0); throw unavailable(); }
     const key = createSecretKey(raw);
     raw.fill(0);
-    const sqlite = loadSqlite();
-    if (!sqlite) throw unavailable();
-    const file = databasePath(options.file,initialize), identity = lstatSync(file);
-    const check = () => {
-      const current = lstatSync(databasePath(file,false));
-      if (current.dev!==identity.dev || current.ino!==identity.ino || current.size>diskBudget) throw unavailable();
-    };
-    check();
-    const db = new sqlite.DatabaseSync(file);
-    try {
-      requireRollbackJournal(db);
-      db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = EXTRA; PRAGMA busy_timeout = 150; PRAGMA locking_mode = EXCLUSIVE');
-      const pageSize = Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
-      if (!Number.isSafeInteger(pageSize) || pageSize<512 || pageSize>65536) throw unavailable();
-      db.exec('PRAGMA max_page_count = '+Math.floor(diskBudget/pageSize));
+    return openModelHubDatabase('universal-keys', options.file, initialize, unavailable, (db, check) => {
       const store = new UniversalModelKeys(options,db,key,check);
       store.#transaction(() => {
         if (initialize) {
@@ -77,12 +60,8 @@ export class UniversalModelKeys {
         }
         store.#read();
       });
-      if (initialize) {
-        const fd = openSync(dirname(file),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
-        try { fsyncSync(fd); } finally { closeSync(fd); }
-      }
       return store;
-    } catch { db.close(); throw unavailable(); }
+    });
   }
 
   #mac(body: string) {
