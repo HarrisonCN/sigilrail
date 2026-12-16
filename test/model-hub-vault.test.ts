@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +42,68 @@ describe.skipIf(!available)('encrypted Model Hub credential store', () => {
     const modelHub = ModelHubSchema.parse({...hub, universalKeys, openaiCompatibleCatalog:true, openaiCompatibleInference:true});
     return {dir, master, integrity, modelHub, universalKeys, cleanup};
   }
+
+  it('rejects invalid and noncanonical roots before creating either database', async () => {
+    const {dir, modelHub, universalKeys, cleanup} = pairedFixture();
+    try {
+      // B has nonzero unused bits; a permissive decoder returns the same
+      // 32 bytes as for the all-A encoding, even though the spelling differs.
+      const alias = 'A'.repeat(42)+'B';
+      expect(Buffer.from(alias,'base64url').toString('base64url')).toBe('A'.repeat(43));
+      for (const invalid of [undefined, '', alias, 'A'.repeat(43)+'=', 'A'.repeat(42)+'+']) {
+        vi.stubEnv(masterKeyEnv, invalid);
+        vi.stubEnv(integrityKeyEnv, invalid);
+        await expect(EncryptedModelHubCredentials.open(modelHub, true)).rejects.toThrow(/^Model Hub encrypted credential store unavailable$/);
+        expect(() => UniversalModelKeys.open(universalKeys, true)).toThrow(/^Universal model key store unavailable$/);
+        expect(readdirSync(dir)).toEqual([]);
+      }
+    } finally { cleanup(); }
+  });
+
+  it('preserves both v1 vault key derivations and the unmodified SI integrity key on disk', async () => {
+    const {master, integrity, modelHub, universalKeys, cleanup} = pairedFixture();
+    const options = modelHub.credentialManagement!;
+    if (options.mode !== 'encrypted-local') throw new Error('Expected persisted fixture');
+    try {
+      const vault = await EncryptedModelHubCredentials.open(modelHub, true);
+      try { vault.replace('openai', vault.status('openai').revision, providerKey); }
+      finally { vault.clear(); }
+      const keys = UniversalModelKeys.open(universalKeys, true);
+      try {
+        keys.issue('key:caller', hashApiKey(callerKey), {models:['openai/test-model'],rpm:1,concurrency:1}, Date.now()+60_000);
+      } finally { keys.clear(); }
+
+      // Check the persisted records independently of the production readers.
+      const derive = (purpose:string) => hkdfSync('sha256', Buffer.from(master,'base64url'),
+        options.storeId, 'sigilrail:model-hub:vault:v1:'+purpose, 32);
+      const db = new (loadSqlite()!.DatabaseSync)(options.file);
+      try {
+        const mac = createHmac('sha256', derive('integrity'));
+        const rows = db.prepare('SELECT * FROM vault ORDER BY provider').all();
+        expect(rows.map(row=>row.provider)).toEqual(['anthropic','openai']);
+        for (const row of rows) {
+          const aad = Buffer.from(JSON.stringify(['sigilrail:model-hub:vault',1,options.storeId,'fixture',1,
+            ['openai','anthropic'],row.provider,row.provider+':default',row.rev,row.version]));
+          const body = row.body as Uint8Array, nonce = row.nonce as Uint8Array, tag = row.tag as Uint8Array;
+          const size = Buffer.alloc(2);
+          size.writeUInt16BE(body.length);
+          mac.update(aad).update(nonce).update(tag).update(size).update(body);
+          const decipher = createDecipheriv('aes-256-gcm', derive('encryption'), nonce);
+          decipher.setAAD(aad).setAuthTag(tag);
+          expect(Buffer.concat([decipher.update(body),decipher.final()]).toString()).toBe(row.provider==='openai' ? providerKey : '');
+        }
+        expect(db.prepare('SELECT seal FROM vault_integrity').all()[0]!.seal).toEqual(new Uint8Array(mac.digest()));
+      } finally { db.close(); }
+      const grants = new (loadSqlite()!.DatabaseSync)(universalKeys.file);
+      try {
+        const {body,mac} = grants.prepare('SELECT * FROM model_keys').all()[0]!;
+        const hmac = (fields:string[]) => createHmac('sha256', Buffer.from(integrity,'base64url')).update(JSON.stringify(fields)).digest();
+        expect(mac).toEqual(new Uint8Array(hmac(['sigilrail:model-keys:v1',universalKeys.storeId,body as string])));
+        expect(JSON.parse(body as string)[0].ownerBinding).toBe(
+          hmac(['sigilrail:model-key-owner:v1',universalKeys.storeId,'key:caller',hashApiKey(callerKey)]).toString('hex'));
+      } finally { grants.close(); }
+    } finally { cleanup(); }
+  });
 
   it('retains the distinct disk ceilings and checks both live file identities on every transaction', async () => {
     const {modelHub, universalKeys, cleanup} = pairedFixture();

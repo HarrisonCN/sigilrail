@@ -1,9 +1,10 @@
-import { createHmac, createSecretKey, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
 import { hashApiKey } from '../auth/middleware.js';
 import type { SqliteDatabase } from '../monitor/audit.js';
 import type { ModelHubConfig } from '../providers/model-hub-config.js';
 import { openModelHubDatabase } from './model-hub-database.js';
+import { importUniversalIntegrityKey } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
@@ -45,12 +46,9 @@ export class UniversalModelKeys {
 
   static open(options: Options, initialize = false): UniversalModelKeys {
     requireModelHubStoragePlatform('Universal Model Key store');
-    const encoded = process.env[options.integrityKeyEnv];
-    if (!encoded || !/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw unavailable();
-    const raw = Buffer.from(encoded,'base64url');
-    if (raw.length !== 32 || raw.toString('base64url') !== encoded) { raw.fill(0); throw unavailable(); }
-    const key = createSecretKey(raw);
-    raw.fill(0);
+    let key: KeyObject;
+    try { key = importUniversalIntegrityKey(process.env[options.integrityKeyEnv]); }
+    catch { throw unavailable(); }
     return openModelHubDatabase('universal-keys', options.file, initialize, unavailable, (db, check) => {
       const store = new UniversalModelKeys(options,db,key,check);
       store.#transaction(() => {

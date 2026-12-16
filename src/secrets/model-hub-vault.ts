@@ -1,8 +1,9 @@
-import { createCipheriv, createDecipheriv, createHmac, createSecretKey, hkdfSync, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
 import type { SqliteDatabase } from '../monitor/audit.js';
 import { modelProviderIds, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { openModelHubDatabase } from './model-hub-database.js';
+import { importVaultKeys } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 import { EnvProvider } from './index.js';
 
@@ -35,19 +36,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     if (options?.mode !== 'encrypted-local' || !providers.length) throw unavailable();
     try {
       const encoded = await new EnvProvider('model-hub-vault').read(options.masterKeyEnv);
-      if (!/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw unavailable();
-      const bytes = Buffer.from(encoded, 'base64url');
-      if (bytes.length !== 32 || bytes.toString('base64url') !== encoded) {
-        bytes.fill(0);
-        throw unavailable();
-      }
-      const derive = (purpose: string) => {
-        const derived = Buffer.from(hkdfSync('sha256', bytes, options.storeId, 'sigilrail:model-hub:vault:v1:' + purpose, 32));
-        try { return createSecretKey(derived); } finally { derived.fill(0); }
-      };
-      let key: KeyObject, integrityKey: KeyObject;
-      try { key = derive('encryption'); integrityKey = derive('integrity'); }
-      finally { bytes.fill(0); }
+      const {key, integrityKey} = importVaultKeys(encoded, options.storeId);
       return openModelHubDatabase('provider-vault', options.file, initialize, unavailable, (db, check) => {
         const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, check);
         store.#transaction(() => {
