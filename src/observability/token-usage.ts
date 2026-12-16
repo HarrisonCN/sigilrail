@@ -77,7 +77,7 @@ export class TokenUsageLedger {
   private queue: TokenUsageEvent[] = [];
   private drainTimer?: NodeJS.Immediate;
   private closed = false;
-  private dropped = 0;
+  private readonly drops = { queueFull: 0, storeFull: 0, writeFailure: 0, other: 0 };
   private pruning?: NodeJS.Timeout;
   private lastPrune = -Infinity;
   readonly config: z.output<typeof TokenIntelligenceSchema>;
@@ -128,9 +128,13 @@ export class TokenUsageLedger {
   }
 
   get storage(): 'sqlite'|'memory' { return this.db ? 'sqlite' : 'memory'; }
-  /** This counter is process-wide; only expose it to unrestricted operators. */
-  get localDropped(): number { return this.dropped; }
-  noteDrop(): void { this.dropped++; }
+  /** Local to this ledger lifetime, never scoped to a query or a tenant. */
+  get localDropped(): number {
+    const {queueFull,storeFull,writeFailure,other} = this.drops;
+    return queueFull + storeFull + writeFailure + other;
+  }
+  get localDropReasons() { return {...this.drops}; }
+  noteDrop(): void { this.drops.other++; }
 
   private estimated(c: Counts, model: string|null): Pick<TokenUsageEvent,'cost'|'currency'> {
     const cfg=this.pricing?.(), p=model ? modelPrice(cfg,model) : undefined;
@@ -166,7 +170,7 @@ export class TokenUsageLedger {
     const usage = obj(meta?.usage ?? meta?.['llm/usage'] ?? payload?.usage ?? obj(payload?.structuredContent)?.usage ?? (configured ? payload?.usageMetadata : undefined));
     if (!configured && !usage) return;
     const counts = cleanCounts(normalizeTokenUsage(configured?.format ?? 'mcp', usage ?? (configured?.format === 'ollama' ? payload : undefined)));
-    if (this.queue.length >= 256) { this.dropped++; return; }
+    if (this.queue.length >= 256) { this.drops.queueFull++; return; }
     const eventId = randomUUID();
     const model = label(usage?.model ?? (configured ? payload?.model ?? payload?.modelVersion : undefined));
     this.queue.push({schemaVersion:1,eventId,timestamp:this.now(),tenantId:label(input.tenant),agentId:input.agent,agentName:null,parentAgentId:label(input.parent),
@@ -184,7 +188,7 @@ export class TokenUsageLedger {
       !label(input.provider) || (input.siKeyId !== undefined && !observationId.safeParse(input.siKeyId).success)) {
       this.noteDrop(); return;
     }
-    if (this.queue.length >= 256) { this.noteDrop(); return; }
+    if (this.queue.length >= 256) { this.drops.queueFull++; return; }
     const counts = input.counts ? cleanCounts(input.counts) : unknownCounts;
     const complete = completeness(counts,input.status==='success');
     this.queue.push({
@@ -204,8 +208,15 @@ export class TokenUsageLedger {
   private drain(): void {
     this.drainTimer = undefined;
     const items = this.queue.splice(0,32);
-    try { this.dropped += this.insert(items).filter(x=>x==='full'||x==='conflict').length; }
-    catch { this.dropped += items.length; }
+    try {
+      for (const outcome of this.insert(items)) {
+        if (outcome === 'full') this.drops.storeFull++;
+        else if (outcome === 'conflict') this.noteDrop();
+      }
+    } catch {
+      // The write failed for the batch. Count observations, not exceptions.
+      this.drops.writeFailure += items.length;
+    }
     if (this.queue.length) this.drainTimer=setImmediate(()=>this.drain()).unref();
   }
 

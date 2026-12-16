@@ -1250,7 +1250,9 @@ export function createApiRouter(
       if(req.query.cursor!==undefined||req.query.limit!==undefined||req.query.format==='csv') return void res.status(400).json({error:'Use the token-usage events endpoint for pagination or CSV'});
       const s=summarizeTokens(rows,q);
       if(route==='/summary') res.json({...s,enabled:true,storage:ledger.storage,retentionDays:ledger.config.retentionDays,
-        ...(q.siKeyId===undefined && q.tenant===undefined && isOperator(req) ? {localDropped:ledger.localDropped}: {})});
+        ...(q.siKeyId===undefined && q.tenant===undefined && isOperator(req) ? {
+          localDropped:ledger.localDropped,localDropReasons:ledger.localDropReasons,
+        }: {})});
       else res.json({coverage:s.coverage,rows:route==='/timeseries'?s.buckets:s.breakdown[route.slice(1) as 'agents'|'models'|'sessions']});
       return;
     }
