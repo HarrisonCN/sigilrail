@@ -105,6 +105,109 @@ describe.skipIf(!available)('encrypted Model Hub credential store', () => {
     } finally { cleanup(); }
   });
 
+  it('rejects a changed storage generation during root resolution before initializing a file', async () => {
+    const {dir, modelHub, cleanup} = pairedFixture();
+    try {
+      const storage = modelHub.credentialManagement!;
+      if (storage.mode !== 'encrypted-local') throw new Error('Expected persisted fixture');
+      const opening = EncryptedModelHubCredentials.open(modelHub, true);
+      storage.keyVersion++;
+      await expect(opening).rejects.toThrow(/^Model Hub encrypted credential store unavailable$/);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally { cleanup(); }
+  });
+
+  it('keeps only frozen storage identities, not policy snapshots, and refuses binding drift', async () => {
+    const {modelHub, universalKeys, cleanup} = pairedFixture();
+    let vault: EncryptedModelHubCredentials | undefined, keys: UniversalModelKeys | undefined;
+    try {
+      const storage = modelHub.credentialManagement!;
+      if (storage.mode !== 'encrypted-local') throw new Error('Expected persisted fixture');
+      vault = await EncryptedModelHubCredentials.open(modelHub, true);
+      keys = UniversalModelKeys.open(universalKeys, true);
+      const {file, storeId, keyId, keyVersion} = storage;
+      expect(vault['options']).toEqual({file, storeId, keyId, keyVersion});
+      expect(keys['options']).toEqual({file:universalKeys.file, storeId:universalKeys.storeId});
+      expect(Object.isFrozen(vault['options'])).toBe(true);
+      expect(Object.isFrozen(keys['options'])).toBe(true);
+      const saved = vault.replace('openai', vault.status('openai').revision, providerKey)!;
+      const owner = 'key:caller', verifier = hashApiKey(callerKey);
+      const issued = keys.issue(owner, verifier, {models:['openai/test-model'],rpm:1,concurrency:1}, Date.now()+60_000)!;
+      const live = keys.find(issued.secret)!;
+      expect(keys.matchesIssuer(live, verifier)).toBe(true);
+      const original = {...storage};
+      for (const edit of [{file:file+'.new'}, {storeId:randomUUID()}, {keyId:'next'}, {keyVersion:2}, {masterKeyEnv:masterKeyEnv+'_NEXT'}]) {
+        Object.assign(storage, edit);
+        expect(() => vault!.status('openai')).toThrow(/^Model Hub encrypted credential store unavailable$/);
+        Object.assign(storage, original);
+      }
+      const anthropic = modelHub.anthropic;
+      delete modelHub.anthropic;
+      expect(() => vault!.status('openai')).toThrow(/^Model Hub encrypted credential store unavailable$/);
+      modelHub.anthropic = anthropic;
+      const previous = {...universalKeys};
+      for (const edit of [{file:previous.file+'.new'}, {storeId:randomUUID()}, {integrityKeyEnv:integrityKeyEnv+'_NEXT'}]) {
+        Object.assign(universalKeys, edit);
+        expect(() => keys!.list(owner)).toThrow(/^Universal model key store unavailable$/);
+        expect(keys.matchesIssuer(live, verifier)).toBe(false);
+        Object.assign(universalKeys, previous);
+      }
+      // A synchronous change during policy evaluation must not commit a rotation.
+      expect(() => keys!.rotate(owner, verifier, live.id, () => {
+        universalKeys.storeId = randomUUID();
+        return true;
+      })).toThrow(/^Universal model key store unavailable$/);
+      Object.assign(universalKeys, previous);
+      expect(keys.list(owner)).toEqual([issued.key]);
+      vault.clear();
+      keys.clear();
+      vault = await EncryptedModelHubCredentials.open(modelHub);
+      keys = UniversalModelKeys.open(universalKeys);
+      expect(vault.status('openai')).toEqual(saved);
+      expect(keys.matchesIssuer(keys.find(issued.secret)!, verifier)).toBe(true);
+    } finally { vault?.clear(); keys?.clear(); cleanup(); }
+  });
+
+  it('retains the opened store identities across Gateway reload without pinning issuer or manager authority', async () => {
+    const {modelHub, cleanup} = pairedFixture();
+    let gateway: Gateway | undefined;
+    try {
+      (await EncryptedModelHubCredentials.open(modelHub, true)).clear();
+      UniversalModelKeys.open(modelHub.universalKeys!, true).clear();
+      const config = (manager: string, caller: string) => ({
+        host:'127.0.0.1', port:0, logLevel:'error' as const, servers:[], modelHub:structuredClone(modelHub),
+        auth:{strategy:'api-key' as const, apiKeys:[
+          {name:'manager',key:hashApiKey(manager)}, {name:'caller',key:hashApiKey(caller)},
+        ]},
+      });
+      gateway = new Gateway(config(managerKey, callerKey));
+      await gateway.start();
+      const base = 'http://127.0.0.1:'+gateway.address()!.port;
+      const call = (path: string, token: string, body?: unknown) => local(base+path, {
+        method:body ? 'POST' : 'GET', headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+        body:JSON.stringify(body),
+      });
+      const grant = {models:['openai/test-model'],ttlSeconds:3600,rpm:1,concurrency:1};
+      const first = await call('/api/v1/ai/keys', callerKey, grant);
+      expect(first.status).toBe(201);
+      const {apiKey} = await first.json();
+      expect((await call('/v1/models', apiKey)).status).toBe(200);
+      const replacement = config(managerKey+'-next', callerKey+'-next');
+      await gateway.reload(replacement);
+      expect((await call('/v1/models', apiKey)).status).toBe(401);
+      expect((await call('/api/v1/ai/credentials', managerKey)).status).toBe(401);
+      expect((await call('/api/v1/ai/credentials', managerKey+'-next')).status).toBe(200);
+      const second = await call('/api/v1/ai/keys', callerKey+'-next', grant);
+      expect(second.status).toBe(201);
+      const rotated = (await second.json()).apiKey;
+      expect((await call('/v1/models', rotated)).status).toBe(200);
+      const changed = structuredClone(replacement);
+      changed.modelHub.universalKeys!.storeId = randomUUID();
+      await expect(gateway.reload(changed)).rejects.toThrow('Model Hub settings require restart');
+      expect((await call('/v1/models', rotated)).status).toBe(200);
+    } finally { await gateway?.stop(); cleanup(); }
+  });
+
   it('retains the distinct disk ceilings and checks both live file identities on every transaction', async () => {
     const {modelHub, universalKeys, cleanup} = pairedFixture();
     let vault: EncryptedModelHubCredentials | undefined, keys: UniversalModelKeys | undefined;

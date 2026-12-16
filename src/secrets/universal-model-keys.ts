@@ -8,6 +8,7 @@ import { importUniversalIntegrityKey } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
+type StoreIdentity = Readonly<Pick<Options, 'file' | 'storeId'>>;
 const snapshotBudget = 64 * 1024;
 const maxKeys = 64;
 const ddl = 'CREATE TABLE model_keys (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, mac BLOB NOT NULL CHECK(length(mac)=32)) STRICT';
@@ -41,16 +42,23 @@ const unavailable = () => new Error('Universal model key store unavailable');
 
 export class UniversalModelKeys {
   #secret: KeyObject | undefined;
-  private constructor(private readonly options: Options, private readonly db: SqliteDatabase,
-    key: KeyObject, private readonly check: () => void) { this.#secret = key; }
+  private constructor(private readonly options: StoreIdentity, private readonly db: SqliteDatabase,
+    key: KeyObject, private readonly check: () => void, private readonly bindingCurrent: () => boolean) {
+    this.#secret = key;
+  }
 
-  static open(options: Options, initialize = false): UniversalModelKeys {
+  static open(input: Options, initialize = false): UniversalModelKeys {
     requireModelHubStoragePlatform('Universal Model Key store');
+    // Bind both MAC domains to one identity. Issuer eligibility still comes
+    // from the current Gateway policy, never a copy of the original issuer list.
+    const {file, storeId, integrityKeyEnv} = input;
+    const options = Object.freeze({file, storeId});
+    const bindingCurrent = () => input.file === file && input.storeId === storeId && input.integrityKeyEnv === integrityKeyEnv;
     let key: KeyObject;
-    try { key = importUniversalIntegrityKey(process.env[options.integrityKeyEnv]); }
+    try { key = importUniversalIntegrityKey(process.env[integrityKeyEnv]); }
     catch { throw unavailable(); }
-    return openModelHubDatabase('universal-keys', options.file, initialize, unavailable, (db, check) => {
-      const store = new UniversalModelKeys(options,db,key,check);
+    return openModelHubDatabase('universal-keys', file, initialize, unavailable, (db, check) => {
+      const store = new UniversalModelKeys(options,db,key,check,bindingCurrent);
       store.#transaction(() => {
         if (initialize) {
           db.exec(ddl);
@@ -72,7 +80,7 @@ export class UniversalModelKeys {
   }
 
   matchesIssuer(key:AuthenticatedModelKey, verifier:string): boolean {
-    return timingSafeEqual(Buffer.from(key.ownerBinding,'ascii'),Buffer.from(this.#owner(key.owner,verifier),'ascii'));
+    return this.bindingCurrent() && timingSafeEqual(Buffer.from(key.ownerBinding,'ascii'),Buffer.from(this.#owner(key.owner,verifier),'ascii'));
   }
 
   #read(): Row[] {
@@ -92,11 +100,13 @@ export class UniversalModelKeys {
   }
 
   #transaction<T>(action:()=>T): T {
-    if (!this.#secret) throw unavailable();
+    if (!this.#secret || !this.bindingCurrent()) throw unavailable();
     this.check();
     this.db.exec('BEGIN EXCLUSIVE');
     try {
       const result = action();
+      // Rotation and resume can consult a synchronous caller policy.
+      if (!this.bindingCurrent()) throw unavailable();
       this.db.exec('COMMIT');
       return result;
     } catch {
