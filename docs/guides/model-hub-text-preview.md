@@ -317,8 +317,11 @@ or removed slot returns `409 discovery-context-changed` without using the
 replacement credential. The Gateway rechecks pending provider results before
 returning them. A revision-matched manager view of a listed or manual catalog
 also includes a manager-specific, opaque `catalogViewId` for page continuity. This identifier
-changes on a new snapshot, credential revision, Gateway config replacement
-or restart. It is not accepted as a credential, permission or freshness proof.
+changes on a new snapshot, credential revision, Gateway config replacement,
+runtime server generation change or restart. A harmless reload can preserve
+a completed observation after the usual access and binding checks, never its
+earlier view ID or an unfinished sync. The ID is not a credential, permission
+or freshness proof.
 Unpinned clients retain the original response shapes. For these clients too,
 the Gateway rechecks authorization and the credential binding before returning
 a provider rejection. If the binding changed while the request was in flight,
@@ -361,13 +364,57 @@ catalog failures are sanitized; `payment-required` is an HTTP status, not
 verification of account balance.
 
 Refreshes never follow redirects, forward provider messages, automatically
-retry, or build a destination from request input. They share the preview's
-existing attempt budget: one discovery refresh at a time, at most three pages
-(Anthropic/Gemini), at most five seconds total, 256 KiB per response, and at
-most 2,048 rows. Each page consumes its own outbound attempt. A bounded stop
-reports a partial list, not proof of absence. Provider capabilities, entitlement
-and pricing are not inferred, and discovery never changes `GET /api/v1/ai/models`,
-SDK aliases or the dispatch authorization decision.
+retry, or build a destination from request input. [Anthropic](https://platform.claude.com/docs/en/api/models/list)
+uses `has_more` and the final returned ID as `after_id`;
+[Gemini](https://aistudio.google.com/api-reference/models/list-models)
+uses `nextPageToken` as a query value on the same endpoint. Both request up
+to 100 rows per page. A sync reports `complete: true` only after a successful
+terminal page with no suppressed IDs. Duplicate IDs do not inflate totals.
+Completeness describes the listing, not a simultaneous snapshot of the account.
+Provider capabilities, entitlement and pricing are not inferred. Neither a
+partial nor complete result changes `GET /api/v1/ai/models`, SDK aliases, SI
+Key grants or the dispatch authorization decision.
+
+### Continuing a paged manager refresh (API)
+
+A managed Gemini or Anthropic slot supports these explicit, local steps:
+
+1. POST the existing discovery route with the saved credential revision header.
+   If a bounded batch ended early, a `listed` response with `complete: false`
+   may include a random `continuationId`. A pinned GET by the same manager
+   can read it too. Local GET `offset` and `limit` never contact a provider.
+2. To continue, POST again with the **same** manager credential and
+   `X-Sigilrail-Credential-Revision`, adding
+   `X-Sigilrail-Discovery-Continuation: <continuationId>`. No body or query.
+   This ID is neither a vendor cursor nor a permission. A successful step
+   replaces the view. Use only its latest continuation ID. Without that
+   header a POST starts over. Callers and unpinned refreshes cannot resume.
+3. A local `429 model-hub-capacity` before dispatch does not consume a step.
+   Wait for capacity; the ID remains usable only while the original snapshot
+   is current. A stale step, changed generation, credential replacement or
+   wrong manager cannot resume the sync. A new refresh supersedes the old
+   step. Sessions are memory-only and do not survive restart.
+4. Cancel the in-flight HTTP request to stop fetching. On a vendor failure,
+   repeated cursor, timeout or disconnect, do not replay a dispatched step.
+   Check the current pinned GET before deciding whether to start again.
+   A failed sync cannot publish a verified empty list. A pinned interrupted
+   sync can report `complete: false` on a 502/504 error, with no usable rows.
+   A partial listing without a continuation is not evidence of absence.
+
+One POST uses at most four pages, five seconds (or the configured shorter
+timeout), 256 KiB per response, and 768 KiB of decoded payload in total.
+Each page consumes one **shared** outbound attempt (six per rolling minute,
+including inference). Only one refresh can publish at a time. After a
+disconnect, the aborting request still occupies a shared concurrency slot
+until its transport settles. A sync has a hard ceiling of 24 pages, 3 MiB
+and 2,048 **accepted** raw rows including duplicates. A full response budget
+must remain before each new page. The page size stays fixed across a token
+chain: one final page may be read, counted against the byte budget and
+discarded in full if accepting it would overflow the row cap. A continuation
+does not extend `discoveryCacheSeconds`: its clock starts at the **first** POST.
+The 60-second default permits at most six pages, often fewer. More than six
+needs a longer configured cache lifetime (up to 300 seconds), available
+budget and explicit continuation after rollover. There is no background job.
 
 The Gateway and browser checks use an isolated metadata HTTP fixture. They
 verify credential isolation, saving, listing, search and pagination, denial of

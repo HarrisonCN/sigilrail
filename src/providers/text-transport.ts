@@ -8,7 +8,7 @@ export type InferenceResult =
 
 export const bodySchema = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-export async function readBoundedProviderJson(response: Response): Promise<unknown> {
+export async function readBoundedProviderJson(response: Response, onRead?: (bytes:number) => void): Promise<unknown> {
   const size = Number(response.headers.get('content-length'));
   if (!response.body || size > maxResponseBytes || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     if (response.body) await response.body.cancel().catch(() => undefined);
@@ -26,6 +26,7 @@ export async function readBoundedProviderJson(response: Response): Promise<unkno
       if (bytes > maxResponseBytes) throw new Error('Response limit exceeded');
       json += decoder.decode(part.value, { stream: true });
     }
+    onRead?.(bytes);
     return JSON.parse(json + decoder.decode()) as unknown;
   } finally {
     await reader.cancel().catch(() => undefined);

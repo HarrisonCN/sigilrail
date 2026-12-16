@@ -1,12 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
-import { discoverProviderModels } from '../src/providers/provider-model-discovery.js';
+import { beginProviderDiscovery, discoverProviderModels } from '../src/providers/provider-model-discovery.js';
 import { EncryptedModelHubCredentials } from '../src/secrets/model-hub-vault.js';
 import type { GatewayConfig } from '../src/utils/types.js';
 
@@ -140,7 +140,7 @@ describe('fixed vendor model discovery adapters', () => {
   });
 });
 
-const auth: GatewayConfig['auth'] = {
+const auth: NonNullable<GatewayConfig['auth']> = {
   strategy:'api-key',
   apiKeys:[{name:'caller',key:'model-caller-fixture'}, {name:'manager',key:'model-manager-fixture'},
     {name:'other',key:'model-other-fixture'}],
@@ -388,5 +388,260 @@ describe('Gateway catalog discovery', () => {
       });
       rmSync(dir,{recursive:true,force:true});
     }
+  });
+});
+
+describe('bounded provider sync', () => {
+  it.each([
+    {limit:'pages', rows:1, padding:0, requests:24, total:24, step:4},
+    {limit:'raw rows including duplicates', rows:100, padding:0, requests:21, total:20, step:4},
+    {limit:'decoded bytes', rows:1, padding:250*1024, requests:12, total:12, step:3},
+  ])('stops at the $limit cap without treating a missing ID as absent', async ({rows,padding,requests,total,step}) => {
+    const state = beginProviderDiscovery('gemini');
+    let pages = 0;
+    vi.spyOn(globalThis,'fetch').mockImplementation(async () => {
+      const i = ++pages;
+      return json({models:Array(rows).fill({name:'models/item-'+i}),nextPageToken:'next-'+i,pad:'x'.repeat(padding)});
+    });
+    const read = () => discoverProviderModels('gemini',secret,new AbortController().signal,()=>true,state);
+    for (let n=0; n<requests; n+=step) {
+      const batch = await read();
+      expect(batch).toMatchObject({status:'listed',complete:false});
+      expect(pages).toBe(Math.min(n+step,requests));
+    }
+    expect(state.entries).toBe(total * rows);
+    expect(state.models.size).toBe(total);
+    expect(state.cursor).toBe('');
+    expect(await read()).toEqual({status:'unavailable',reason:'invalid-response'});
+    expect(pages).toBe(requests);
+  });
+
+  it('does not request another page after cancellation or disclose an incomplete result',async () => {
+    const controller = new AbortController();
+    const fetch = vi.spyOn(globalThis,'fetch').mockImplementation(async () => {
+      controller.abort();
+      return json({models:[{name:'models/first'}],nextPageToken:'second'});
+    });
+    const next = vi.fn(()=>true);
+    expect(await discoverProviderModels('gemini',secret,controller.signal,next))
+      .toEqual({status:'unavailable',reason:'transport-unavailable'});
+    expect(next).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Exercise the real Gateway and HTTP stack. Only redirect the fixed vendor destination
+  // to a local fixture; no real account, inference, or dynamic destination is involved.
+  const secondManager = 'model-second-manager-fixture';
+  async function setup(provider:'gemini'|'anthropic', onPage:(i:number) => Promise<void>|void = ()=>{},
+    catalog?:GatewayConfig['catalog']) {
+    const config:GatewayConfig = {host:'127.0.0.1',port:0,servers:[],logLevel:'error',catalog,
+      auth:{...auth,apiKeys:[...auth.apiKeys!,{name:'second',key:secondManager}]},
+      modelHub:{
+        credentialManagement:{mode:'memory',managerClientIds:['key:manager','key:second']},
+        [provider]:{credentialSource:'managed-memory',models:['item-1'],clientIds:['key:caller'],timeoutMs:1500,discoveryCacheSeconds:120},
+      },
+    };
+    const gateway = new Gateway(config);
+    let count = 0;
+    let mode:'normal'|'repeat'|'limited'|'timeout'|'terminal' = 'normal';
+    const token = (n:number) => 'opaque+/=?'+n;
+    const gemini = provider === 'gemini';
+    const origin = gemini ? 'https://generativelanguage.googleapis.com' : 'https://api.anthropic.com';
+    const path = gemini ? '/v1beta/models' : '/v1/models';
+    const fixture = createServer((req,res)=>{
+      const i = ++count;
+      const expected = gemini ? '?pageSize=100'+(i===1?'':'&pageToken='+encodeURIComponent(token(i-1)))
+        : '?limit=100'+(i===1?'':'&after_id=item-'+(i-1));
+      if (req.method!=='GET' || req.url!==path+expected || req.headers[gemini?'x-goog-api-key':'x-api-key']!==secret ||
+          req.headers['x-sigilrail-credential-revision'] || req.headers['x-sigilrail-discovery-continuation']) {
+        res.writeHead(400).end(); return;
+      }
+      Promise.resolve(onPage(i)).then(()=>{
+        if (mode==='limited') { res.writeHead(429).end(); return; }
+        if (mode==='timeout') return;
+        const id = 'item-'+i;
+        const data = gemini ? {models:[{name:'models/item-1'},{name:'models/'+id}],
+          ...(i<7 && mode!=='terminal' ? {nextPageToken:token(mode==='repeat'?1:i)} : {})}
+          : {data:[{type:'model',id:'item-1'},{type:'model',id}],has_more:i<7,last_id:id};
+        res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(data));
+      },()=>res.writeHead(500).end());
+    });
+    const close = async () => {
+      await gateway.stop();
+      fixture.closeAllConnections();
+      await new Promise<void>(resolve => fixture.close(()=>resolve()));
+    };
+    try {
+      await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+      vi.spyOn(globalThis,'fetch').mockImplementation((target,options)=>{
+        const url = new URL(String(target));
+        if (url.origin!==origin || url.pathname!==path || options?.redirect!=='manual') throw Error('Unexpected request');
+        return realFetch('http://127.0.0.1:'+(fixture.address() as AddressInfo).port+path+url.search,options);
+      });
+      await gateway.start();
+      const base = 'http://127.0.0.1:'+gateway.address()!.port+'/api/v1/ai';
+      const endpoint = base+'/models/discovery/'+provider;
+      const save = async (expectedRevision:string) => {
+        const response = await realFetch(base+'/credentials/'+provider,
+          {method:'PUT',headers:headers(),body:JSON.stringify({secret,expectedRevision})});
+        expect(response.status).toBe(200);
+        return (await response.json()).revision as string;
+      };
+      const {credentials:[slot]} = await (await realFetch(base+'/credentials',{headers:headers()})).json();
+      const revision = await save(slot.revision);
+      const request = (continuation?:string,actor?:string,rev:string|null=revision,method='POST',signal?:AbortSignal) =>
+        realFetch(endpoint,{method,signal,headers:{...headers(actor),...(rev?{'X-Sigilrail-Credential-Revision':rev}:{}),
+          ...(continuation?{'X-Sigilrail-Discovery-Continuation':continuation}:{})}});
+      return {gateway,base,request,close,save,revision,count:()=>count,respond:(value:typeof mode)=>{mode=value;},
+        reload:()=>gateway.reload({...config,logLevel:'warn'})};
+    } catch (error) { await close(); throw error; }
+  }
+
+  it.each(['gemini','anthropic'] as const)('paginates %s across the shared six/minute budget with single-use owner-bound continuations',async provider=>{
+    const f = await setup(provider);
+    const now = performance.now.bind(performance);
+    try {
+      const page = await (await f.request()).json();
+      expect(page).toMatchObject({status:'listed',complete:false,total:4,continuationId:expect.any(String)});
+      expect(JSON.stringify(page)).not.toContain('opaque');
+      expect(page.continuationId).not.toBe(page.catalogViewId);
+      const first = page.continuationId;
+      expect((await f.request(first,secondManager)).status).toBe(409);
+      expect((await f.request(first,'model-caller-fixture')).status).toBe(403);
+      expect((await f.request(first,undefined,null)).status).toBe(403);
+      expect((await f.request('invalid-id')).status).toBe(400);
+      expect((await f.request(first,undefined,f.revision,'GET')).status).toBe(400);
+      expect(await (await f.request(undefined,secondManager,f.revision,'GET')).json()).not.toHaveProperty('continuationId');
+      const caller = await (await f.request(undefined,'model-caller-fixture',null,'GET')).json();
+      expect(caller).not.toHaveProperty('continuationId');
+      expect(caller.models).toEqual([{id:'item-1',entitlement:'unknown',verification:'listed-by-provider'}]);
+      expect(f.count()).toBe(4);
+      const attempts = await Promise.all([f.request(first),f.request(first)]);
+      expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+      const next = await attempts.find(r=>r.status===200)!.json();
+      expect(next).toMatchObject({status:'listed',complete:false,total:6,continuationId:expect.any(String)});
+      expect(next.continuationId).not.toBe(first);
+      expect(next.catalogViewId).not.toBe(page.catalogViewId);
+      expect((await f.request(next.continuationId)).status).toBe(429);
+      expect(f.count()).toBe(6);
+      // Advance the monotonic clock, not the production budget or cache configuration.
+      vi.spyOn(performance,'now').mockImplementation(()=>now()+61_000);
+      const done = await (await f.request(next.continuationId)).json();
+      expect(done).toMatchObject({status:'listed',complete:true,total:7});
+      expect(done).not.toHaveProperty('continuationId');
+      expect(done.expiresInMs).toBeLessThanOrEqual(59_000);
+      expect(done.models.filter((m:{configuredForGateway:boolean})=>m.configuredForGateway)).toEqual([
+        {id:'item-1',configuredForGateway:true,entitlement:'unknown',verification:'listed-by-provider'}]);
+      expect((await f.request(next.continuationId)).status).toBe(409);
+      const denied = await realFetch(f.base+'/inference',{method:'POST',headers:headers('model-caller-fixture'),
+        body:JSON.stringify({provider,model:'item-7',input:'must not dispatch'})});
+      expect(denied.status).toBe(403);
+      expect(f.count()).toBe(7);
+      await f.reload();
+      const rechecked = await (await f.request(undefined,undefined,f.revision,'GET')).json();
+      expect(rechecked).toMatchObject({status:'listed',complete:true,total:7});
+      expect(rechecked.catalogViewId).not.toBe(done.catalogViewId);
+      expect(f.count()).toBe(7);
+    } finally { await f.close(); }
+  });
+
+  it.each(['expiry','configuration','credential'] as const)('rejects a continuation after %s before further outbound work',async change=>{
+    const f = await setup('gemini');
+    try {
+      const {continuationId} = await (await f.request()).json();
+      let revision = f.revision;
+      if (change==='credential') revision = await f.save(revision);
+      if (change==='configuration') await f.reload();
+      if (change==='expiry') vi.spyOn(performance,'now').mockReturnValue(performance.now()+121_000);
+      expect((await f.request(continuationId,undefined,revision)).status).toBe(409);
+      expect(await (await f.request(undefined,undefined,revision,'GET')).json()).toMatchObject({status:'unchecked',models:[]});
+      expect(f.count()).toBe(4);
+    } finally { await f.close(); }
+  });
+
+  it.each(['repeat','limited','timeout'] as const)('reports an interrupted sync (%s) without publishing a false empty list',async mode=>{
+    const f = await setup('gemini');
+    try {
+      const {continuationId} = await (await f.request()).json();
+      f.respond(mode);
+      const response = await f.request(continuationId);
+      expect(response.status).toBe(mode==='timeout'?504:502);
+      expect(await response.json()).toEqual({error:'provider-discovery-unavailable',complete:false,
+        reason:mode==='limited'?'rate-limited':mode==='repeat'?'invalid-response':'deadline-exceeded'});
+      expect((await f.request(continuationId)).status).toBe(409);
+      expect(await (await f.request(undefined,undefined,f.revision,'GET')).json()).toMatchObject({status:'unchecked',models:[]});
+      expect(f.count()).toBe(5);
+    } finally { await f.close(); }
+  },10_000);
+
+  it('renews the view but keeps verified IDs when only the runtime server generation changes',async ()=>{
+    const dir = mkdtempSync(join(tmpdir(),'catalog-generation-'));
+    try {
+      const file = join(dir,'catalog.json');
+      // Commit real server-set generations without launching an upstream process.
+      writeFileSync(file, JSON.stringify([{id:'local',name:'Local',
+        template:{transport:'stdio',command:process.execPath,enabled:false}}]));
+      const f = await setup('gemini',undefined,{install:true,builtins:false,sources:[file]});
+      try {
+        f.respond('terminal');
+        const read = async () => (await f.request(undefined,undefined,f.revision,'GET')).json();
+        const original = await (await f.request()).json();
+        expect(original).toMatchObject({total:1,complete:true,catalogViewId:expect.any(String)});
+        const before = f.gateway.generation.id;
+        expect((await f.gateway.installFromCatalog('local',{})).status).toBe(201);
+        expect(f.gateway.generation.id).toBeGreaterThan(before);
+        const installed = await read();
+        expect(installed.models).toEqual(original.models);
+        expect(installed.catalogViewId).not.toBe(original.catalogViewId);
+        expect((await read()).catalogViewId).toBe(installed.catalogViewId);
+        expect(await f.gateway.uninstallCatalogServer('local')).toBe(true);
+        const removed = await read();
+        expect(removed.models).toEqual(original.models);
+        expect(new Set([original.catalogViewId,installed.catalogViewId,removed.catalogViewId]).size).toBe(3);
+        expect(f.count()).toBe(1);
+      } finally { await f.close(); }
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  });
+
+  it('does not publish an in-flight page from a different configuration generation',async ()=>{
+    let reload = async ()=>{};
+    const f = await setup('gemini',async i=>{ if (i===5) await reload(); });
+    try {
+      const {continuationId} = await (await f.request()).json();
+      reload = f.reload;
+      expect((await f.request(continuationId)).status).toBe(409);
+      expect(await (await f.request(undefined,undefined,f.revision,'GET')).json()).toMatchObject({status:'unchecked',models:[]});
+      expect(f.count()).toBe(5);
+    } finally { await f.close(); }
+  });
+
+  it('discards an in-flight continuation when the client disconnects',async ()=>{
+    const f = await setup('gemini');
+    try {
+      const {continuationId} = await (await f.request()).json();
+      f.respond('timeout');
+      const disconnect = new AbortController();
+      const request = f.request(continuationId,undefined,f.revision,'POST',disconnect.signal);
+      await vi.waitFor(()=>expect(f.count()).toBe(5));
+      disconnect.abort();
+      await expect(request).rejects.toMatchObject({name:'AbortError'});
+      expect((await f.request(continuationId)).status).toBe(409);
+      expect(await (await f.request(undefined,undefined,f.revision,'GET')).json()).toMatchObject({status:'unchecked',models:[]});
+      expect(f.count()).toBe(5);
+    } finally { await f.close(); }
+  });
+
+  it.each(['normal','limited'] as const)('rejects late continuation responses (%s) after a same-value credential replacement',async mode=>{
+    let rotate = async ()=>{};
+    const f = await setup('gemini',async i=>{ if (i===5) await rotate(); });
+    try {
+      const {continuationId} = await (await f.request()).json();
+      rotate = async ()=>{ await f.save(f.revision); };
+      f.respond(mode);
+      const stale = await f.request(continuationId);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toEqual({error:'discovery-context-changed'});
+      expect(f.count()).toBe(5);
+    } finally { await f.close(); }
   });
 });

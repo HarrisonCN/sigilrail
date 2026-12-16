@@ -205,6 +205,9 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .mc-form { margin-top:12px; }
 .mc-form input { width:100%; min-width:0; }
 .md-panel { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
+#mdSummary { flex:1 1 16rem; max-width:42rem; }
+#mdRows label { grid-template-columns:auto minmax(0,1fr); align-items:center; }
+@media (max-width:760px) { #mdContinue { min-height:44px; } }
 .md-list { margin:0; padding:0; list-style:none; max-height:18rem; overflow:auto; }
 .md-list li { padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
 .md-list small { display:block; margin-top:2px; }
@@ -676,7 +679,11 @@ tbody tr:hover { background: var(--surface-2); }
           <button id="mdRefresh" class="btn primary" type="button" disabled data-i18n="mdRefresh">Verify connection and list models</button>
           <button id="mdSearchBtn" class="btn sm" type="button" disabled data-i18n="mdFind">Search cached catalog</button>
         </div>
-        <p id="mdState" class="mh-state muted" role="status" aria-live="polite"></p>
+        <p id="mdState" class="mh-state muted" role="status" aria-live="polite" tabindex="-1"></p>
+        <div class="row" id="mdSync" hidden>
+          <small id="mdSummary" class="muted" role="status"></small>
+          <button type="button" class="btn sm" id="mdContinue" data-i18n="mdContinue" aria-describedby="mdSummary" aria-controls="mdRows" disabled hidden>Continue sync</button>
+        </div>
         <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
@@ -1278,6 +1285,14 @@ const I18N = {
     mdSaved: 'Key saved. Provider metadata access has not been verified.', mdLoading: 'Checking model catalog…',
     mdListed: 'Provider catalog access verified. Inference has not been verified.',
     mdPartial: 'Provider catalog access verified. The listing is partial. Inference has not been verified.',
+    mdContinue: 'Continue sync', mdCompleteCount: 'Complete listing · Matches: {n}.',
+    mdPartialCount: 'Partial listing · Matches so far: {n}.',
+    mdNextBatch: 'Fetch another batch from the provider. A new catalog clears your selection.',
+    mdNoBatch: 'No further pages are available for this sync. Missing models may still exist.',
+    mdSyncBusy: 'Gateway busy or rate limited. Wait a minute, then search the cached catalog to check for another batch. If it expired, verify again. No automatic retries.',
+    mdSyncExpired: 'The listing expired. Verify the connection again for a current catalog.',
+    mdSyncFailed: 'The sync did not finish. Verify again to start a new listing.',
+    mcSyncChanged: 'The sync expired or the connection changed. Refresh Provider keys and check the cached catalog.',
     mdUnchecked: 'No current observation. Refresh from the provider to verify metadata access.',
     mdManual: 'Manual catalog for this connection. The provider was not contacted.',
     mdConfigured: 'Configured for the Gateway', mdDiscoveredOnly: 'Discovered only, not authorized by the Gateway',
@@ -1539,6 +1554,14 @@ const I18N = {
     mdSaved: '密钥已保存，但尚未验证供应商目录访问权限。', mdLoading: '正在检查模型目录…',
     mdListed: '已验证供应商目录访问权限，尚未验证推理调用。',
     mdPartial: '已验证供应商目录访问权限。目录不完整，尚未验证推理调用。',
+    mdContinue: '继续同步', mdCompleteCount: '目录已完整列出 · 匹配 {n} 个模型。',
+    mdPartialCount: '部分目录 · 目前匹配 {n} 个模型。',
+    mdNextBatch: '从供应商获取下一批模型。目录更新后需重新勾选。',
+    mdNoBatch: '本轮无法继续同步。未列出的模型不代表不存在。',
+    mdSyncBusy: '网关繁忙或请求受限。请稍等一分钟，再搜索缓存目录，查看能否继续同步。如已过期，请重新验证。不会自动重试。',
+    mdSyncExpired: '目录已过期，请重新验证连接并获取最新目录。',
+    mdSyncFailed: '同步未完成，请重新验证连接并获取目录。',
+    mcSyncChanged: '同步已失效或连接已变更，请刷新供应商密钥状态，再查看缓存目录。',
     mdUnchecked: '没有当前目录记录，请刷新以验证供应商目录访问权限。',
     mdManual: '此连接使用手动配置的目录，未联系供应商。',
     mdConfigured: '已在网关配置', mdDiscoveredOnly: '仅发现，未获网关授权',
@@ -3240,7 +3263,7 @@ function mcRender() {
   $('#mcRefresh').disabled = !!mc.op;
   const message = mc.status ?? ($('#mcSecret').value ? 'mcDraft' : slot?.configured ? 'mcConfigured' : 'mcEmpty');
   $('#mcState').textContent = t(message);
-  $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed','mcSlotChanged'].includes(message) ? 'warning' : 'info';
+  $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed','mcSlotChanged','mcSyncChanged'].includes(message) ? 'warning' : 'info';
   mdRender();
 }
 function mcReset() {
@@ -3334,13 +3357,13 @@ window.addEventListener('pagehide', () => { mhLeaveStream(); mhClearCheck(); mhR
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') { if (mh.dirty) mhLoad(); mcLoad(); } });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
-const md = {op:null,timer:null,view:null,changed:false,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const md = {op:null,timer:null,view:null,changed:false,interrupted:false,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
 const mdPageSize = 12;
 const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function mdReset() {
   md.op?.abort(); clearTimeout(md.timer);
   Object.assign(md,{op:null,timer:null,view:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
-  md.selected.clear();
+  md.selected.clear(); md.interrupted = false;
   $('#mdSearch').value = '';
 }
 function mdCurrent(view,op=null) {
@@ -3392,14 +3415,21 @@ function mdRender() {
   $('#mdCallerSignIn').hidden = !blocked || !slot?.configured;
   $('#mdCallerSignIn').disabled = unavailable;
   const view = md.view;
+  const listing = md.loaded && view?.until != null && !unavailable;
+  $('#mdSync').hidden = !listing;
+  $('#mdContinue').hidden = !listing || !view?.continuation;
+  $('#mdContinue').disabled = $('#mdContinue').hidden || !mdCurrent(view);
+  $('#mdSummary').textContent = !listing ? '' : view.complete ? t('mdCompleteCount',{n:view.total}) :
+    t('mdPartialCount',{n:view.total}) + ' ' + t(view.continuation ? 'mdNextBatch' : 'mdNoBatch');
   mdReview(view,blocked);
   $('#mdGrant').disabled = !!blocked || unavailable || !view?.id || !mdCurrent(view) || !md.selected.size;
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
-  const message = draft ? 'mdDraft' : mc.status==='mcSlotChanged' ? 'mdSlotChanged' :
+  const message = draft ? 'mdDraft' : ['mcSlotChanged','mcSyncChanged'].includes(mc.status) ? 'mdSlotChanged' :
     md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
     : slot?.configured ? 'mdSaved' : 'mdReady');
   $('#mdState').textContent = t(message) + (md.loaded && md.changed ? ' ' + t('mdChanged') : '') +
-    (md.loaded && !md.rows.length ? ' ' + t('mdNoMatches') : '') +
+    (md.loaded && !md.rows.length && view.complete !== false ? ' ' + t('mdNoMatches') : '') +
+    (md.interrupted ? ' ' + t('mdSyncFailed') : '') +
     (!blocked && md.loaded && !view?.id ? ' ' + t('mdUnpinned') : '');
   const rows = md.rows.map(row => {
     const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
@@ -3431,32 +3461,56 @@ function mdRender() {
   });
   $('#mdRows').replaceChildren(...rows);
 }
-async function mdLoad(refresh, offset, search) {
+const mdUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+function mdContinuation(out) {
+  if (out.continuationId === undefined) return null;
+  if (!['gemini','anthropic'].includes(out.provider) || out.status !== 'listed' || out.complete !== false ||
+      !mdUuid(out.catalogViewId) || !mdUuid(out.continuationId)) throw Error();
+  return out.continuationId;
+}
+async function mdLoad(refresh, offset, search, resume = null) {
   const slot = mc.slots.get($('#mcProvider').value);
+  const actor = getKey();
   if (!mc.visible || !slot?.configured || mc.status || mc.op || md.op || $('#mcSecret').value ||
-      window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+      window.__MCP_GATEWAY_DEMO__ || !actor) return;
+  if (resume && (!mdCurrent(resume) || !resume.continuation || refresh)) return;
   if (search && !/^[A-Za-z0-9._:-]{1,128}$/.test(search)) { md.message = 'mdSearchInvalid'; mdRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(()=>op.abort(),8000);
   clearTimeout(md.timer);
   if (refresh) md.selected.clear();
-  Object.assign(md,{op,timer:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search});
+  Object.assign(md,{op,timer:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search,interrupted:false});
   mdRender();
+  const current = () => {
+    if (md.op !== op) return false;
+    // A cross-tab identity switch can precede the storage event. Compare only
+    // while this operation is pending; never retain the bearer in a view.
+    if (actor !== getKey() || mc.slots.get($('#mcProvider').value) !== slot) { mcReset(); return false; }
+    return true;
+  };
   const path = '/ai/models/discovery/' + slot.provider;
   const request = {redirect:'error',signal:op.signal,headers:{'X-Sigilrail-Credential-Revision':slot.revision}};
   try {
     // Bind both the metadata refresh and every cached page to the saved slot.
-    if (refresh && slot.onboarding?.catalog !== 'manual') {
-      const result = await api(path,{...request,method:'POST'});
-      if (md.op !== op) return;
+    let published;
+    if (resume || (refresh && slot.onboarding?.catalog !== 'manual')) {
+      // Only an explicit manager action sends this opaque handle. Never put it
+      // in the read URL, a subsequent GET, the DOM, storage or the SI handoff.
+      const postHeaders = resume ? {...request.headers,'X-Sigilrail-Discovery-Continuation':resume.continuation} : request.headers;
+      const result = await api(path,{...request,method:'POST',headers:postHeaders});
+      if (!current()) return;
       if (op.signal.aborted || result?.provider !== slot.provider || result.status !== 'listed' ||
           result.slotRevisionMatched !== true) throw Error();
+      const next = mdContinuation(result);
+      if (resume && (!mdUuid(result.catalogViewId) || result.catalogViewId === resume.id ||
+          next === resume.continuation)) throw Error();
+      if (resume || next) published = {id:result.catalogViewId, next};
     }
     const query = new URLSearchParams({offset:String(offset),limit:String(mdPageSize)});
     if (search) query.set('search',search);
     const started = performance.now();
     const out = await api(path+'?'+query,request);
-    if (md.op !== op || mc.slots.get(slot.provider)?.revision !== slot.revision || $('#mcProvider').value !== slot.provider) return;
+    if (!current()) return;
     if (op.signal.aborted || out?.provider !== slot.provider || out.slotRevisionMatched !== true ||
         !['listed','manual','unchecked'].includes(out.status) ||
         !Array.isArray(out.models) || out.models.length > mdPageSize ||
@@ -3473,38 +3527,61 @@ async function mdLoad(refresh, offset, search) {
     // A prior server without a view ID can still render the current page,
     // but no selection transfers to a different response without proof of continuity.
     const id = out.catalogViewId;
-    if (id !== undefined && (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))) throw Error();
-    const until = out.status === 'listed' ? started + out.expiresInMs : null;
+    if (id !== undefined && !mdUuid(id)) throw Error();
+    const continuation = mdContinuation(out);
+    if (published && (published.id !== id || published.next !== continuation)) {
+      mdReset(); mc.status = 'mcSyncChanged'; mcRender(); return;
+    }
+    const until = out.status === 'listed' ? Math.min(resume?.until ?? Infinity, started + out.expiresInMs) : null;
     if (until !== null && until <= performance.now()) throw Error();
     const changed = md.selected.size && (!id || id !== md.view?.id || slot !== md.view?.slot ||
       (md.view.until !== null && performance.now() >= md.view.until));
     if (changed || out.status === 'unchecked') md.selected.clear();
-    const view = out.status === 'unchecked' ? null : {id,slot,until};
+    const view = out.status === 'unchecked' ? null : {id,slot,until,continuation,complete:out.complete,total:out.total};
     const message = out.status === 'manual' ? 'mdManual' : out.status === 'unchecked' ? 'mdUnchecked'
       : out.complete === false ? 'mdPartial' : 'mdListed';
     Object.assign(md,{view,rows,message,offset,next:out.nextOffset,loaded:!!view,changed:!!changed});
     if(until !== null) md.timer=setTimeout(()=>{
       if (md.view !== view || md.op) return;
       md.selected.clear();
-      Object.assign(md,{view:null,rows:[],offset:0,next:null,loaded:false,message:'mdUnchecked'}); mdRender();
+      Object.assign(md,{view:null,rows:[],offset:0,next:null,loaded:false,message:'mdSyncExpired'}); mdRender();
     },Math.max(0,until-performance.now()));
   } catch (error) {
-    if (md.op !== op) return;
-    mdFailure(error);
+    if (!current()) return;
+    mdFailure(error, resume);
   } finally { clearTimeout(timeout); if (md.op === op) { md.op = null; mdRender(); } }
 }
+$('#mdContinue').addEventListener('click',async()=>{
+  if ($('#mdContinue').disabled || !mdCurrent(md.view)) return;
+  const slot = md.view.slot;
+  await mdLoad(false,0,$('#mdSearch').value.trim(),md.view);
+  if (document.activeElement === document.body && !md.op && mc.slots.get($('#mcProvider').value) === slot) {
+    $('#mdState').focus();
+  }
+});
 $('#mdRefresh').addEventListener('click',()=> { $('#mdSearch').value=''; mdLoad(true,0,''); });
 $('#mdCallerSignIn').addEventListener('click',()=> {
   if (!$('#mdCallerSignIn').hidden && !$('#mdCallerSignIn').disabled) $('#keyBtn').click();
 });
-function mdFailure(error) {
+function mdFailure(error, resume = null) {
   if ([401,403].includes(error?.status)) {
     mcReset(); mc.status='mcAccessDenied'; mcRender(); return;
   }
   if (error?.status===409 && error.body?.error==='discovery-context-changed') {
-    mdReset(); mc.status='mcSlotChanged'; mcRender(); return;
+    mdReset(); mc.status=resume ? 'mcSyncChanged' : 'mcSlotChanged'; mcRender(); return;
   }
-  mdReset(); md.message=discoveryFailure(error); mdRender();
+  const search = md.search;
+  mdReset();
+  if (resume && error?.status === 429) {
+    // Drop the handle even if capacity was refused before dispatch. A manual
+    // pinned cache read can recover a still-current step without another POST.
+    $('#mdSearch').value = search;
+    md.message = 'mdSyncBusy';
+  } else {
+    md.message = discoveryFailure(error);
+    md.interrupted = !!resume || error?.body?.complete === false;
+  }
+  mdRender();
 }
 $('#mdGrant').addEventListener('click',async()=>{
   const view = md.view;

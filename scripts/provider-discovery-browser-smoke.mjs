@@ -260,6 +260,11 @@ try {
   assert.equal(inferenceRequests,0);
   console.log('Manager recovery: two tabs, stale refresh and cached page blocked, deliberate reload and verification, unsaved draft cleared prior observation.');
   await peer.close();
+  await context.close();
+  await gateway.stop();
+  gateway=undefined;
+  await checkPagedInventory(6);
+  await checkPagedInventory(7);
   console.log(`Provider metadata: real Gateway and ${browserName} ${browser.version()}, mobile, save → verify → search/page → remove; scoped managed, environment and manual caller checks, stale response discarded, no inference dispatched.`);
 } finally {
   delete process.env[env];
@@ -267,4 +272,135 @@ try {
   await browser?.close();
   await gateway?.stop();
   if (fixture.listening) await new Promise(resolve=>{ fixture.closeAllConnections(); fixture.close(resolve); });
+}
+
+// Isolate the rolling six-request budget. Only the Gateway sees the provider
+// page token; the browser sends an opaque owner-bound continuation on POST.
+async function checkPagedInventory(pages) {
+  const credential=key(), managerKey=key(), otherKey=key();
+  const token=n=>'fixture-page/+?%='+n;
+  let outbound=0, errors=0;
+  const server=createServer((req,res)=>{
+    const n=++outbound;
+    const url='/v1beta/models?pageSize=100'+(n===1?'':'&pageToken='+encodeURIComponent(token(n-1)));
+    if (req.url!==url || req.method!=='GET' || req.headers['x-goog-api-key']!==credential ||
+        req.headers['x-sigilrail-discovery-continuation']) return res.writeHead(400).end();
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+      models:[{name:'models/item-'+n}],...(n<pages ? {nextPageToken:token(n)} : {}),
+    }));
+  });
+  const g=new Gateway({
+    host:'127.0.0.1', port:0, servers:[], logLevel:'error', dashboard:{enabled:true},
+    auth:{strategy:'api-key',apiKeys:[{name:'manager',key:managerKey},{name:'other',key:otherKey},{name:'caller',key:caller}]},
+    modelHub:{credentialManagement:{mode:'memory',managerClientIds:['key:manager','key:other']},
+      gemini:{credentialSource:'managed-memory',models:['item-1'],clientIds:['key:caller'],discoveryCacheSeconds:120},
+      qwen:{credentialSource:'managed-memory',models:['manual-model'],clientIds:['key:caller']}},
+  });
+  let context;
+  try {
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    globalThis.fetch=(input,options)=>{
+      const url=new URL(String(input));
+      assert.equal(url.origin+url.pathname,'https://generativelanguage.googleapis.com/v1beta/models');
+      return nativeFetch('http://127.0.0.1:'+server.address().port+url.pathname+url.search,options);
+    };
+    await g.start();
+    const origin='http://127.0.0.1:'+g.address().port;
+    context=await browser.newContext({viewport:{width:pages===6?393:1280,height:873},locale:'en-US',reducedMotion:'reduce'});
+    await context.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue() : route.abort());
+    await context.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
+    const open=async key=>{
+      const tab=await context.newPage();
+      tab.on('pageerror',()=>errors++);
+      await tab.goto(origin+'/dashboard#models');
+      await tab.locator('#keyBtn').click();
+      await tab.locator('#keyInput').fill(key);
+      await Promise.all([tab.waitForEvent('load'),tab.locator('#keyInput').press('Enter')]);
+      await tab.locator('#mcProvider').selectOption('gemini');
+      return tab;
+    };
+    const tab=await open(managerKey), actions=[];
+    tab.on('request',req=>{
+      const url=new URL(req.url());
+      if (url.pathname!=='/api/v1/ai/models/discovery/gemini') return;
+      actions.push([req.method(),!!req.headers()['x-sigilrail-discovery-continuation'],
+        !!req.headers()['x-sigilrail-credential-revision'],!req.postData(),url.search]);
+    });
+    const resume=tab.getByRole('button',{name:'Continue sync',exact:true});
+    await tab.locator('#mcSecret').fill(credential);
+    await tab.locator('#mcSave').click();
+    await tab.locator('#mdRefresh').click();
+    await resume.waitFor();
+    if (pages===6) assert(await resume.evaluate(button=>{
+      const rect=button.getBoundingClientRect();
+      return rect.width>=44 && rect.height>=44 && rect.left>=0 && rect.right<=innerWidth;
+    }));
+    assert.equal(outbound,4);
+    await tab.locator('#langBtn').click();
+    await tab.getByRole('button',{name:'继续同步'}).waitFor();
+    assert.match(await tab.locator('#mdSummary').textContent(),/目前匹配 4/);
+    await tab.locator('#langBtn').click();
+    await tab.locator('#mdSearch').fill('item-6');
+    await tab.locator('#mdSearch').press('Enter');
+    await tab.locator('#mdSummary').filter({hasText:'Matches so far: 0'}).waitFor();
+    assert.doesNotMatch(await tab.locator('#mdState').textContent(),/No matching models/);
+    assert(await tab.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+    const peer=await open(pages===6 ? managerKey : otherKey);
+    await peer.locator('#mdSearchBtn').click();
+    await peer.locator('#mdSummary').filter({hasText:'Matches so far: 4'}).waitFor();
+    assert.equal(await peer.locator('#mdContinue').isVisible(),pages===6);
+    assert.equal(outbound,4);
+    await resume.press('Enter');
+    await tab.getByText('item-6',{exact:true}).waitFor();
+    assert.equal(await tab.locator('#mdSearch').inputValue(),'item-6');
+    assert.equal(await tab.locator('#mdRows input').count(),0);
+    assert(await tab.locator('#mdGrant').isDisabled());
+    assert.match(await tab.locator('#mdSummary').textContent(),pages===6 ? /Complete listing/ : /Partial listing/);
+    assert.deepEqual(actions.filter(a=>a[0]==='POST'),[['POST',false,true,true,''],['POST',true,true,true,'']]);
+    assert(actions.filter(a=>a[0]==='GET').every(a=>!a[1] && a[2] && a[3] && !a[4].includes('fixture-page')));
+    if (pages===6) {
+      assert(await tab.locator('#mdContinue').isHidden());
+      await peer.locator('#mdContinue').click();
+      await peer.locator('#mcState').filter({hasText:'The sync expired'}).waitFor();
+      assert(await peer.locator('#mdGrant').isDisabled());
+      assert.equal(await peer.locator('#mdRows li').count(),0);
+    } else {
+      await resume.press('Space');
+      await tab.locator('#mdState').filter({hasText:'No automatic retries'}).waitFor();
+      assert(await tab.locator('#mdContinue').isHidden());
+      assert.equal(await tab.locator('#mdSearch').inputValue(),'item-6');
+      await tab.locator('#mdSearchBtn').click();
+      await resume.waitFor();
+      assert.equal(actions.filter(a=>a[0]==='POST').length,3);
+      // A late successful cache read must not revive the step after changing slots.
+      await tab.evaluate(()=>{
+        const read=Response.prototype.text;
+        Response.prototype.text=async function(){
+          const body=await read.call(this);
+          if (this.url.startsWith(location.origin+'/api/v1/ai/models/discovery/gemini?')) {
+            Response.prototype.text=read;
+            await new Promise(resolve=>{window.releaseInventory=resolve;});
+          }
+          return body;
+        };
+      });
+      await tab.locator('#mdSearchBtn').click();
+      await tab.waitForFunction(()=>typeof window.releaseInventory==='function');
+      await tab.locator('#mcProvider').selectOption('qwen');
+      await tab.evaluate(async()=>{
+        window.releaseInventory();
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      assert(await tab.locator('#mdSync').isHidden());
+      assert.equal(await tab.locator('#mdRows li').count(),0);
+    }
+    assert.equal(outbound,6);
+    assert.equal(errors,0);
+    console.log('Manager sync: 4 → 6 pages, '+(pages===6?'complete; stale tab refused.':'partial; second manager read-only; capacity stop and explicit cache recheck.'));
+  } finally {
+    await context?.close();
+    await g.stop();
+    server.closeAllConnections();
+    if (server.listening) await new Promise(resolve=>server.close(resolve));
+  }
 }
