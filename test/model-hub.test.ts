@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { beginLocalBootstrap } from '../src/setup/local-bootstrap.js';
+import { EnvProvider } from '../src/secrets/index.js';
 import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig, validateConfig } from '../src/config/loader.js';
 import type { GatewayConfig } from '../src/utils/types.js';
@@ -320,6 +321,28 @@ describe('Model Hub experimental OpenAI text runtime', () => {
     responseBody = { promptFeedback: { blockReason: 'SAFETY' }, usageMetadata: { promptTokenCount: 12, totalTokenCount: 12 } };
     expect(await (await call(url, gemini)).json()).toMatchObject({ status: 'failed', usage: { totalTokens: 12 } });
     expect(seen).toHaveLength(3);
+  });
+
+  it.each(['native', 'sdk'])('requires the current environment credential at %s dispatch', async surface => {
+    const url = await start({...cfg, modelHub: {...hub, openaiCompatibleCatalog:true, openaiCompatibleInference:true}});
+    const fresh = 'rotated-fixture-provider-key';
+    const submit = () => surface === 'native' ? call(url)
+      : originalFetch(new URL('/v1/responses', url), { method:'POST', headers:headers(),
+          body:JSON.stringify({model:'openai/'+input.model,input:input.input}) });
+    const read = EnvProvider.prototype.read;
+    // Keep the real lookup; schedule a normal provider key rotation before it returns.
+    vi.spyOn(EnvProvider.prototype, 'read').mockImplementationOnce(async function(this: EnvProvider, ref) {
+      const current = await read.call(this, ref);
+      vi.stubEnv(env, fresh);
+      return current;
+    });
+    const changed = await submit();
+    expect(changed.status).toBe(503);
+    expect(await changed.json()).toEqual({error:'provider-credential-unavailable',status:'not-dispatched'});
+    expect(seen).toHaveLength(0);
+    expect((await submit()).status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.auth).toBe('Bearer '+fresh);
   });
 
   it('allows a single configured non-OpenAI adapter and rejects exposing its secret to MCP', async () => {

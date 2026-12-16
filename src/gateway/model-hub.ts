@@ -4,7 +4,7 @@ import { Router, json, type Request, type RequestHandler, type Response } from '
 import { hashApiKey, isHashedKey, normalizeApiKeys, type AuthedRequest, type AuthMiddleware } from '../auth/middleware.js';
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
-import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelProviderId } from '../providers/model-hub-config.js';
+import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
@@ -171,8 +171,18 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     delegated.set(req,key);
     next();
   },()=>ctx.keys?.lockout());
-  const canUseModel = (req:Request, provider:ModelProviderId, model:string, allowed:readonly string[]) =>
-    canUse(req,allowed) && (!delegated.has(req) || !!delegated.get(req)?.models.includes(provider+'/'+model));
+  // A projection of this synchronous authorization boundary only. Never retain
+  // across awaits, or treat discovery (including a complete list) as a grant.
+  const textAccess = (req: Request, config: ModelHubConfig | undefined, provider: ModelProviderId) => {
+    const connection = config?.[provider];
+    if (!connection || !canUse(req, connection.clientIds)) return undefined;
+    const grant = delegated.get(req);
+    const granted = (id: string) => !grant || grant.models.includes(provider + '/' + id);
+    return {
+      list: () => connection.models.filter(granted),
+      resolve: (id: string) => connection.models.includes(id) && granted(id) ? connection : undefined,
+    };
+  };
   const access: RequestHandler = (req, res, next) => {
     const current = settings();
     if (!current) return void res.status(404).json({ error: 'model-hub-unavailable', status: 'not-dispatched' });
@@ -310,8 +320,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const request = inference(req);
     if (!request) return void res.status(400).json({ error: 'invalid-inference-body', status: 'not-dispatched' });
     const { provider, model } = request;
-    const connection = config[provider];
-    if (!connection || !canUseModel(req, provider, model, connection.clientIds) || !connection.models.includes(model)) {
+    const connection = textAccess(req, config, provider)?.resolve(model);
+    if (!connection) {
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
     if (connection.credentialSource) return next();
@@ -328,12 +338,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   const catalog = (req: Request) => {
     const current = settings();
     if (!current) return [];
-    return modelProviderIds.flatMap(provider => {
-      const connection = current[provider];
-      return connection && canUse(req, connection.clientIds)
-        ? connection.models.filter(id=>canUseModel(req,provider,id,connection.clientIds)).map(id => ({ provider, id, modalities: ['text'], verification: 'operator-configured' }))
-        : [];
-    });
+    return modelProviderIds.flatMap(provider =>
+      textAccess(req, current, provider)?.list().map(id => ({
+        provider, id, modalities: ['text'], verification: 'operator-configured',
+      })) ?? []);
   };
   const canManageKeys = (req:Request) => {
     const issuers = settings()?.universalKeys?.issuerClientIds;
@@ -609,8 +617,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (streaming && (sdk !== 'responses' || !config?.openaiResponsesStreaming)) {
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
-    const current = config?.[provider];
-    if (!current || !canUseModel(req, provider, model, current.clientIds) || !current.models.includes(model)) {
+    const current = textAccess(req, config, provider)?.resolve(model);
+    if (!current) {
       if (sdk) return sdkHandlers!.sdkError(res, 404, 'model_not_found', 'Model alias not found');
       return void res.status(403).json({ error: 'model-access-denied', status: 'not-dispatched' });
     }
@@ -622,7 +630,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         ? ctx.managedCredentials?.read(provider)?.secret
         : key?.provider === provider && key.reference === current.apiKeyEnv ? key.secret : undefined;
     } catch { return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' }); }
-    if (sdk && !current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
+    // A deployment may rotate or remove an environment credential between
+    // resolution and final authentication. Neither surface may use that snapshot.
+    if (!current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
     if (streaming && ('openai/'+model).includes(secret)) {
@@ -823,8 +833,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       // Every unsupported option is rejected before resolving credentials or submitting upstream.
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
         'Expected a supported text request and an exact model alias');
-      const connection = settings()?.[input.provider];
-      if (!connection || !canUseModel(req,input.provider,input.model,connection.clientIds) || !connection.models.includes(input.model)) {
+      if (!textAccess(req, settings(), input.provider)?.resolve(input.model)) {
         return sdkError(res, 404, 'model_not_found', 'Model alias not found');
       }
       sdkRequests.set(req,input);
