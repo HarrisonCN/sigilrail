@@ -6,7 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
-import { beginProviderDiscovery, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
+import { beginProviderDiscovery, type ProviderDiscoveryMetadata, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
 import { envAllowed } from '../transport/isolation.js';
@@ -414,6 +414,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   type Continuation = { id:string; owner:string; verifier:string; startedAt:number;
     state:ReturnType<typeof beginProviderDiscovery> };
   type DiscoverySnapshot = { binding: string; generation:number; expiresAt: number; checkedAt: string; models: string[]; complete: boolean;
+    metadata?: ReadonlyMap<string, ProviderDiscoveryMetadata>;
     continuation?:Continuation };
   const discovery = new Map<ModelProviderId, DiscoverySnapshot>();
   let refreshing = false;
@@ -517,6 +518,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       models: visible.map(id => ({
         id, verification: dynamic ? 'listed-by-provider' : 'operator-configured', entitlement: 'unknown',
         ...(inventory ? { configuredForGateway: connection.models.includes(id) } : {}),
+        ...(selected.expected !== undefined && snapshot?.metadata ? { providerMetadata: snapshot.metadata.get(id) ?? null } : {}),
       })),
       ...(page ? { total: matched.length, expiresInMs: snapshot ? Math.max(1, Math.floor(snapshot.expiresAt - performance.now())) : null,
         nextOffset: page.offset + page.limit < matched.length ? page.offset + page.limit : null } : {}),
@@ -593,7 +595,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       const timeout = AbortSignal.timeout(Math.floor(budgetMs));
       const signal = AbortSignal.any([disconnect.signal, timeout]);
       const overdue = () => timeout.aborted || performance.now() >= now + budgetMs;
-      const state = step?.state ?? beginProviderDiscovery(provider);
+      const state = step?.state ?? beginProviderDiscovery(provider, selected.expected !== undefined);
       const result = await discoverProviderModels(provider, current.secret, signal, () => {
         const updated = discoveryConnection(req);
         if (!updated || signal.aborted || overdue() || !owner || !verifier || issuerVerifier(owner) !== verifier ||
@@ -615,7 +617,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         discoveryDrafts.set(res,{binding,generation,rejection:reason,partial});
         return next();
       }
-      discoveryDrafts.set(res, { models: selected.connection.credentialSource ? result.models
+      discoveryDrafts.set(res, { metadata: result.metadata, models: selected.connection.credentialSource ? result.models
         : result.models.filter(id => selected.connection.models.includes(id)), complete: result.complete, binding, generation,
         expiresAt, checkedAt: new Date().toISOString(),
         ...(state.cursor && selected.expected && owner && verifier

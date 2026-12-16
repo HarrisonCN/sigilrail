@@ -39,6 +39,39 @@ describe('fixed vendor model discovery adapters', () => {
     expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty('body');
   });
 
+  it('retains bounded explicit metadata across pages; conflict is unknown and a published page does not mutate', async () => {
+    const original = [
+      {name:'models/steady',version:'2.0',supportedGenerationMethods:['generateContent','countTokens']},
+      {name:'models/conflict',version:'1',supportedGenerationMethods:['generateContent']},
+      {name:'models/unknown',version:secret,supportedGenerationMethods:[secret],description:'do not copy'},
+      {name:'models/oversized',version:'v'.repeat(33),supportedGenerationMethods:Array(13).fill('generateContent')},
+      {name:'models/empty',supportedGenerationMethods:[]},
+    ];
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({models:original,nextPageToken:'next'}))
+      .mockResolvedValueOnce(json({models:[
+        {name:'models/steady',version:'2.0',supportedGenerationMethods:['countTokens','generateContent','countTokens']},
+        {name:'models/conflict',version:'2',supportedGenerationMethods:['embedContent']},
+        {name:'models/conflict',version:'1',supportedGenerationMethods:['generateContent']},
+      ]}));
+    const cursor = beginProviderDiscovery('gemini',true);
+    const signal = new AbortController().signal;
+    const first = await discoverProviderModels('gemini',secret,signal,()=>false,cursor);
+    const last = await discoverProviderModels('gemini',secret,signal,()=>false,cursor);
+    if (first.status !== 'listed' || last.status !== 'listed') throw Error('expected two catalog views');
+    const google = {source:'gemini-model-list'};
+    expect(first.metadata?.get('conflict')).toEqual({...google,version:'1',methods:['generateContent']});
+    expect(last.metadata?.get('conflict')).toEqual({...google,version:null,methods:null});
+    expect(last.metadata?.get('steady')).toEqual({...google,version:'2.0',methods:['countTokens','generateContent']});
+    expect(last.metadata?.get('unknown')).toEqual({...google,version:null,methods:null});
+    expect(last.metadata?.get('oversized')).toEqual({...google,version:null,methods:null});
+    expect(last.metadata?.get('empty')).toEqual({...google,version:null,methods:[]});
+    expect(last.complete).toBe(true);
+    expect(last.models).toEqual(['steady','conflict','unknown','oversized','empty']);
+    expect(JSON.stringify([...last.metadata!])).not.toContain(secret);
+    expect(JSON.stringify([...last.metadata!])).not.toContain('do not copy');
+  });
+
   it('distinguishes an entirely suppressed catalog from a verified empty list without disclosing why', async () => {
     const reply = vi.spyOn(globalThis, 'fetch');
     const discover = () => discoverProviderModels('deepseek', secret, new AbortController().signal, () => false);
@@ -456,13 +489,19 @@ describe('bounded provider sync', () => {
           req.headers['x-sigilrail-credential-revision'] || req.headers['x-sigilrail-discovery-continuation']) {
         res.writeHead(400).end(); return;
       }
+      if (!gemini && req.headers['anthropic-version']!=='2023-06-01') return res.writeHead(400).end();
       Promise.resolve(onPage(i)).then(()=>{
         if (mode==='limited') { res.writeHead(429).end(); return; }
         if (mode==='timeout') return;
         const id = 'item-'+i;
-        const data = gemini ? {models:[{name:'models/item-1'},{name:'models/'+id}],
+        const meta = i === 1 ? {version:'001',supportedGenerationMethods:['generateContent']}
+          : i === 7 ? {version:'3.0',supportedGenerationMethods:['embedContent']} : {};
+        const data = gemini ? {models:[{name:'models/item-1',version:'001',supportedGenerationMethods:['generateContent']},
+          {name:'models/'+id,...meta}],
           ...(i<7 && mode!=='terminal' ? {nextPageToken:token(mode==='repeat'?1:i)} : {})}
-          : {data:[{type:'model',id:'item-1'},{type:'model',id}],has_more:i<7,last_id:id};
+          : {data:[{type:'model',id:'item-1',lifecycle:'active'},
+            {type:'model',id,lifecycle:i===1?'active':i===7?'deprecated':i===3?'unrecognized':undefined}],
+            has_more:i<7,last_id:id};
         res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(data));
       },()=>res.writeHead(500).end());
     });
@@ -530,8 +569,17 @@ describe('bounded provider sync', () => {
       expect(done).toMatchObject({status:'listed',complete:true,total:7});
       expect(done).not.toHaveProperty('continuationId');
       expect(done.expiresInMs).toBeLessThanOrEqual(59_000);
+      const metadata = (id: string) => done.models.find((m:{id:string})=>m.id===id)?.providerMetadata;
       expect(done.models.filter((m:{configuredForGateway:boolean})=>m.configuredForGateway)).toEqual([
-        {id:'item-1',configuredForGateway:true,entitlement:'unknown',verification:'listed-by-provider'}]);
+        {id:'item-1',configuredForGateway:true,entitlement:'unknown',verification:'listed-by-provider',
+          providerMetadata:provider==='gemini' ? {source:'gemini-model-list',version:'001',methods:['generateContent']}
+            : {source:'anthropic-model-list',lifecycle:'active'}}]);
+      expect(metadata('item-3')).toEqual(provider==='gemini' ? {source:'gemini-model-list',version:null,methods:null}
+        : {source:'anthropic-model-list',lifecycle:null});
+      expect(metadata('item-7')).toEqual(provider==='gemini' ? {source:'gemini-model-list',version:'3.0',methods:['embedContent']}
+        : {source:'anthropic-model-list',lifecycle:'deprecated'});
+      const unpinned = await (await f.request(undefined,undefined,null,'GET')).json();
+      expect(unpinned.models.every((row:object)=>!('providerMetadata' in row))).toBe(true);
       expect((await f.request(next.continuationId)).status).toBe(409);
       const denied = await realFetch(f.base+'/inference',{method:'POST',headers:headers('model-caller-fixture'),
         body:JSON.stringify({provider,model:'item-7',input:'must not dispatch'})});

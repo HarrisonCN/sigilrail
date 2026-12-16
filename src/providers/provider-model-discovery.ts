@@ -24,18 +24,49 @@ const maxPages = 24;
 const maxEntries = 2048;
 const pageSize = 100;
 
+export type ProviderDiscoveryMetadata =
+  | { source: 'gemini-model-list'; version: string | null; methods: readonly string[] | null }
+  | { source: 'anthropic-model-list'; lifecycle: 'active' | 'deprecated' | 'retired' | null };
+
 /** Private to one refresh. No provider secret, URL from the wire or caller-supplied state. */
-export function beginProviderDiscovery(provider: DynamicProvider) {
+export function beginProviderDiscovery(provider: DynamicProvider, includeMetadata = false) {
   return {
     provider, models: new Set<string>(), cursors: new Set<string>(), cursor: '',
     pages: 0, entries: 0, bytes: 0, omitted: false,
+    metadata: includeMetadata && (provider === 'gemini' || provider === 'anthropic')
+      ? new Map<string, ProviderDiscoveryMetadata>() : undefined,
   };
+}
+
+// A malformed, missing or conflicting optional field is unknown, not a reason
+// to drop a valid model ID. Never copy free text, unknown objects or a credential.
+function rememberMetadata(map: Map<string, ProviderDiscoveryMetadata>, provider: DynamicProvider,
+  id: string, row: Record<string, unknown>, secret: string): void {
+  const prior = map.get(id);
+  if (provider === 'gemini') {
+    const version = typeof row.version === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(row.version) &&
+      !row.version.includes(secret) ? row.version : null;
+    const methods = Array.isArray(row.supportedGenerationMethods) && row.supportedGenerationMethods.length <= 12 &&
+      row.supportedGenerationMethods.every((method: unknown) => typeof method === 'string' &&
+        /^[A-Za-z][A-Za-z0-9]{0,47}$/.test(method) && !method.includes(secret))
+      ? [...new Set<string>(row.supportedGenerationMethods)].sort() : null;
+    map.set(id, { source: 'gemini-model-list',
+      version: prior && (prior.source !== 'gemini-model-list' || prior.version !== version) ? null : version,
+      methods: prior && (prior.source !== 'gemini-model-list' || !prior.methods || !methods ||
+        prior.methods.length !== methods.length || !methods.every((method, index) => method === prior.methods?.[index]))
+        ? null : methods });
+  } else if (provider === 'anthropic') {
+    const value = row.lifecycle;
+    const lifecycle = value === 'active' || value === 'deprecated' || value === 'retired' ? value : null;
+    map.set(id, { source: 'anthropic-model-list',
+      lifecycle: prior && (prior.source !== 'anthropic-model-list' || prior.lifecycle !== lifecycle) ? null : lifecycle });
+  }
 }
 
 export type DiscoveryFailure = 'authentication-rejected' | 'permission-rejected' | 'payment-required' |
   'rate-limited' | 'transport-unavailable' | 'invalid-response' | 'provider-unavailable';
 export type ProviderDiscoveryResult =
-  | { status: 'listed'; models: string[]; complete: boolean }
+  | { status: 'listed'; models: string[]; complete: boolean; metadata?: ReadonlyMap<string, ProviderDiscoveryMetadata> }
   | { status: 'unavailable'; reason: DiscoveryFailure };
 
 function rejection(status: number): DiscoveryFailure {
@@ -70,7 +101,9 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
   if (state.provider !== provider || (state.pages && !state.cursor)) return {status:'unavailable', reason:'invalid-response'};
   const { models, cursors } = state;
   const listed = (complete: boolean): ProviderDiscoveryResult =>
-    ({status:'listed', models:[...models], complete:complete && !state.omitted});
+    ({status:'listed', models:[...models], complete:complete && !state.omitted,
+      // Do not share the continuation's mutable state with a published view.
+      ...(state.metadata ? {metadata:new Map(state.metadata)} : {})});
   const startedAtBytes = state.bytes;
   for (let page = 0; page < batchPages; page++) {
     if (signal.aborted) return {status:'unavailable', reason:'transport-unavailable'};
@@ -131,7 +164,10 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
         // Omitted IDs always make the inventory partial, even across pages.
         // Never echo a credential or distinguish redaction from an unsupported ID.
         if (!id || id.includes(secret)) state.omitted = true;
-        else models.add(id);
+        else {
+          models.add(id);
+          if (state.metadata) rememberMetadata(state.metadata, provider, id, row, secret);
+        }
       }
 
       state.pages++;
