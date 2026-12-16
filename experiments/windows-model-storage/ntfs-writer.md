@@ -91,7 +91,97 @@ or hot journal, access by a different or non-administrator account, independent
 rollback detection, encryption, or native Gateway persistence. It does not
 replace the negative tests of automatic creation. Windows storage remains off.
 
+## Interrupted write on a pre-provisioned journal
+
+The same smoke now separately reuses the clean, two-page test database. A
+child updates the committed row and creates enough temporary **test data in
+the main database** to spill dirty pages before COMMIT. It pauses with the
+transaction open. The parent requires a busy reader and inspects both live
+files, then forcibly terminates the child. Before opening SQLite for recovery
+it checks that:
+
+- The database and journal retain their identities and pass the native NTFS
+  checks, including owner and grants.
+- The database grew **and** the existing sample page changed. The journal
+  header has the expected magic, original page count and page size.
+- A new read-only process reports [SQLITE_READONLY_ROLLBACK](https://www.sqlite.org/rescode.html#readonly_rollback),
+  not just BUSY. Neither file changes and both pass native inspection again.
+
+A bounded read uses the same descriptor for validation and reading, checking
+its identity, size, modification time and path identity around the read.
+A separate recovery process checks both inspected identity-and-byte digests before its
+writable open, lets **SQLite** roll back the transaction, runs integrity_check
+and reads the revision. The parent requires the original database identity,
+unchanged committed bytes, no journal, a valid owner and ACL, and the original
+revision from a further read-only process. No test code removes or repairs a
+journal to make the recovery succeed.
+
+This tests process interruption in a trusted, disposable same-account fixture,
+not power failure, automatic provisioning, privileged-path replacement,
+unprivileged-account acceptance, DPAPI integration or either production store.
+SQLite reopens by name; the check does not defend against a hostile account
+swapping paths. The parent digests correlate the fixture, not a trusted
+recovery checkpoint.
+
 For the portable SQLite lifecycle control only, run
 `node experiments/windows-model-storage/sqlite-live-journal.mjs`.
 A portable pass is not evidence that Windows ACLs, ownership, or native
 sharing semantics work; those require the Windows Dashboard job.
+
+## Ordinary account: automatic journals across clean restarts
+
+This separate control **requires an existing, interactive, non-administrator
+account** on a disposable Windows machine. Use its normal desktop and a trusted
+local fixed NTFS temporary directory. Build the helper as above, without an
+elevated shell, then run from the checkout:
+
+```powershell
+node experiments/windows-model-storage/sqlite-standard-restart.mjs $writer
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+```
+
+A successful run exits 0. Exit 2 means **blocked**, not qualified: the native
+preflight did not find the specified account profile. Other failures also
+block qualification. Do not retry with administrative privileges or change
+the machine's account settings. The preflight checks the inherited process
+token, not an account name: no elevation, linked token or prior filtering,
+medium integrity, enabled interactive group and no local Administrators SID
+(even deny-only). The native helper also requires a loaded, ordinary profile:
+[GetProfileType](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-getprofiletype)
+must succeed with no temporary, mandatory or roaming profile flags.
+Group information is bounded at 16 KiB. Each worker also requires the token's
+default owner to be the user. No account is created or impersonated. The
+existing smoke accepts a reported blocked profile only as a **negative**
+result; the [GitHub-hosted Windows image](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges)
+normally runs as an administrator with UAC disabled.
+
+Four sequential Node processes create the SQLite fixture, commit revision
+1 → 2, commit 2 → 3 and read revision 3 back read-only. The first process
+lets SQLite itself create the database in an empty slot. The seed and both
+updates start without a journal and check the automatically created database
+and journal handles before and after COMMIT. EXCLUSIVE locking retains
+the DELETE journal until close. Only the seed transaction gets dedicated
+checks for an initially empty database and a sector-sized header journal;
+normal database and journal size checks remain mandatory for the updates.
+Every close must remove the journal. The parent compares database identity
+across all four processes. Journal IDs are compared only within one write:
+file IDs and timestamps can be reused following deletion. A stale sidecar
+is rejected before opening SQLite, not consumed as part of this test.
+
+The sentinel is probed before each open, not held by the SQLite writer.
+Trusted temporary ancestors and a trusted account are required. No account
+provisioning or cross-user DPAPI test is performed. There is no prepared
+file, permission repair, real credential, forced crash, concurrency or
+power-loss test in this control. It does not enable Gateway storage.
+
+On another OS, `node experiments/windows-model-storage/sqlite-standard-restart.mjs --sqlite-control-only`
+checks only the four-process SQLite sequence. That flag is refused on Windows.
+
+## Separate handle and rollback controls
+
+The [standalone SQLite VFS probe](sqlite-handle-probe.md) reuses the same
+NTFS metadata checks but runs in its own disposable directories. It examines
+the SQLite VFS's borrowed file handles and injects a rollback I/O interruption;
+it is **not** the real process kill above. The two controls do not establish
+protection against a hostile process running as the same user. The Gateway
+still rejects native Windows Provider Vault and SI Key persistence.

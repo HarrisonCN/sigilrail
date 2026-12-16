@@ -6,8 +6,9 @@ import {
   linkSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { isAbsolute, join } from 'node:path';
-import { qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
+import { qualifyHotJournal, qualifyJournal } from '../../experiments/windows-model-storage/sqlite-live-journal.mjs';
 
 assert.equal(process.platform, 'win32', 'the writer qualification requires native Windows');
 const executable = process.argv[2];
@@ -45,7 +46,7 @@ async function compete(cwd, whileHeld) {
     assert.equal(ready.toString(), '1');
     call(cwd, 'probe', false);
     if (whileHeld) {
-      whileHeld();
+      await whileHeld();
       call(cwd, 'probe', false);
     }
     assert.equal(writer.exitCode, null, 'the original holder must remain live');
@@ -175,6 +176,17 @@ try {
   });
   assert.equal(observations, 2);
   assert.equal(commitChecks, 4); // Before and after each of two commits.
+  let liveChecks = 0;
+  await compete(root, () => qualifyHotJournal(join(root, 'model-store'), {
+    inspectDatabase() { call(root, 'inspect-db', true); },
+    createJournal() { call(root, 'create-journal', true); },
+    inspectLive() {
+      call(root, 'inspect-live', true);
+      liveChecks++;
+    },
+  }));
+  assert.equal(liveChecks, 3); // Live, interrupted, and after read-only refusal.
+  console.log('NTFS: same-account prepared hot journal verified before exact SQLite crash recovery.');
   call(root, 'probe', true);
   call(root, 'inspect-db', true);
   call(root, 'inspect-live', false, 'journal check failed: metadata');
@@ -186,4 +198,19 @@ try {
     : 'NTFS: group-owned SQLite-created and recreated journals rejected; automatic storage unsupported.');
 } finally {
   rmSync(root, { force: true, recursive: true, maxRetries: 3 });
+}
+
+// A hosted administrator's rejection is not a standard-user qualification.
+const restart = fileURLToPath(new URL('../../experiments/windows-model-storage/sqlite-standard-restart.mjs', import.meta.url));
+const result = spawnSync(process.execPath, [restart, executable], { ...options, timeout: 100_000 });
+assert.ifError(result.error);
+if (result.status === 2) {
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr.trim(), 'Standard-account restart blocked: requires a loaded ordinary interactive Windows profile.');
+  console.log('NTFS: standard-account preflight refused this profile; clean restart NOT qualified.');
+} else {
+  assert.equal(result.status, 0, 'standard-account restart qualification failed');
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout.trim(), 'NTFS: standard-account SQLite creation, bootstrap and two recreated journals and clean restart passed.');
+  console.log(result.stdout.trim());
 }
