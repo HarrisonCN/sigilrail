@@ -730,6 +730,7 @@ export class Gateway {
       const keyModule = this.universalModelKeys ? await import('../secrets/universal-model-keys.js') : undefined;
       this.app.use('/api/v1/ai', createModelHubRouter({
         config: () => this.config,
+        generation: () => this.gens.current.id,
         active: () => !this.stopping,
         managedCredentials: this.modelProviderCredentials,
         tokenUsage: this.tokenUsage,

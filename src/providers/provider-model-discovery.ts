@@ -1,5 +1,5 @@
 import { geminiModelId, type ModelProviderId } from './model-hub-config.js';
-import { actualTextModel, bodySchema, readBoundedProviderJson } from './text-transport.js';
+import { actualTextModel, bodySchema, maxResponseBytes, readBoundedProviderJson } from './text-transport.js';
 
 const endpoints = {
   openai: 'https://api.openai.com/v1/models',
@@ -15,8 +15,22 @@ export function hasModelDiscovery(provider: ModelProviderId): provider is Dynami
   return Object.hasOwn(endpoints, provider);
 }
 
-const maxPages = 3;
+// Preserve the previous three-response envelope per refresh, even with small pages.
+// Reserve a whole response before dispatch; never rely on Content-Length for accounting.
+const batchBytes = 3 * maxResponseBytes;
+const batchPages = 4;
+const maxBytes = 4 * batchBytes;
+const maxPages = 24;
 const maxEntries = 2048;
+const pageSize = 100;
+
+/** Private to one refresh. No provider secret, URL from the wire or caller-supplied state. */
+export function beginProviderDiscovery(provider: DynamicProvider) {
+  return {
+    provider, models: new Set<string>(), cursors: new Set<string>(), cursor: '',
+    pages: 0, entries: 0, bytes: 0, omitted: false,
+  };
+}
 
 export type DiscoveryFailure = 'authentication-rejected' | 'permission-rejected' | 'payment-required' |
   'rate-limited' | 'transport-unavailable' | 'invalid-response' | 'provider-unavailable';
@@ -52,25 +66,27 @@ async function geminiBadRequest(response: Response): Promise<DiscoveryFailure> {
 
 /** Fixed, read-only provider metadata routes. No capabilities, pricing or inference access are inferred. */
 export async function discoverProviderModels(provider: DynamicProvider, secret: string, signal: AbortSignal,
-  acquireNextPage: () => boolean): Promise<ProviderDiscoveryResult> {
-  const models = new Set<string>();
-  const cursors = new Set<string>();
-  let cursor = '';
-  let entries = 0;
-  let complete = true;
-
-  for (let page = 0; page < maxPages; page++) {
+  acquireNextPage: () => boolean, state = beginProviderDiscovery(provider)): Promise<ProviderDiscoveryResult> {
+  if (state.provider !== provider || (state.pages && !state.cursor)) return {status:'unavailable', reason:'invalid-response'};
+  const { models, cursors } = state;
+  const listed = (complete: boolean): ProviderDiscoveryResult =>
+    ({status:'listed', models:[...models], complete:complete && !state.omitted});
+  const startedAtBytes = state.bytes;
+  for (let page = 0; page < batchPages; page++) {
+    if (signal.aborted) return {status:'unavailable', reason:'transport-unavailable'};
+    let cursor = state.cursor;
+    state.cursor = '';
     // All follow-up requests use the same compiled URL; a provider cursor is a bounded query value.
     const endpoint = new URL(endpoints[provider]);
     const headers: Record<string, string> = { accept: 'application/json' };
     if (provider === 'anthropic') {
       headers['x-api-key'] = secret;
       headers['anthropic-version'] = '2023-06-01';
-      endpoint.searchParams.set('limit', '100');
+      endpoint.searchParams.set('limit', String(pageSize));
       if (cursor) endpoint.searchParams.set('after_id', cursor);
     } else if (provider === 'gemini') {
       headers['x-goog-api-key'] = secret;
-      endpoint.searchParams.set('pageSize', '100');
+      endpoint.searchParams.set('pageSize', String(pageSize));
       if (cursor) endpoint.searchParams.set('pageToken', cursor);
     } else {
       headers.authorization = 'Bearer ' + secret;
@@ -88,13 +104,17 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
       return { status: 'unavailable', reason: response.ok ? 'invalid-response' : rejection(response.status) };
     }
     try {
-      const body = await readBoundedProviderJson(response);
+      const body = await readBoundedProviderJson(response, bytes => { state.bytes += bytes; });
+      if (signal.aborted) return {status:'unavailable', reason:'transport-unavailable'};
       if (!bodySchema(body) || body.error != null) throw Error();
       // An explicit empty catalog is evidence; a missing or null list is not.
       const rows = provider === 'gemini' ? body.models : body.data;
-      if (!Array.isArray(rows) || entries + rows.length > maxEntries) throw Error();
+      if (!Array.isArray(rows) || rows.length > maxEntries ||
+          ((provider === 'gemini' || provider === 'anthropic') && rows.length > pageSize)) throw Error();
+      // A complete page would exceed the sync capacity. Do not mix in a prefix of that page.
+      if (state.entries + rows.length > maxEntries) return listed(false);
       if (provider !== 'anthropic' && provider !== 'gemini' && body.object !== 'list') throw Error();
-      entries += rows.length;
+      state.entries += rows.length;
       for (const row of rows) {
         if (!bodySchema(row)) throw Error();
         let id: string | null;
@@ -110,30 +130,34 @@ export async function discoverProviderModels(provider: DynamicProvider, secret: 
         }
         // Omitted IDs always make the inventory partial, even across pages.
         // Never echo a credential or distinguish redaction from an unsupported ID.
-        if (!id || id.includes(secret)) complete = false;
+        if (!id || id.includes(secret)) state.omitted = true;
         else models.add(id);
       }
 
+      state.pages++;
       if (provider === 'anthropic') {
         if (typeof body.has_more !== 'boolean') throw Error();
-        if (!body.has_more) return { status: 'listed', models: [...models], complete };
+        if (!body.has_more) return listed(true);
         cursor = actualTextModel(body.last_id) ?? '';
         if (!cursor || !rows.length || !bodySchema(rows.at(-1)) || rows.at(-1)?.id !== cursor) throw Error();
       } else if (provider === 'gemini') {
         if (body.nextPageToken === undefined || body.nextPageToken === '') {
-          return { status: 'listed', models: [...models], complete };
+          return listed(true);
         }
         if (typeof body.nextPageToken !== 'string' || !/^[!-~]{1,512}$/.test(body.nextPageToken) || !rows.length) throw Error();
         cursor = body.nextPageToken;
       } else {
-        return { status: 'listed', models: [...models], complete };
+        return listed(true);
       }
       if (cursor.includes(secret) || cursors.has(cursor)) throw Error();
       cursors.add(cursor);
-      if (page + 1 >= maxPages || !acquireNextPage()) {
-        return { status: 'listed', models: [...models], complete: false };
-      }
+      if (state.pages >= maxPages || state.entries >= maxEntries ||
+          state.bytes + maxResponseBytes > maxBytes) return listed(false);
+      if (signal.aborted) return {status:'unavailable', reason:'transport-unavailable'};
+      state.cursor = cursor;
+      if (page + 1 >= batchPages || state.bytes - startedAtBytes + maxResponseBytes > batchBytes ||
+          !acquireNextPage()) return listed(false);
     } catch { return { status: 'unavailable', reason: 'invalid-response' }; }
   }
-  return { status: 'listed', models: [...models], complete: false };
+  return listed(false);
 }
