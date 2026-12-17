@@ -133,6 +133,14 @@ export class UniversalModelKeys {
     return this.#transaction(()=>this.#read().filter(row=>row.owner===owner).map(publicRow));
   }
 
+  // The issuer's label alone is insufficient: its Gateway credential may
+  // have been replaced. Keep unrelated rows and both verifiers inside the store.
+  boundScopes(owner: string, ownerVerifier: string) {
+    return this.#transaction(() => this.#read()
+      .filter(row => row.owner === owner && this.matchesIssuer(row, ownerVerifier))
+      .map(({id, models, issuedAt, expiresAt, paused}) => ({id, models, issuedAt, expiresAt, paused})));
+  }
+
   #mint(rows:Row[],owner:string,binding:string,grant:Grant,expiresAt:number,now:number,paused?:true) {
     const secret = 'sk-si-'+randomBytes(32).toString('base64url');
     const row = {...grant,...(paused ? {paused} : {}),id:randomUUID(),owner,ownerBinding:binding,verifier:hashApiKey(secret),issuedAt:now,expiresAt};
