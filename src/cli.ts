@@ -72,6 +72,35 @@ program.command('setup-local')
     }
   });
 
+program.command('setup-model-relay')
+  .description('Prepare a new private POSIX provider vault and SI Key relay for one exact local text model')
+  .requiredOption('--directory <path>', 'New private setup directory; never overwrites existing data')
+  .requiredOption('--model <provider/model>', 'One exact text model; never put API keys in command arguments')
+  .action(async ({directory,model}: {directory:string;model:string})=>{
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      console.error('Model relay setup requires an interactive, private terminal.');
+      process.exitCode=1;return;
+    }
+    if (['MCP_GATEWAY_HOST','MCP_GATEWAY_PORT','MCP_GATEWAY_REDIS_URL','MCP_GATEWAY_API_KEYS'].some(k=>process.env[k]?.trim())) {
+      console.error('A deployment override was found. Model relay setup will not change it.');
+      process.exitCode=1;return;
+    }
+    try {
+      const {provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
+      const result=await provisionLocalModelRelay(directory,model);
+      console.log('Private local relay configuration: '+JSON.stringify(result.configPath));
+      console.log('Save these two Gateway credentials separately now. They cannot be recovered from configuration.');
+      console.log('Provider manager: '+result.managerKey);
+      console.log('SI Key issuer: '+result.issuerKey);
+      console.log('Start with sigilrail start --config <configuration path above> and the same two store roots.');
+      console.log('Open http://127.0.0.1:4000/dashboard. Sign in as provider manager to save your vendor key.');
+      console.log('Then sign in as SI Key issuer to mint a scoped key and send an optional test; provider calls may be charged.');
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Local model relay setup failed.');
+      process.exitCode=1;
+    }
+  });
+
 program.command('init-model-hub-vault')
   .description('Initialize a new, empty private Model Hub credential database; never overwrites an existing file')
   .requiredOption('-c, --config <path>', 'Path to the encrypted-local Model Hub configuration')
