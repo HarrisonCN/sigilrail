@@ -744,7 +744,13 @@ tbody tr:hover { background: var(--surface-2); }
       <p class="muted" id="ukCatalogHint" data-i18n="ukCatalogHint">To copy a Model ID, choose this loopback Gateway in Export Center, then test the catalog. This does not run inference.</p>
       <div id="ukCatalog" class="mh-form" hidden>
         <label><span data-i18n="ukModelId">Model ID from this key’s last catalog test</span><select id="ukModelId" class="input mono"></select></label>
-        <button id="ukCopyModel" class="btn sm" type="button" data-i18n="ukCopyModel">Copy Model ID</button>
+        <div class="row"><button id="ukCopyModel" class="btn sm" type="button" data-i18n="ukCopyModel">Copy Model ID</button>
+          <button id="ukCall" class="btn sm" type="button" data-i18n="ukCall" aria-describedby="ukCallRisk" disabled>Send test request</button></div>
+        <p id="ukCallRisk" class="muted" data-i18n="ukCallRisk">Optional real text request with a fixed prompt. The provider may charge. One test per displayed secret; no automatic retry.</p>
+        <div id="ukCallResult" role="region" aria-labelledby="ukCallResultTitle" hidden>
+          <b id="ukCallResultTitle" data-i18n="ukCallResultTitle">Response excerpt</b>
+          <p id="ukCallText" class="mono" style="overflow-wrap:anywhere;white-space:pre-wrap"></p>
+        </div>
       </div>
     </div>
     <div class="card mc-card">
@@ -1334,6 +1340,15 @@ const I18N = {
     ukUsageLimit: 'This issuance only. Retained samples can be incomplete. Cache and reasoning are subsets, not extra tokens. Not a bill.',
     ukUsageNone: 'No retained attempts for this issuance in the last 24 hours. Usage is unknown, not zero.',
     ukTest: "Test model catalog",
+    ukCall: "Send test request",
+    ukCallRisk: "Optional real text request with a fixed prompt. The provider may charge. One test per displayed secret; no automatic retry.",
+    ukCallConfirm: "Send one real request to {model} with the prompt “Reply with the word OK only.”? The provider may charge even if you leave this page.",
+    ukCallLoading: "Waiting for the response. Leaving this page does not guarantee cancellation at the provider.",
+    ukCallDone: "This SI Key received a real model response.",
+    ukCallResultTitle: "Response excerpt",
+    ukCallRejected: "The Gateway refused this test before dispatch. Check the key, model settings and limits.",
+    ukCallFailed: "The provider did not return a complete response. It may still have charged. No retry was sent.",
+    ukCallUnknown: "The outcome is unknown. The provider may still have processed or charged for this request. No retry was sent.",
     ukCatalogHint: "To copy a Model ID, choose this loopback Gateway in Export Center, then test the catalog. This does not run inference.",
     ukModelId: "Model ID from this key’s last catalog test", ukCopyModel: "Copy Model ID",
     ukDraftScope: "Model IDs come from the draft for the next key.",
@@ -1613,6 +1628,15 @@ const I18N = {
     ukUsageLimit: '仅统计本次签发，记录可能不完整。缓存及推理已包含在输入或输出中，请勿重复相加。非账单。',
     ukUsageNone: '本次签发近 24 小时没有保留的调用记录，用量未知，不能按零计算。',
     ukTest: "测试模型目录",
+    ukCall: "发送测试请求",
+    ukCallRisk: "可选的真实文本请求，使用固定提示词。供应商可能计费。每次展示的密钥仅测试一次，不自动重试。",
+    ukCallConfirm: "向 {model} 发送一条真实请求，提示词为「Reply with the word OK only.」？即使离开页面，供应商仍可能计费。",
+    ukCallLoading: "正在等待响应。离开页面不代表供应商已取消请求。",
+    ukCallDone: "已使用本次 SI Key 收到真实模型响应。",
+    ukCallResultTitle: "响应摘录",
+    ukCallRejected: "网关在派发前拒绝了测试。请检查密钥、模型设置和用量限制。",
+    ukCallFailed: "供应商没有返回完整响应，但仍可能计费。未发送重试。",
+    ukCallUnknown: "结果未知。供应商可能已经处理或计费。未发送重试。",
     ukCatalogHint: "要复制模型 ID，请先在导出中心选择当前回环网关，再测试模型目录。测试不会发起推理。",
     ukModelId: "最近一次目录测试返回的模型 ID", ukCopyModel: "复制模型 ID",
     ukDraftScope: "模型 ID 来自下一把密钥的授权草稿。",
@@ -3709,7 +3733,9 @@ function ukForgetCatalog() {
   $('#ukModelId').replaceChildren();
   $('#ukCatalog').hidden = true;
   $('#ukCatalogHint').hidden = false;
-  if (['ukChecking','ukTested','ukNoCatalog','ukBadBase'].includes(uk.status)) ukStatus(uk.ready?'ukReady':'ukUnavailable');
+  $('#ukCallText').textContent = ''; $('#ukCallResult').hidden = true;
+  if (['ukChecking','ukTested','ukNoCatalog','ukBadBase'].includes(uk.status) || uk.status.startsWith('ukCall'))
+    ukStatus(uk.ready?'ukReady':'ukUnavailable');
 }
 function ukClear() {
   ukForgetCatalog(); uk.issued = null; uk.copy = null;
@@ -3913,6 +3939,9 @@ function ukExport() {
   $('#ukExportScope').dataset.i18n = scope;
   $('#ukExportScope').textContent = t(scope);
   $('#ukTest').disabled = !!uk.op || !issued?.grant.length || !!issued.request;
+  $('#ukModelId').disabled = !!issued?.request;
+  $('#ukCall').disabled = !uk.ready || !!uk.op || !uk.secret || !ukSafeBase() ||
+    !issued?.catalog?.includes($('#ukModelId').value) || !!issued.request || !!issued.callUsed || !!window.__MCP_GATEWAY_DEMO__;
   const placeholder = '<SIGILRAIL_API_KEY>';
   let value = '';
   switch ($('#ukFormat').value) {
@@ -3989,7 +4018,7 @@ async function ukMutate(mode,key) {
       const matches = Array.isArray(granted) && granted.length>=1 && granted.length<=16 &&
         granted.length===models.length && new Set(granted).size===granted.length &&
         granted.every(id=>typeof id==='string' && ukAlias.test(id) && models.includes(id));
-      uk.issued = {grant:matches ? granted : [],catalog:out.key?.paused ? [] : null,request:null};
+      uk.issued = {grant:matches ? granted : [],catalog:out.key?.paused ? [] : null,request:null,revealUntil:performance.now()+60_000};
       uk.secret=out.apiKey; $('#ukSecret').value=out.apiKey; $('#ukOnce').hidden=false;
       uk.timer=setTimeout(ukClear,60000);
       $('#ukOnceTitle').focus();
@@ -4074,6 +4103,73 @@ $('#ukTest').addEventListener('click',async()=>{
     $('#ukCatalog').hidden = false;
     ukStatus('ukTested');
   } catch { if (current()) ukStatus('ukNoCatalog'); }
+  finally {
+    clearTimeout(timer);
+    if (uk.issued===issued && issued.request===request) { issued.request=null; ukExport(); }
+  }
+});
+// Bound the small local response and never render a raw provider or proxy error.
+async function ukCallJson(response) {
+  const maxBytes = 256 * 1024, reader = response.body?.getReader();
+  if (!reader) throw Error();
+  const decoder = new TextDecoder('utf-8',{fatal:true});
+  let bytes = 0, text = '';
+  try {
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) return JSON.parse(text+decoder.decode());
+      bytes += item.value.byteLength;
+      if (bytes>maxBytes) throw Error();
+      text += decoder.decode(item.value,{stream:true});
+    }
+  } catch (error) {
+    await reader.cancel().catch(()=>{});
+    throw error;
+  } finally { reader.releaseLock(); }
+}
+$('#ukCall').addEventListener('click',async()=>{
+  const issued = uk.issued, base = ukSafeBase(), model = $('#ukModelId').value;
+  if ($('#ukCall').disabled || !base || !issued?.catalog?.includes(model) ||
+      !uk.secret || state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__) return;
+  if (!confirm(t('ukCallConfirm',{model}))) return;
+  // Native confirmation can suspend the timer. Do not send after the reveal window.
+  if (uk.issued!==issued) return;
+  if (performance.now()>=issued.revealUntil) { ukClear(); return; }
+  // This may incur a charge; it is never an automatic extension of catalog discovery.
+  const request = new AbortController();
+  const timer = setTimeout(()=>request.abort(),35_000);
+  issued.callUsed = true; issued.request = request;
+  ukStatus('ukCallLoading'); ukExport();
+  const current = () => state.view==='universal-keys' && uk.issued===issued &&
+    issued.request===request && ukSafeBase()===base && $('#ukModelId').value===model;
+  try {
+    const response = await fetch(base+'/responses',{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+      headers:{authorization:'Bearer '+uk.secret,'content-type':'application/json'},
+      body:JSON.stringify({model,input:'Reply with the word OK only.',store:false,stream:false}),signal:request.signal});
+    if (!current()) return;
+    const body = await ukCallJson(response);
+    if (!current()) return;
+    if (request.signal.aborted) throw Error();
+    if (response.status!==200) {
+      const code = body?.error?.code ?? body?.error;
+      const refused = body?.status==='not-dispatched' ||
+        response.status===401 && code==='invalid-model-api-key' ||
+        response.status===404 && (code==='not_found' || code==='model_not_found') ||
+        response.status===429 && code==='model-api-key-capacity';
+      const providerUnfinished = response.status===502 && code==='provider_failed' ||
+        response.status===422 && code==='provider_incomplete';
+      ukStatus(refused ? 'ukCallRejected' : providerUnfinished ? 'ukCallFailed' : 'ukCallUnknown');
+      return;
+    }
+    const message = body?.output?.[0], content = message?.content?.[0];
+    if (body?.object!=='response' || body?.status!=='completed' || body.model!==model ||
+        !Array.isArray(body.output) || body.output.length!==1 || message?.type!=='message' || message?.role!=='assistant' ||
+        !Array.isArray(message.content) || message.content.length!==1 || content?.type!=='output_text' ||
+        typeof content.text!=='string' || !content.text.trim()) throw Error();
+    $('#ukCallText').textContent = content.text.replaceAll(uk.secret,'[REDACTED]').slice(0,512);
+    $('#ukCallResult').hidden = false;
+    ukStatus('ukCallDone');
+  } catch { if (current()) ukStatus('ukCallUnknown'); }
   finally {
     clearTimeout(timer);
     if (uk.issued===issued && issued.request===request) { issued.request=null; ukExport(); }

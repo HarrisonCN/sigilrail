@@ -100,6 +100,15 @@ the app does not infer a public URL from browser origin, Docker internals or
 Host headers. The **Test model catalog** control uses the one-time key for a
 read-only auth check. It makes no provider request or entitlement claim.
 
+With the one-time SI Key still visible, select a Model ID returned by that
+catalog check and choose **Send test request**. After you confirm, the browser
+sends the fixed text prompt “Reply with the word OK only.” to the same loopback
+Gateway's `POST /v1/responses` using this SI Key, never a provider key. The Gateway
+still applies the current issuer/model policy, API enablement, credentials and
+limits. The optional test can incur provider charges and is sent only once per
+displayed secret. Closing the page or losing the response does not prove that the
+provider stopped or did not charge. No retries are sent automatically.
+
 While the one-time key is visible, the Export Center uses **that key’s** issued
 aliases, not edits to the next grant. Choose **Use this loopback Gateway** and
 then **Test model catalog**. Select a Model ID from the key’s latest successful

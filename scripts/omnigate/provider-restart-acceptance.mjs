@@ -17,6 +17,7 @@ const model = 'gemini/gemini-fixture';
 const catalog = '/models?pageSize=100';
 const generate = '/models/gemini-fixture:generateContent';
 const prompt = 'controlled-acceptance-request';
+const testPrompt = 'Reply with the word OK only.';
 const reply = 'controlled-acceptance-response';
 let stage = 'setup';
 
@@ -83,7 +84,7 @@ async function run(entry, executablePath) {
          usageMetadata:{promptTokenCount:2,candidatesTokenCount:4,totalTokenCount:6}}));
   });
 
-  let browser, child, exited, origin, starts = 0, pageErrors = 0;
+  let browser, child, exited, origin, starts = 0, pageErrors = 0, cancelNextCall = false;
   function launch(environment, timeout) {
     return fork(new URL(import.meta.url), ['--gateway-fixture'], {
       env:environment, cwd:dir, timeout, execArgv:[], stdio:['ignore','ignore','ignore','ipc'],
@@ -122,7 +123,13 @@ async function run(entry, executablePath) {
     const page = await browser.newPage({viewport:{width:393,height:873},locale:'en-US',reducedMotion:'reduce'});
     page.setDefaultTimeout(12_000);
     page.on('pageerror', () => pageErrors++);
-    page.on('dialog', d => d.accept());
+    page.on('dialog', d => {
+      if (cancelNextCall && d.message().startsWith('Send one real request to ')) {
+        cancelNextCall = false;
+        return d.dismiss();
+      }
+      return d.accept();
+    });
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await page.addInitScript(() => localStorage.setItem('mcp-gateway.onboarded.v2','1'));
     await page.goto(origin + '/dashboard#' + path);
@@ -130,10 +137,11 @@ async function run(entry, executablePath) {
     await login(page, bearer);
     return page;
   }
-  async function issued(page) {
+  async function issued(page, beforeClear) {
     await page.locator('#ukOnce').waitFor();
     const token = await page.locator('#ukSecret').inputValue();
     assert(/^sk-si-[A-Za-z0-9_-]{43}$/.test(token));
+    await beforeClear?.(token);
     await page.locator('#ukDone').click();
     assert.equal(await page.locator('#ukSecret').inputValue(), '');
     return token;
@@ -151,6 +159,34 @@ async function run(entry, executablePath) {
     const data = await request(token, '/v1/responses', status, {model:alias,input:prompt});
     assert.equal(calls.length, before + (status === 200 ? 1 : 0));
     if (status === 200) assert.equal(data.output[0].content[0].text, reply);
+  }
+  async function callFromDashboard(page,token) {
+    const call = page.locator('#ukCall');
+    const before = calls.length, observed = [];
+    const isCall = req=>req.url()===origin+'/v1/responses' && req.method()==='POST';
+    const observe = req=>{ if (isCall(req)) observed.push(req); };
+    page.on('request',observe);
+    try {
+      assert(await call.isDisabled());
+      await page.getByRole('button',{name:'Test model catalog',exact:true}).click();
+      await page.getByText('Key authenticated successfully. No provider request was made.',{exact:true}).waitFor();
+      assert.equal(calls.length,before);
+      await page.locator('#ukModelId').selectOption(model);
+      cancelNextCall = true;
+      await call.click();
+      assert.equal(cancelNextCall,false);
+      assert.equal(observed.length,0);
+      assert.equal(calls.length,before);
+      assert(await call.isEnabled());
+      const [outbound] = await Promise.all([page.waitForRequest(isCall),call.click()]);
+      assert.equal(await outbound.headerValue('authorization'),'Bearer '+token);
+      assert.deepEqual(outbound.postDataJSON(),{model,input:testPrompt,store:false,stream:false});
+      await page.getByText('This SI Key received a real model response.',{exact:true}).waitFor();
+      assert.equal(await page.locator('#ukCallText').textContent(),reply);
+      assert(await call.isDisabled());
+      assert.equal(observed.length,1);
+      assert.equal(calls.length,before+1);
+    } finally { page.off('request',observe); }
   }
   async function history(ids) {
     const path = '/api/v1/token-usage';
@@ -225,13 +261,14 @@ async function run(entry, executablePath) {
     assert.equal(await page.locator('#ukBase').inputValue(), origin + '/v1');
     await page.locator('#ukRpm').fill('3');
     await page.locator('#ukCreate').click();
-    const original = await issued(page);
+    const original = await issued(page, token=>callFromDashboard(page,token));
+    assert(await page.locator('#ukCallResult').isHidden());
+    assert.equal(await page.locator('#ukCallText').textContent(),'');
     const first = await grantId();
     stage = 'grant-scope-and-usage';
     assert.deepEqual((await request(original, '/v1/models', 200)).data.map(m => m.id), [model]);
     await request(original, '/api/v1/token-usage', 401);
     await invoke(original, 404, 'gemini/extra-allowed');
-    await invoke(original, 200);
     stage = 'issuer-scope-preview';
     await readScope(page,'Active');
     await scopeButton(page).click();
@@ -349,11 +386,12 @@ async function run(entry, executablePath) {
     assert.deepEqual(calls, ['list','infer','infer','infer']);
     for (const file of [vault.file, grants.file, config.tokenIntelligence.sqlitePath]) {
       const bytes = await readFile(file);
-      for (const value of [upstream,original,replacement,manager,issuer,...Object.values(env),prompt,reply]) assert(!bytes.includes(value));
+      for (const value of [upstream,original,replacement,manager,issuer,...Object.values(env),prompt,testPrompt,reply]) assert(!bytes.includes(value));
     }
     return {result:'controlled-pass',platform:process.platform,node:process.version,browser:name,version:browser.version(),
       gatewayStarts:starts,provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
       scopePreview:'active, paused, legacy fallback, stale response, both languages; no extra provider calls',
+      dashboardTest:'one acknowledged live-style fixture inference with the issued SI Key; cancelled prompt sent zero requests',
       catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'infer').length,
       durableEvents:events.length,fixtureTokens:events.reduce((sum,e) => sum + e.totalTokens, 0),cost:null,p0:'not-qualified'};
   } finally {
