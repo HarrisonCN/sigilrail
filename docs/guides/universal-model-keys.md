@@ -68,6 +68,25 @@ is uncertain, refresh the list rather than repeating the request blindly.
 | `POST /api/v1/ai/keys/:id/pause` / `…/:id/resume` | No body. Returns 204 for the requested state. Pause rejects new authentication, including model lists. Resume requires the original issuer binding, a live key and all aliases still authorized. Previously dispatched work may still complete. |
 | `DELETE /api/v1/ai/keys/:id` | No body. Revokes the named issuer's key; 204 if removed. Does not stop already submitted provider work. |
 
+### Read-only effective scope preview
+
+Send `X-Sigilrail-Scope-Preview: 1` on a bodyless `GET /api/v1/ai/keys`
+using the issuing Gateway credential. Without this header the normal key list
+is unchanged. The opt-in response instead contains `scopePreview`, one entry per
+retained issuance matching both the current issuer identity and its credential
+binding. A different credential with the same name cannot preview those rows.
+
+- `id`, `keyState` (active, paused, expired or not-yet-valid) and `issuedCount`
+  describe the original grant. Expiration takes precedence over pause.
+- `outsideScopeCount` counts exact issued aliases absent from the issuer's
+  current deployment scope, independent of the key's own lifetime and pause.
+- `effectiveAliases` lists the intersection in issuance order for active keys;
+  all other states yield an empty array. An active key may have no aliases left.
+
+This is not a grant, a reservation, or a test of provider credentials, availability
+or entitlement. No provider is contacted. Later requests independently check
+current access, limits and credentials. Removed or pruned rows are not history.
+
 Exports for Base URL, JSON, YAML, .env, cURL, Python, TypeScript and selected
 configured model aliases use placeholders, never a provider credential or full
 delegated key. The URL must explicitly match the current loopback deployment;

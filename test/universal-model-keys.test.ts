@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Gateway } from '../src/gateway/index.js';
+import * as ops from '../src/gateway/ops-events.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 import { hashApiKey } from '../src/auth/middleware.js';
 import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
@@ -45,6 +46,9 @@ const call = (base:string, path:string, key:string, method='GET', value?:unknown
   realFetch(base+path,{method,headers:{authorization:'Bearer '+key,...(value!==undefined ? {'content-type':'application/json'}:{})},
     ...(value===undefined ? {} : {body:JSON.stringify(value)})});
 const create = (base:string, grant:unknown=scope,key=issuer) => call(base,'/api/v1/ai/keys',key,'POST',grant);
+const preview = (base:string, key:string, mode='1') => realFetch(base+'/api/v1/ai/keys',{
+  headers:{authorization:'Bearer '+key,'X-Sigilrail-Scope-Preview':mode},
+});
 
 it('projects only per-slot next steps to the manager, excluding absent, restricted and inactive issuers', async ()=>{
   const manager = 'fixture-provider-manager';
@@ -82,6 +86,7 @@ it('projects only per-slot next steps to the manager, excluding absent, restrict
   expect((await get(issuer)).status).toBe(403);
   expect((await get(other)).status).toBe(403);
   expect((await create(base,scope,manager)).status).toBe(403);
+  expect((await preview(base,manager)).status).toBe(403);
   const offered = (token:string) => realFetch(base+'/api/v1/ai/models',{
     headers:{authorization:'Bearer '+token,'X-Sigilrail-Onboarding':'1'},
   });
@@ -170,6 +175,55 @@ it('issues a real persistent, owner-bound one-time key; permits exact SDK aliase
   expect(after.keys[0]).toMatchObject({localAttempts:1,lastUsedAt:expect.any(Number),observedTokens:3,reportedUsageAttempts:1,unknownUsageAttempts:0});
 });
 
+it('previews only the bound issuer scope without changing the legacy listing, auditing secrets or contacting providers', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
+  let base=await start();
+  const {key,apiKey}=await (await create(base,{...scope,name:'private name',note:'private note'})).json();
+  const path='/api/v1/ai/keys';
+  const legacy=await (await call(base,path,issuer)).json();
+  expect(legacy).toEqual({keys:[{...key,localAttempts:0,lastUsedAt:null,observedTokens:null,
+    reportedUsageAttempts:0,unknownUsageAttempts:0}]});
+  const events=vi.spyOn(ops,'emitOpsEvent');
+  const response=await preview(base,issuer);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('vary')?.toLowerCase()).toContain('x-sigilrail-scope-preview');
+  expect(await response.json()).toEqual({scopePreview:[{id:key.id,keyState:'active',issuedCount:2,
+    outsideScopeCount:0,effectiveAliases:[alias,second]}]});
+  expect(events.mock.calls.filter(([e])=>e.source==='model-hub')).toEqual([]);
+  expect(await (await preview(base,other)).json()).toEqual({scopePreview:[]});
+  expect((await preview(base,issuer,'0')).status).toBe(400);
+  expect((await preview(base,apiKey)).status).toBe(401);
+  expect(await (await call(base,path,issuer)).json()).toEqual(legacy);
+  expect((await call(base,path+'/'+key.id+'/pause',issuer,'POST')).status).toBe(204);
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[{id:key.id,keyState:'paused',
+    issuedCount:2,outsideScopeCount:0,effectiveAliases:[]}]});
+  expect((await call(base,'/v1/models',apiKey)).status).toBe(401);
+  expect((await call(base,path+'/'+key.id+'/resume',issuer,'POST')).status).toBe(204);
+  expect((await (await preview(base,issuer)).json()).scopePreview[0].effectiveAliases).toEqual([alias,second]);
+  await gateway!.stop();
+  const next='new-fixture-issuer-same-label';
+  base=await start({...auth,apiKeys:[{name:'a',key:next},auth.apiKeys[1]!]});
+  expect(await (await preview(base,next)).json()).toEqual({scopePreview:[]});
+  expect(outbound).not.toHaveBeenCalled();
+});
+
+it('previews retained future and expired keys without making either usable', async ()=>{
+  const store=UniversalModelKeys.open(options());
+  const parent=hashApiKey(issuer), grant={models:[alias],rpm:1,concurrency:1}, now=Date.now();
+  // Provision an issuance in a later clock epoch, then an older one. Both
+  // MAC-protected rows are retained; neither is currently valid.
+  const future=store.issue('key:a',parent,grant,now+180_000,now+120_000)!;
+  const expired=store.issue('key:a',parent,grant,now-60_000,now-120_000)!;
+  store.clear();
+  const base=await start();
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[
+    {id:future.key.id,keyState:'not-yet-valid',issuedCount:1,outsideScopeCount:0,effectiveAliases:[]},
+    {id:expired.key.id,keyState:'expired',issuedCount:1,outsideScopeCount:0,effectiveAliases:[]},
+  ]});
+  for (const token of [expired.secret,future.secret]) expect((await call(base,'/v1/models',token)).status).toBe(401);
+});
+
 it('intersects an existing SI grant with the restarted deployment on every model surface', async ()=>{
   const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
   let base=await start();
@@ -189,6 +243,8 @@ it('intersects an existing SI grant with the restarted deployment on every model
   expect(offered.models.map((row:{provider:string;id:string})=>row.provider+'/'+row.id)).toEqual(['openai/added',second]);
   const list=await (await call(base,'/v1/models',apiKey)).json();
   expect(list.data.map((row:{id:string})=>row.id)).toEqual([second]);
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[{id:key.id,keyState:'active',
+    issuedCount:2,outsideScopeCount:1,effectiveAliases:[second]}]});
   expect((await call(base,'/v1/models/'+encodeURIComponent(second),apiKey)).status).toBe(200);
   for (const model of [alias,'openai/added']) {
     expect((await call(base,'/v1/models/'+encodeURIComponent(model),apiKey)).status).toBe(404);
@@ -211,10 +267,12 @@ it('atomically rotates, revokes across restart and invalidates delegations when 
   const rotate=()=>call(base,'/api/v1/ai/keys/'+first.key.id+'/rotate',issuer,'POST');
   const changed=await rotate();expect(changed.status).toBe(201);
   const second=await changed.json();
+  expect((await (await preview(base,issuer)).json()).scopePreview.map((row:{id:string})=>row.id)).toEqual([second.key.id]);
   expect((await rotate()).status).toBe(404);
   expect((await call(base,'/v1/models',first.apiKey)).status).toBe(401);
   expect((await call(base,'/v1/models',second.apiKey)).status).toBe(200);
   expect((await call(base,'/api/v1/ai/keys/'+second.key.id,issuer,'DELETE')).status).toBe(204);
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[]});
   const third=await (await create(base)).json();
   await gateway!.stop();base=await start();
   expect((await call(base,'/v1/models',second.apiKey)).status).toBe(401);

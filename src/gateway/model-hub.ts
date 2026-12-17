@@ -819,7 +819,31 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     };
     router.get('/keys',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
       try {
-        const keys = store.list((req as AuthedRequest).clientId!).map(key=>{
+        const owner = (req as AuthedRequest).clientId!;
+        const previewHeader = 'x-sigilrail-scope-preview';
+        res.vary(previewHeader);
+        const mode = req.get(previewHeader);
+        if (mode !== undefined) {
+          if (mode !== '1' || req.headersDistinct[previewHeader]?.length !== 1 || hasBody(req)) {
+            return void res.status(400).json({error:'invalid-model-key-request'});
+          }
+          const binding = issuerVerifier(owner);
+          if (!binding) return void res.status(403).json({error:'model-key-management-denied'});
+          // Pure scope projection: never read a provider credential, refresh
+          // metadata, or accept this snapshot as permission for a later request.
+          const grants = store.boundScopes(owner, binding);
+          const allowed = new Set(catalog(req).map(row => row.provider + '/' + row.id));
+          const now = Date.now();
+          const scopePreview = grants.map(({id, models, issuedAt, expiresAt, paused}) => {
+            const keyState = now < issuedAt ? 'not-yet-valid' : now >= expiresAt ? 'expired'
+              : paused ? 'paused' : 'active';
+            const retained = models.filter(alias => allowed.has(alias));
+            return {id, keyState, issuedCount:models.length, outsideScopeCount:models.length - retained.length,
+              effectiveAliases:keyState === 'active' ? retained : []};
+          });
+          return void res.json({scopePreview});
+        }
+        const keys = store.list(owner).map(key=>{
           const usage = keyUsage.get(key.id);
           return {...key,localAttempts:usage?.attempts ?? 0,lastUsedAt:usage?.lastUsedAt ?? null,
             observedTokens:usage?.observedTokens ?? null, reportedUsageAttempts:usage?.reportedUsageAttempts ?? 0,
