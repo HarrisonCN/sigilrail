@@ -70,7 +70,13 @@ is uncertain, refresh the list rather than repeating the request blindly.
 
 ### Read-only effective scope preview
 
-Send `X-Sigilrail-Scope-Preview: 1` on a bodyless `GET /api/v1/ai/keys`
+In **Model Hub → Universal API Keys → Your keys**, select **Check current model
+scope** on a key. The panel distinguishes the original grant from aliases still
+in the current deployer's scope, and never enables a model or runs inference.
+Refresh the key list before rechecking a missing or unavailable result. On older
+Gateways, the ordinary key list still works; it is not shown as verified scope.
+
+For direct API access, send `X-Sigilrail-Scope-Preview: 1` on a bodyless `GET /api/v1/ai/keys`
 using the issuing Gateway credential. Without this header the normal key list
 is unchanged. The opt-in response instead contains `scopePreview`, one entry per
 retained issuance matching both the current issuer identity and its credential

@@ -1367,6 +1367,12 @@ const I18N = {
     ukMetadata: "{n} attempts in this process · expires {at}",
     ukLast: "Last dispatch: {at}",
     ukExpired: "Expired",
+    ukScope: "Check current model scope", ukScopeLoading: "Checking current model scope…",
+    ukScopeUnavailable: "Current scope is unavailable. Refresh the key list before checking again.",
+    ukScopeActive: "Active", ukScopeFuture: "Not yet valid",
+    ukScopeSummary: "Status: {state} · {n} issued · {outside} outside current deployment scope",
+    ukScopeEmpty: "No effective model aliases.",
+    ukScopeBoundary: "Read-only snapshot. This does not verify provider access or guarantee a future request.",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
     mcDraft: 'Unsaved key. Save or clear this input before checking the catalog.',
@@ -1640,6 +1646,12 @@ const I18N = {
     ukMetadata: "本进程已发起 {n} 次 · 有效期至 {at}",
     ukLast: "最近一次派发：{at}",
     ukExpired: "已过期",
+    ukScope: "查看当前模型范围", ukScopeLoading: "正在核对当前模型范围…",
+    ukScopeUnavailable: "无法读取当前范围。请刷新密钥列表后再查看。",
+    ukScopeActive: "有效", ukScopeFuture: "尚未生效",
+    ukScopeSummary: "状态：{state} · 签发时 {n} 个 · 当前部署范围外 {outside} 个",
+    ukScopeEmpty: "没有有效的模型别名。",
+    ukScopeBoundary: "只读快照，不验证供应商权限，也不保证后续请求成功。",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
     mcDraft: '密钥尚未保存。请先保存或清空输入，再查看目录。',
@@ -3656,7 +3668,7 @@ $('#mdPrevious').addEventListener('click',()=>mdLoad(false,Math.max(0,md.offset-
 $('#mdNext').addEventListener('click',()=>{ if(md.next!==null) mdLoad(false,md.next,md.search); });
 
 // ─── Universal model keys (local preview) ─────────────────────────────────────
-const uk = {ready:false,op:null,usage:null,handoff:[],models:[],keys:[],secret:null,issued:null,copy:null,timer:null,status:'ukUnavailable'};
+const uk = {ready:false,op:null,usage:null,scope:null,handoff:[],models:[],keys:[],secret:null,issued:null,copy:null,timer:null,status:'ukUnavailable'};
 const ukAlias = /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ukId = /^[a-f0-9-]{36}$/;
 const ukHandoffStorage = 'mcp-gateway.si-key-handoff.v1';
@@ -3731,6 +3743,7 @@ function ukCloseUsage() {
 async function ukShowUsage(key,button,panel) {
   if (state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__ || !uk.ready ||
       uk.op || !uk.keys.includes(key) || !panel.isConnected) return;
+  ukCloseScope();
   const collapse = uk.usage?.button===button;
   ukCloseUsage();
   if (collapse) return;
@@ -3770,8 +3783,64 @@ async function ukShowUsage(key,button,panel) {
     if (current()) panel.textContent=t(e.status===404 ? 'tiDisabled' : [401,403].includes(e.status) ? 'tiRestricted' : 'tiError');
   } finally { clearTimeout(timer); }
 }
+function ukCloseScope() {
+  const prior = uk.scope;
+  if (!prior) return;
+  uk.scope = null;
+  prior.request.abort();
+  prior.button.setAttribute('aria-expanded','false');
+  prior.panel.hidden = true;
+  prior.panel.replaceChildren();
+}
+const ukScopeStates = new Map([
+  ['active','ukScopeActive'], ['paused','ukPaused'], ['expired','ukExpired'], ['not-yet-valid','ukScopeFuture'],
+]);
+async function ukShowScope(key,button,panel) {
+  if (state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__ || !uk.ready ||
+      uk.op || !uk.keys.includes(key) || !panel.isConnected) return;
+  const collapse = uk.scope?.button===button;
+  ukCloseScope(); ukCloseUsage();
+  if (collapse) return;
+  const request = new AbortController();
+  const active = {request,button,panel};
+  uk.scope = active;
+  const current = () => uk.scope===active && state.view==='universal-keys' &&
+    uk.ready && !uk.op && uk.keys.includes(key) && panel.isConnected;
+  button.setAttribute('aria-expanded','true');
+  panel.hidden = false;
+  panel.textContent = t('ukScopeLoading');
+  const timer = setTimeout(()=>request.abort(),8000);
+  try {
+    const data = await api('/ai/keys',{signal:request.signal,redirect:'error',
+      headers:{'X-Sigilrail-Scope-Preview':'1'}});
+    if (!current()) return;
+    if (request.signal.aborted || !Array.isArray(data?.scopePreview) || data.scopePreview.length>8) throw Error();
+    const matches = data.scopePreview.filter(row=>row?.id===key.id);
+    if (matches.length!==1) throw Error();
+    const {keyState,issuedCount,outsideScopeCount,effectiveAliases} = matches[0];
+    const label = ukScopeStates.get(keyState);
+    if (!label || issuedCount!==key.models.length || !Number.isSafeInteger(outsideScopeCount) ||
+        outsideScopeCount<0 || outsideScopeCount>issuedCount || !Array.isArray(effectiveAliases) ||
+        effectiveAliases.length!==(keyState==='active' ? issuedCount-outsideScopeCount : 0)) throw Error();
+    let last = -1;
+    for (const alias of effectiveAliases) {
+      const index = key.models.indexOf(alias);
+      if (index<=last) throw Error();
+      last = index;
+    }
+    const summary = document.createElement('p'), aliases = document.createElement('p'), note = document.createElement('p');
+    summary.textContent = t('ukScopeSummary',{state:t(label),n:issuedCount,outside:outsideScopeCount});
+    aliases.style.overflowWrap = 'anywhere';
+    aliases.textContent = effectiveAliases.length ? effectiveAliases.join(', ') : t('ukScopeEmpty');
+    note.className = 'muted'; note.textContent = t('ukScopeBoundary');
+    panel.replaceChildren(summary,aliases,note);
+  } catch {
+    // Older Gateways can return the ordinary list. It is not a scope proof.
+    if (current()) panel.textContent = t('ukScopeUnavailable');
+  } finally { clearTimeout(timer); }
+}
 function ukRender() {
-  ukCloseUsage();
+  ukCloseUsage(); ukCloseScope();
   const panel = $('#ukList');
   const current = new Set(Array.from($('#ukModels').selectedOptions, e => e.value));
   $('#ukModels').replaceChildren(...uk.models.map(model => new Option(model,model,false,current.has(model))));
@@ -3812,8 +3881,16 @@ function ukRender() {
     button.setAttribute('aria-controls',history.id);
     history.className='uk-usage'; history.hidden=true; history.setAttribute('role','status');
     button.addEventListener('click',()=>ukShowUsage(key,button,history));
-    actions.append(button);
-    card.append(label,details,meta,observed,actions,history); row.append(card); panel.append(row);
+    const scope = document.createElement('button'), preview = document.createElement('div');
+    scope.type='button'; scope.className='btn sm'; scope.dataset.i18n='ukScope';
+    scope.textContent=t('ukScope'); scope.disabled=locked || !!window.__MCP_GATEWAY_DEMO__;
+    scope.setAttribute('aria-expanded','false');
+    preview.id='uk-scope-'+panel.childElementCount;
+    scope.setAttribute('aria-controls',preview.id);
+    preview.className='uk-scope'; preview.hidden=true; preview.setAttribute('role','status');
+    scope.addEventListener('click',()=>ukShowScope(key,scope,preview));
+    actions.append(button,scope);
+    card.append(label,details,meta,observed,actions,history,preview); row.append(card); panel.append(row);
   }
   ukExport();
 }
@@ -4672,6 +4749,7 @@ function renderSecurity() {
 // ─── Language ────────────────────────────────────────────────────────────────
 $('#langBtn').addEventListener('click', () => transition(() => {
   lang = lang === 'zh' ? 'en' : 'zh';
+  ukCloseScope();
   store.set(LS.lang, lang);
   applyI18n(); if (state.view==='feature-control') fcRender(); buildNav(); renderKpiShell(); renderOverview(); renderStream(); renderHealthMini(); updateLive(); tiRender(); mhRender(); mcRender();
   if (state.servers.length) renderServers();
