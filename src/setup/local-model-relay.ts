@@ -65,28 +65,35 @@ export async function provisionLocalModelRelay(directory:string, exactAlias:stri
   const full = validateConfig(raw);
   assertModelHubSecretIsolation(full);
   const hub = full.modelHub!;
-  const parentIdentity = lstatSync(parent);
-  if (!parentIdentity.isDirectory() || parentIdentity.uid!==process.getuid() ||
-      (parentIdentity.mode&0o022)!==0 || realpathSync(parent)!==parent || lstatSync(target,{throwIfNoEntry:false}))
-    throw new Error('Choose a new private directory under a canonical parent owned by this user, not writable by others. Existing files were not changed.');
-  let dir:number|undefined, created=false, staged=false;
+  let parentDir:number|undefined, dir:number|undefined, created=false, staged=false;
   let check:(()=>void)|undefined;
   const stage = join(target,'.relay-'+randomUUID());
   try {
+    // Open first and pin the descriptors. Permission checks use the objects the
+    // process actually opened, not lstat results from before open().
+    parentDir = openSync(parent,flags);
+    const parentIdentity = fstatSync(parentDir);
+    const checkParent = () => {
+      const current = lstatSync(parent);
+      if (!parentIdentity.isDirectory() || parentIdentity.uid!==process.getuid!() || (parentIdentity.mode&0o022)!==0 ||
+          current.uid!==parentIdentity.uid || (current.mode&0o022)!==0 || current.dev!==parentIdentity.dev ||
+          current.ino!==parentIdentity.ino || realpathSync(parent)!==parent) throw Error();
+    };
+    checkParent();
+    // mkdir is exclusive: never lstat-and-create, nor open an old target.
     mkdirSync(target,{mode:0o700});
     created=true;
-    const parentDir = openSync(parent,flags);
-    try { fsyncSync(parentDir); } finally { closeSync(parentDir); }
-    dir=openSync(target,flags);
+    dir = openSync(target,flags);
     const original = fstatSync(dir);
     check = () => {
-      const owner = lstatSync(parent), current = lstatSync(target);
-      if (!owner.isDirectory() || owner.uid!==parentIdentity.uid || (owner.mode&0o022)!==0 ||
-          owner.dev!==parentIdentity.dev || owner.ino!==parentIdentity.ino) throw Error();
-      if (!current.isDirectory() || current.uid!==process.getuid!() || (current.mode&0o077)!==0 ||
-          current.dev!==original.dev || current.ino!==original.ino || realpathSync(target)!==target) throw Error();
+      checkParent();
+      const current = lstatSync(target);
+      if (!original.isDirectory() || original.uid!==process.getuid!() || (original.mode&0o077)!==0 ||
+          current.uid!==original.uid || (current.mode&0o077)!==0 || current.dev!==original.dev ||
+          current.ino!==original.ino || realpathSync(target)!==target) throw Error();
     };
     check();
+    fsyncSync(parentDir);
     (await EncryptedModelHubCredentials.open(hub,true)).clear();
     check();
     UniversalModelKeys.open(hub.universalKeys!,true).clear();
@@ -103,10 +110,11 @@ export async function provisionLocalModelRelay(directory:string, exactAlias:stri
   } catch {
     throw new Error(created
       ? 'Could not confirm setup. Inspect the new private directory; do not overwrite its files or start an uncertain configuration.'
-      : 'Could not create a new private directory. Existing files were not changed.');
+      : 'Choose a new private directory under a canonical parent owned by this user, not writable by others. Existing files were not changed.');
   } finally {
     if (staged) { try { check?.(); unlinkSync(stage); } catch { /* leave uncertain data untouched */ } }
     if (dir!==undefined) closeSync(dir);
+    if (parentDir!==undefined) closeSync(parentDir);
   }
   return {configPath,managerKey,issuerKey};
 }
