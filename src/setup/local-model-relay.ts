@@ -1,0 +1,112 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { hashApiKey } from '../auth/middleware.js';
+import { validateConfig } from '../config/loader.js';
+import { assertModelHubSecretIsolation } from '../gateway/model-hub.js';
+import { modelProviderIds } from '../providers/model-hub-config.js';
+import { importUniversalIntegrityKey } from '../secrets/model-hub-key-custody.js';
+import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
+import { EncryptedModelHubCredentials } from '../secrets/model-hub-vault.js';
+import { UniversalModelKeys } from '../secrets/universal-model-keys.js';
+
+export const relayRootNames = {
+  vault: 'SIGILRAIL_MODEL_VAULT_LOCAL_RELAY',
+  issuance: 'SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY',
+} as const;
+
+const manager = 'provider-manager', issuer = 'model-issuer';
+const storeNames = ['provider-vault.sqlite','si-keys.sqlite'] as const;
+const randomBearer = () => 'sr-local-'+randomBytes(32).toString('base64url');
+
+function requireRoots() {
+  const vault = process.env[relayRootNames.vault], issuance = process.env[relayRootNames.issuance];
+  try {
+    if (vault===issuance) throw Error();
+    // Both stores use this canonical encoding, but derive/import differently.
+    importUniversalIntegrityKey(vault);
+    importUniversalIntegrityKey(issuance);
+  } catch {
+    throw new Error('Provide separate canonical 32-byte Base64URL roots in '+relayRootNames.vault+
+      ' and '+relayRootNames.issuance+'. Do not put root values in command arguments or configuration.');
+  }
+}
+
+/** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
+export async function provisionLocalModelRelay(directory:string, exactAlias:string) {
+  requireModelHubStoragePlatform('Model Hub encrypted credential store');
+  if (typeof process.getuid!=='function') throw new Error('Local model relay setup requires private POSIX storage.');
+  const parts = exactAlias.split('/');
+  const provider = modelProviderIds.find(id=>id===parts[0]), model = parts[1];
+  if (!provider || parts.length!==2 || !model || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(model) ||
+      /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model)) {
+    throw new Error('Specify one supported provider/exact-model-id. Never enter a credential as the model ID.');
+  }
+  requireRoots();
+  const target = resolve(directory), parent = dirname(target);
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const configPath = join(target,'gateway.json');
+  const managerKey = randomBearer(), issuerKey = randomBearer();
+  const raw = {
+    version:13, host:'127.0.0.1', port:4000, servers:[],
+    auth:{strategy:'api-key',apiKeys:[
+      {name:manager,key:hashApiKey(managerKey)}, {name:issuer,key:hashApiKey(issuerKey)},
+    ]},
+    security:{dnsRebindingProtection:true,authLockout:true},
+    modelHub:{
+      credentialManagement:{mode:'encrypted-local',managerClientIds:['key:'+manager],file:join(target,storeNames[0]),
+        storeId:randomUUID(),masterKeyEnv:relayRootNames.vault,keyId:'local-relay',keyVersion:1},
+      universalKeys:{file:join(target,storeNames[1]),storeId:randomUUID(),
+        integrityKeyEnv:relayRootNames.issuance,issuerClientIds:['key:'+issuer]},
+      openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+      [provider]:{credentialSource:'managed-encrypted',clientIds:['key:'+issuer],models:[model]},
+    },
+  };
+  const full = validateConfig(raw);
+  assertModelHubSecretIsolation(full);
+  const hub = full.modelHub!;
+  const parentIdentity = lstatSync(parent);
+  if (!parentIdentity.isDirectory() || parentIdentity.uid!==process.getuid() ||
+      (parentIdentity.mode&0o022)!==0 || realpathSync(parent)!==parent || lstatSync(target,{throwIfNoEntry:false}))
+    throw new Error('Choose a new private directory under a canonical parent owned by this user, not writable by others. Existing files were not changed.');
+  let dir:number|undefined, created=false, staged=false;
+  let check:(()=>void)|undefined;
+  const stage = join(target,'.relay-'+randomUUID());
+  try {
+    mkdirSync(target,{mode:0o700});
+    created=true;
+    const parentDir = openSync(parent,flags);
+    try { fsyncSync(parentDir); } finally { closeSync(parentDir); }
+    dir=openSync(target,flags);
+    const original = fstatSync(dir);
+    check = () => {
+      const owner = lstatSync(parent), current = lstatSync(target);
+      if (!owner.isDirectory() || owner.uid!==parentIdentity.uid || (owner.mode&0o022)!==0 ||
+          owner.dev!==parentIdentity.dev || owner.ino!==parentIdentity.ino) throw Error();
+      if (!current.isDirectory() || current.uid!==process.getuid!() || (current.mode&0o077)!==0 ||
+          current.dev!==original.dev || current.ino!==original.ino || realpathSync(target)!==target) throw Error();
+    };
+    check();
+    (await EncryptedModelHubCredentials.open(hub,true)).clear();
+    check();
+    UniversalModelKeys.open(hub.universalKeys!,true).clear();
+    check();
+    const names = readdirSync(target);
+    if (names.length!==storeNames.length || !storeNames.every(name=>names.includes(name))) throw Error();
+    const fd = openSync(stage,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    staged=true;
+    try { writeFileSync(fd,JSON.stringify(raw,null,2)+'\n'); fsyncSync(fd); } finally { closeSync(fd); }
+    check();
+    linkSync(stage,configPath);
+    unlinkSync(stage); staged=false;
+    fsyncSync(dir);
+  } catch {
+    throw new Error(created
+      ? 'Could not confirm setup. Inspect the new private directory; do not overwrite its files or start an uncertain configuration.'
+      : 'Could not create a new private directory. Existing files were not changed.');
+  } finally {
+    if (staged) { try { check?.(); unlinkSync(stage); } catch { /* leave uncertain data untouched */ } }
+    if (dir!==undefined) closeSync(dir);
+  }
+  return {configPath,managerKey,issuerKey};
+}

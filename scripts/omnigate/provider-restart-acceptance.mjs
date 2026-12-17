@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -25,7 +25,7 @@ let stage = 'setup';
 // credential nor a pre-populated model response. Only the two test URLs are routed.
 async function serve() {
   process.on('disconnect', () => process.exit(1));
-  const [{config, fixturePort, initialize, expectedRefusal}] = await once(process, 'message');
+  const [{config, fixturePort, expectedRefusal}] = await once(process, 'message');
   const nativeFetch = globalThis.fetch;
   globalThis.fetch = (input, options) => {
     const path = [catalog, generate].find(p => String(input) === 'https://generativelanguage.googleapis.com/v1beta' + p);
@@ -33,12 +33,6 @@ async function serve() {
     return nativeFetch('http://127.0.0.1:' + fixturePort + path, {...options, redirect:'error'});
   };
   const {Gateway} = await import('../../dist/gateway/index.js');
-  if (initialize) {
-    const {EncryptedModelHubCredentials} = await import('../../dist/secrets/model-hub-vault.js');
-    const {UniversalModelKeys} = await import('../../dist/secrets/universal-model-keys.js');
-    (await EncryptedModelHubCredentials.open(config.modelHub, true)).clear();
-    UniversalModelKeys.open(config.modelHub.universalKeys, true).clear();
-  }
   const gateway = new Gateway(config);
   if (expectedRefusal) {
     await assert.rejects(() => gateway.start(), {message:expectedRefusal});
@@ -56,21 +50,37 @@ async function run(entry, executablePath) {
   const name = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
   assert(['chromium','firefox'].includes(name) && entry);
   const engine = (await import(pathToFileURL(resolve(entry))))[name];
-  const manager = secret(), issuer = secret(), upstream = secret();
+  const upstream = secret();
   const dir = await mkdtemp(join(tmpdir(), 'sigilrail-provider-check-'));
-  const vault = {mode:'encrypted-local',managerClientIds:['key:manager'],file:join(dir,'vault.db'),
-    storeId:randomUUID(),masterKeyEnv:'SIGILRAIL_MODEL_VAULT_RESTART',keyId:'fixture',keyVersion:1};
-  const grants = {file:join(dir,'keys.db'),storeId:randomUUID(),
-    integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_RESTART',issuerClientIds:['key:issuer']};
+  const {provisionLocalModelRelay,relayRootNames} = await import('../../dist/setup/local-model-relay.js');
+  const {loadConfig} = await import('../../dist/config/loader.js');
+  const env = {[relayRootNames.vault]:secret(),[relayRootNames.issuance]:secret()};
+  const previous = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+  let setup, deployed;
+  try {
+    Object.assign(process.env,env);
+    setup = await provisionLocalModelRelay(join(dir,'relay'),model);
+    deployed = await loadConfig(setup.configPath);
+  } catch (error) {
+    await rm(dir,{recursive:true,force:true});
+    throw error;
+  } finally {
+    for (const [key,value] of Object.entries(previous)) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  }
+  const {managerKey:manager,issuerKey:issuer}=setup;
+  const {credentialManagement:vault,universalKeys:grants,gemini}=deployed.modelHub;
+  assert.deepEqual(gemini.models,[model.split('/')[1]]);
   const config = {
-    host:'127.0.0.1',port:0,logLevel:'error',dashboard:{enabled:true},servers:[],
-    security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
-    auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'issuer',key:issuer}]},
+    ...deployed,port:0,logLevel:'error',
+    security:{...deployed.security,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
     tokenIntelligence:{enabled:true,sqlitePath:join(dir,'usage.db')},
-    modelHub:{credentialManagement:vault,universalKeys:grants,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
-      gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer']}},
+    // The test adds an operator-approved alias only to assert that a caller's
+    // broader deployment permission does not automatically widen the SI Key.
+    modelHub:{...deployed.modelHub,gemini:{...gemini,models:[...gemini.models,'extra-allowed']}},
   };
-  const env = {[vault.masterKeyEnv]:secret(),[grants.integrityKeyEnv]:secret()};
   const calls = [];
   const fixture = createServer((req, res) => {
     req.resume();
@@ -102,7 +112,7 @@ async function run(entry, executablePath) {
     child = launch(env);
     exited = once(child, 'exit');
     const ready = once(child, 'message', {signal:AbortSignal.timeout(20_000)});
-    child.send({config,fixturePort:fixture.address().port,initialize:starts === 1});
+    child.send({config,fixturePort:fixture.address().port});
     const [msg] = await Promise.race([ready, exited]);
     assert(Number.isInteger(msg?.port) && msg.port > 0);
     origin = 'http://127.0.0.1:' + msg.port;
@@ -196,7 +206,7 @@ async function run(entry, executablePath) {
     assert.deepEqual(events.map(e => e.siKeyId).sort(), [...ids].sort());
     for (const e of events) {
       assert.equal(e.source, 'model-hub');
-      assert.equal(e.gatewayIdentity, 'key:issuer');
+      assert.equal(e.gatewayIdentity, 'key:model-issuer');
       assert.equal(e.invocationSurface, 'si-key');
       assert.equal(e.provider, 'gemini');
       assert.equal(e.status, 'success');
@@ -389,7 +399,7 @@ async function run(entry, executablePath) {
       for (const value of [upstream,original,replacement,manager,issuer,...Object.values(env),prompt,testPrompt,reply]) assert(!bytes.includes(value));
     }
     return {result:'controlled-pass',platform:process.platform,node:process.version,browser:name,version:browser.version(),
-      gatewayStarts:starts,provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
+      gatewayStarts:starts,setup:'generated private config and both authenticated stores',provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
       scopePreview:'active, paused, legacy fallback, stale response, both languages; no extra provider calls',
       dashboardTest:'one acknowledged live-style fixture inference with the issued SI Key; cancelled prompt sent zero requests',
       catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'infer').length,
