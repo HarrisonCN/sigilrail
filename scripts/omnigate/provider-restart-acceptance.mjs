@@ -184,6 +184,19 @@ async function run(entry, executablePath) {
     assert((await usage.textContent()).includes('successful with unconfirmed model: 1'));
     assert(await usage.evaluate(node=>node.scrollWidth<=node.clientWidth));
   }
+  const scopeText = 'Check current model scope';
+  const scopeButton = (page, label=scopeText) => page.getByRole('button',{name:label,exact:true});
+  const scopePanel = page => page.locator('#ukList .uk-scope');
+  async function readScope(page, state) {
+    const before = calls.length;
+    const panel = scopePanel(page);
+    await scopeButton(page).click();
+    await panel.getByText('Status: '+state+' · 1 issued · 0 outside current deployment scope',{exact:true}).waitFor();
+    await panel.getByText(state==='Active' ? model : 'No effective model aliases.',{exact:true}).waitFor();
+    assert.equal(await scopeButton(page).getAttribute('aria-expanded'),'true');
+    assert(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth));
+    assert.equal(calls.length,before);
+  }
   async function grantId() {
     const {keys} = await request(issuer, '/api/v1/ai/keys', 200);
     assert.equal(keys.length, 1);
@@ -219,6 +232,22 @@ async function run(entry, executablePath) {
     await request(original, '/api/v1/token-usage', 401);
     await invoke(original, 404, 'gemini/extra-allowed');
     await invoke(original, 200);
+    stage = 'issuer-scope-preview';
+    await readScope(page,'Active');
+    await scopeButton(page).click();
+    assert(await scopePanel(page).isHidden());
+    assert.equal(await scopePanel(page).textContent(),'');
+    // Simulate older Gateways ignoring the opt-in header: the real legacy
+    // metadata response must not be presented as an effective grant.
+    await page.route(origin+'/api/v1/ai/keys',route=>{
+      const headers = {...route.request().headers()};
+      delete headers['x-sigilrail-scope-preview'];
+      return route.continue({headers});
+    },{times:1});
+    await scopeButton(page).click();
+    await scopePanel(page).getByText('Current scope is unavailable. Refresh the key list before checking again.',{exact:true}).waitFor();
+    assert(!(await scopePanel(page).textContent()).includes(model));
+    await scopeButton(page).click();
     stage = 'pause';
     await page.getByRole('button', {name:'Pause',exact:true}).click();
     await page.getByRole('button', {name:'Resume',exact:true}).waitFor();
@@ -236,10 +265,40 @@ async function run(entry, executablePath) {
     await history([first]);
     const fresh = await open('universal-keys', issuer);
     await observedUsage(fresh);
+    await readScope(fresh,'Paused');
+    assert(await fresh.locator('#ukList .uk-usage').isHidden());
+    await scopeButton(fresh).click();
+    // Hold a real paused response while the key becomes active. It must not
+    // override the refreshed row or a newer scope read.
+    await fresh.evaluate(()=>{
+      const read=Response.prototype.text;
+      Response.prototype.text=async function(){
+        const body=await read.call(this);
+        if (this.url===location.origin+'/api/v1/ai/keys' && Array.isArray(JSON.parse(body).scopePreview)) {
+          Response.prototype.text=read;
+          await new Promise(resolve=>{ window.resumeScope=resolve; });
+        }
+        return body;
+      };
+    });
+    await scopeButton(fresh).click();
+    await fresh.waitForFunction(()=>typeof window.resumeScope==='function');
     stage = 'resume-and-rotate';
     await fresh.getByRole('button', {name:'Resume',exact:true}).click();
     await fresh.getByRole('button', {name:'Pause',exact:true}).waitFor();
     assert.equal(await fresh.locator('#ukList .uk-usage').textContent(),'');
+    assert.equal(await scopePanel(fresh).textContent(),'');
+    await readScope(fresh,'Active');
+    await fresh.evaluate(()=>window.resumeScope());
+    await fresh.locator('#langBtn').click();
+    const chineseScope = scopeButton(fresh,'查看当前模型范围');
+    await chineseScope.waitFor();
+    assert(await scopePanel(fresh).isHidden());
+    await chineseScope.click();
+    await scopePanel(fresh).getByText('状态：有效 · 签发时 1 个 · 当前部署范围外 0 个',{exact:true}).waitFor();
+    await fresh.locator('#langBtn').click();
+    await scopeButton(fresh).waitFor();
+    assert(await scopePanel(fresh).isHidden());
     await invoke(original, 200);
     // Pause delivery after a real authenticated HTTP read. Rotating while it
     // waits must not show the old observations against the replacement.
@@ -294,6 +353,7 @@ async function run(entry, executablePath) {
     }
     return {result:'controlled-pass',platform:process.platform,node:process.version,browser:name,version:browser.version(),
       gatewayStarts:starts,provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
+      scopePreview:'active, paused, legacy fallback, stale response, both languages; no extra provider calls',
       catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'infer').length,
       durableEvents:events.length,fixtureTokens:events.reduce((sum,e) => sum + e.totalTokens, 0),cost:null,p0:'not-qualified'};
   } finally {
