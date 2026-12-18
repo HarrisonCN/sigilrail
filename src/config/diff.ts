@@ -122,7 +122,10 @@ export function diffConfigs(before: Partial<GatewayConfig>, after: Partial<Gatew
     }
     if (stable(a) === stable(b)) continue;
     const ch: ConfigChange = { path: k, change: a === undefined ? 'added' : b === undefined ? 'removed' : 'changed', before: rk(k, a), after: rk(k, b) };
-    if (RESTART_KEYS.has(k) || (k === 'costs' && modelHubCostPolicyChanged(before, after))) ch.restart = true;
+    if (RESTART_KEYS.has(k) || (k === 'costs' && modelHubCostPolicyChanged(before, after)) ||
+        (k === 'modelHub' && !!(before.modelHub?.openaiTextAttemptQuote || after.modelHub?.openaiTextAttemptQuote))) {
+      ch.restart = true;
+    }
     out.push(ch);
   }
   return out;

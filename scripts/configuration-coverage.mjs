@@ -45,6 +45,12 @@ const rules = {
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
     evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
   },
+  'modelHub.openaiTextAttemptQuote': {
+    classification:'deployment-owned',
+    reason:'Explicit operator tariff and per-attempt limit for the pinned OpenAI SI Key text path; not a durable budget.',
+    web:'not-exposed', adminApi:'read-only-preview', apply:'deployment-restart',
+    evidence:['src/gateway/model-hub.ts','src/costs/model-attempt-quote.ts','docs/guides/model-budget-foundation.md'],
+  },
   'modelHub.universalKeys': {
     classification:'deployment-owned', reason:'Feature Control reports state; this setting provisions the issuer store. Key lifecycle is a distinct admin operation.',
     scopes:'This row describes enabling the issuer feature, not whether keys can be managed.',

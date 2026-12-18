@@ -16,6 +16,7 @@ export type OpenAiDialogue = Readonly<{
 export async function runOpenAiText(args: ModelInference | OpenAiDialogue, secret: string, options: {
   maxOutputTokens: number;
   signal: AbortSignal;
+  quotedStandardText?: true;
 }): Promise<InferenceResult> {
   return exchangeText({
     endpoint:openAiResponsesEndpoint,
@@ -23,6 +24,7 @@ export async function runOpenAiText(args: ModelInference | OpenAiDialogue, secre
     payload: {
       model: args.model, input: args.input, max_output_tokens: options.maxOutputTokens, store: false,
       ...('instructions' in args ? { instructions: args.instructions } : {}),
+      ...(options.quotedStandardText ? { service_tier:'default', truncation:'disabled', tools:[] } : {}),
     },
   }, options.signal, out => decodeResponsesText(args.model, out));
 }
