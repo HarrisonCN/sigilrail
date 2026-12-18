@@ -704,12 +704,22 @@ tbody tr:hover { background: var(--surface-2); }
           <ul id="mdReviewList" class="md-list" aria-labelledby="mdReviewTitle"></ul>
         </div>
         <div class="row"><button id="mdGrant" class="btn primary" type="button" disabled data-i18n="mdGrant">Continue to SI Key</button>
+          <button id="mdStage" class="btn sm" type="button" disabled data-i18n="mdStage">Keep this provider’s selection</button>
           <span id="mdSelected" class="muted" role="status"></span>
           <button id="mdCallerSignIn" class="btn sm" type="button" hidden data-i18n="mdCallerSignIn">Sign in as model caller</button></div>
         <div class="row">
           <button id="mdPrevious" class="btn sm" type="button" disabled data-i18n="mdPrevious">Previous models</button>
           <button id="mdNext" class="btn sm" type="button" disabled data-i18n="mdNext">More models</button>
         </div>
+        <section id="mdBatchReview" class="mh-form" aria-labelledby="mdBatchTitle" hidden>
+          <h4 id="mdBatchTitle" data-i18n="mdBatchTitle">Multi-provider selection</h4>
+          <p class="muted" data-i18n="mdBatchHelp">Keep selections from two or more providers to review together. These selections do not grant access.</p>
+          <ul id="mdBatchList" class="md-list" aria-labelledby="mdBatchTitle"></ul>
+          <div class="row">
+            <button type="button" class="btn primary" id="mdBatch" data-i18n="mdBatch" disabled>Review all with SI Key issuer</button>
+            <button type="button" class="btn sm" id="mdBatchClear" data-i18n="mdBatchClear" disabled>Clear multi-provider selection</button>
+          </div>
+        </section>
       </section>
     </div>
   </section>
@@ -1325,6 +1335,12 @@ const I18N = {
     mdVendorLifecycle: 'Anthropic catalog lifecycle: {value}',
     mdMetaUnknown: 'Unknown', mdMetaEmpty: 'None listed', mdMetaActive: 'Active',
     mdMetaDeprecated: 'Deprecated', mdMetaRetired: 'Retired',
+    mdStage: 'Keep this provider’s selection',
+    mdBatchTitle: 'Multi-provider selection', mdBatch: 'Review all with SI Key issuer',
+    mdBatchHelp: 'Keep selections from two or more providers to review together. These selections do not grant access.',
+    mdBatchClear: 'Clear multi-provider selection', mdBatchLimit: 'Choose no more than 16 models in total.',
+    mdBatchChecking: 'Checking every saved catalog before sign-in…',
+    mdBatchChanged: 'The multi-provider selection could not be verified and was cleared. Refresh the affected catalog or credentials, then select again.',
     mdRecheck: 'Checking the saved catalog before sign-in…', mdUnpinned: 'Refresh using an updated Gateway before continuing to SI Key.',
     mdReviewTitle: 'Selected models across pages', mdClear: 'Clear selection', mdRemove: 'Remove',
     mdRemoveLabel: 'Remove {model} from selection', mdChanged: 'The catalog changed. Review and select your models again.',
@@ -1618,6 +1634,12 @@ const I18N = {
     mdVendorLifecycle: 'Anthropic 目录生命周期：{value}',
     mdMetaUnknown: '未知', mdMetaEmpty: '未列出', mdMetaActive: '正常维护',
     mdMetaDeprecated: '已弃用', mdMetaRetired: '已退役',
+    mdStage: '保留该供应商的选择',
+    mdBatchTitle: '跨供应商选择', mdBatch: '交由 SI Key 签发者一起审核',
+    mdBatchHelp: '保留两个或更多供应商的选择可一起审核。此选择不授予访问权限。',
+    mdBatchClear: '清空跨供应商选择', mdBatchLimit: '跨供应商最多共选 16 个模型。',
+    mdBatchChecking: '正在登录前核对每个已保存的目录…',
+    mdBatchChanged: '无法核实跨供应商选择，已清空。请刷新对应目录或凭据后重新选择。',
     mdRecheck: '正在核对本地目录，确认后再登录…', mdUnpinned: '请使用已更新的网关刷新目录，再继续创建 SI Key。',
     mdReviewTitle: '各页已选模型', mdClear: '清空选择', mdRemove: '移除',
     mdRemoveLabel: '从选择中移除 {model}', mdChanged: '目录已更改，请重新核对并选择模型。',
@@ -3444,7 +3466,7 @@ $('#mcRemove').addEventListener('click', () => mcMutate('DELETE'));
 $('#mcRefresh').addEventListener('click', mcLoad);
 $('#mcRetry').addEventListener('click', mcLoad);
 $('#mcManagerSignIn').addEventListener('click', () => $('#keyBtn').click());
-$('#mcProvider').addEventListener('change', () => { mdReset(); $('#mcSecret').value = ''; mcRender(); });
+$('#mcProvider').addEventListener('change', () => { mdReset(false); $('#mcSecret').value = ''; mcRender(); });
 $('#mcSecret').addEventListener('input', () => {
   if ($('#mcSecret').value) mdReset();
   mcRender();
@@ -3453,13 +3475,14 @@ window.addEventListener('pagehide', () => { mhLeaveStream(); mhClearCheck(); mhR
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') { if (mh.dirty) mhLoad(); mcLoad(); } });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
-const md = {op:null,timer:null,view:null,changed:false,interrupted:false,selected:new Set(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const md = {op:null,timer:null,view:null,changed:false,interrupted:false,selected:new Set(),staged:new Map(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
 const mdPageSize = 12;
 const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-function mdReset() {
+function mdReset(clearStaged = true) {
   md.op?.abort(); clearTimeout(md.timer);
   Object.assign(md,{op:null,timer:null,view:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
   md.selected.clear(); md.interrupted = false;
+  if (clearStaged) md.staged.clear();
   $('#mdSearch').value = '';
 }
 function mdCurrent(view,op=null) {
@@ -3492,6 +3515,22 @@ $('#mdClear').addEventListener('click',()=>{
   if ($('#mdClear').disabled || !mdCurrent(md.view)) return;
   md.selected.clear(); mdRender(); $('#mdSearch').focus();
 });
+function mdBatchRender(view, blocked) {
+  const panel = $('#mdBatchReview'), list = $('#mdBatchList');
+  const staged = mc.visible ? [...md.staged.values()] : [];
+  const busy = !!md.op || !!mc.op || !!mc.status || !!$('#mcSecret').value;
+  $('#mdStage').disabled = !!blocked || !view?.id || !mdCurrent(view) || !md.selected.size;
+  $('#mdStage').hidden = !!blocked;
+  panel.hidden = !staged.length;
+  $('#mdBatchClear').disabled = !staged.length || busy;
+  $('#mdBatch').disabled = staged.length < 2 || busy;
+  list.replaceChildren(...staged.flatMap(pick=>pick.models.map(id=>{
+    const row = document.createElement('li'), model = document.createElement('code');
+    model.textContent = pick.slot.provider+'/'+id;
+    row.append(model);
+    return row;
+  })));
+}
 function mdRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const draft = !!$('#mcSecret').value;
@@ -3519,6 +3558,7 @@ function mdRender() {
     t('mdPartialCount',{n:view.total}) + ' ' + t(view.continuation ? 'mdNextBatch' : 'mdNoBatch');
   mdReview(view,blocked);
   $('#mdGrant').disabled = !!blocked || unavailable || !view?.id || !mdCurrent(view) || !md.selected.size;
+  mdBatchRender(view,blocked);
   $('#mdSelected').textContent = t('mdSelected',{n:md.selected.size});
   const message = draft ? 'mdDraft' : ['mcSlotChanged','mcSyncChanged'].includes(mc.status) ? 'mdSlotChanged' :
     md.message ?? (manual ? (slot.configured ? 'mdManualSaved' : 'mdManualReady')
@@ -3705,6 +3745,48 @@ function mdFailure(error, resume = null) {
   }
   mdRender();
 }
+$('#mdStage').addEventListener('click',()=>{
+  const view = md.view;
+  if ($('#mdStage').disabled || !mdCurrent(view) || !view?.id || !getKey()) return;
+  const models = [...md.selected];
+  const count = [...md.staged.values()].reduce((sum,pick)=>sum+(pick.slot.provider===view.slot.provider?0:pick.models.length),0);
+  if (models.length + count > 16 || models.some(id=>!mdModelId.test(id))) {
+    md.message = 'mdBatchLimit'; mdRender(); return;
+  }
+  md.staged.set(view.slot.provider,{slot:view.slot,id:view.id,until:view.until,models});
+  mdRender();
+});
+$('#mdBatchClear').addEventListener('click',()=>{
+  if ($('#mdBatchClear').disabled) return;
+  md.staged.clear(); mdRender(); $('#mdSearch').focus();
+});
+$('#mdBatch').addEventListener('click',async()=>{
+  const actor = getKey(); // pending operation only, never retained in the selection
+  if ($('#mdBatch').disabled || !actor || !mc.visible || mc.status || mc.op || md.op || $('#mcSecret').value) return;
+  const picks = [...md.staged.values()];
+  const fresh = () => picks.length === md.staged.size && picks.every(pick=>
+    md.staged.get(pick.slot.provider) === pick && mc.slots.get(pick.slot.provider) === pick.slot &&
+    (pick.until === null || performance.now() < pick.until));
+  const reject = () => { mdReset(); md.message='mdBatchChanged'; mdRender(); $('#mdState').focus(); };
+  if (picks.length < 2 || !fresh()) { reject(); return; }
+  const op = new AbortController();
+  const timeout = setTimeout(()=>op.abort(),8000);
+  md.op=op; md.message='mdBatchChecking'; mdRender();
+  try {
+    const selections = picks.map(({slot,id,models})=>({provider:slot.provider,revision:slot.revision,viewId:id,models}));
+    const out = await api('/ai/models/selection-check',{method:'POST',redirect:'error',signal:op.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({selections})});
+    if (md.op!==op) return;
+    if (actor!==getKey()) { mcReset(); return; }
+    if (op.signal.aborted || !fresh() || out?.current!==true) { reject(); return; }
+    // Carry only aliases. Current server-side key scope is checked after sign-in.
+    go('universal-keys',true,picks.flatMap(pick=>pick.models.map(id=>pick.slot.provider+'/'+id)),true);
+  } catch (error) {
+    if (md.op!==op) return;
+    if (actor!==getKey() || [401,403].includes(error?.status)) { mcReset(); return; }
+    reject();
+  } finally { clearTimeout(timeout); if (md.op===op) { md.op=null; mdRender(); } }
+});
 $('#mdGrant').addEventListener('click',async()=>{
   const view = md.view;
   if ($('#mdGrant').disabled || !view?.id || !mdCurrent(view) || !getKey()) return;

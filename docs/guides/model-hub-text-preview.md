@@ -455,7 +455,11 @@ aliases across the configured providers, with one group per provider. The
 check does not refresh catalogs, call inference, change permissions, or create
 a key. A successful response is an observation, not an authorization or a
 reservation; issuance still requires an authorized issuer with current scope.
-The Dashboard still hands off a single provider's selection at a time.
+In the Dashboard, use **Keep this provider’s selection** after selecting
+configured models, then repeat for another provider. **Review all with SI Key
+issuer** checks the whole selection together before asking you to sign in as
+the issuer. A failed check clears the selection; no aliases from it are carried
+over. You can still use **Continue to SI Key** for a single provider.
 This local read cannot detect later changes or make issuance atomic with it.
 Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to
