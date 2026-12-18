@@ -21,17 +21,29 @@ From a private terminal, choose a **new directory** and one or more exact
 models (up to 16 distinct aliases in total). These IDs are placeholders:
 
 ```sh
-sigilrail setup-model-relay --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
-sigilrail start --config "$HOME/.sigilrail-model-relay/gateway.json"
+sigilrail setup-model-relay --browser --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
 ```
+
+Open the literal loopback URL from that terminal. Use the one-time code within
+five minutes. The browser generates two independent Gateway keys. Save them
+separately before confirming the exact models shown on the page. A successful
+submission initializes both stores and removes the raw keys from the page.
+The terminal does not print either key. If the result is uncertain, keep both
+keys and check the original terminal and directory rather than replacing them.
+Do not expose or proxy the setup listener.
 
 Setup initializes both authenticated SQLite stores and writes a loopback-only
 configuration for exactly those text models, with one credential slot per
-provider. It does not overwrite an existing
-directory, change another Gateway, contact a provider, or start a process
-automatically. Save the two Gateway login keys displayed once in the private
-terminal. The file contains their verifiers and root references, not either
-login secret.
+provider. It does not overwrite an existing directory, change another Gateway,
+contact a provider, or start a process automatically. Only the Gateway key
+verifiers and the root variable names are stored in the config. Omit
+`--browser` to use the original private-terminal display instead.
+
+After setup reports success, start the Gateway with the same two storage roots:
+
+```sh
+sigilrail start --config "$HOME/.sigilrail-model-relay/gateway.json"
+```
 
 1. Open `http://127.0.0.1:4000/dashboard`. Sign in as **Provider manager** and
    save each vendor API key in its own slot under **Model Hub → Provider keys**.

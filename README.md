@@ -66,7 +66,7 @@ The optional [Feature Control Center](docs/guides/feature-control.md) previews p
 [OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) offers named local callers non-streaming Chat Completions and Responses. Only OpenAI aliases accept bounded multi-turn text; other providers remain single-turn. A separate [local streaming preview](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental) covers only single-turn OpenAI Responses text. See the opt-in [Universal API Keys](docs/guides/universal-model-keys.md) issuer for model-scoped local credentials, persistent pause/resume, and configuration exports.
 
 
-For a new local Gateway on supported POSIX storage, [local browser setup](docs/guides/local-browser-setup.md) can create the first administrator without editing a config file.
+For a new local Gateway on supported POSIX storage, [local browser setup](docs/guides/local-browser-setup.md) can create the first administrator without editing a config file. For the two-role local model relay, the [browser setup option](docs/guides/universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml) generates the two Gateway login keys without printing them. It still needs separate storage roots and exact model IDs.
 
 **Requires Node.js 24+.** Run in a new directory. This first check proves the gateway is up without starting
 an upstream. Keep the listener on loopback; configure authentication before exposing it to a network.

@@ -55,20 +55,45 @@ function explicitRelayModels(exactAliases: readonly string[]) {
   ]));
 }
 
-/** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
-export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[]) {
+/** Prepare the exact manifest before showing the browser confirmation. No files are created. */
+export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[]) {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   if (typeof process.getuid!=='function') throw new Error('Local model relay setup requires private POSIX storage.');
   const providers = explicitRelayModels(exactAliases);
   requireRoots();
   const target = resolve(directory), parent = dirname(target);
-  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  try {
+    const stat=lstatSync(parent);
+    if (!stat.isDirectory() || stat.uid!==process.getuid() || (stat.mode&0o022)!==0 ||
+        realpathSync(parent)!==parent || lstatSync(target,{throwIfNoEntry:false})) throw Error();
+  } catch {
+    throw new Error('Choose a new private directory under a canonical parent owned by this user, not writable by others. Existing files were not changed.');
+  }
+  return (managerVerifier:string,issuerVerifier:string) => {
+    if (managerVerifier===issuerVerifier || !/^sha256:[a-f0-9]{64}$/.test(managerVerifier) ||
+        !/^sha256:[a-f0-9]{64}$/.test(issuerVerifier)) throw new Error('Two separate Gateway verifiers are required.');
+    requireRoots();
+    return installRelay(target,providers,managerVerifier,issuerVerifier);
+  };
+}
+
+/** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
+export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[]) {
+  const install=prepareLocalModelRelay(directory,exactAliases);
+  const managerKey=randomBearer(), issuerKey=randomBearer();
+  const configPath=await install(hashApiKey(managerKey),hashApiKey(issuerKey));
+  return {configPath,managerKey,issuerKey};
+}
+
+async function installRelay(target:string,providers:ReturnType<typeof explicitRelayModels>,
+  managerVerifier:string,issuerVerifier:string):Promise<string> {
+  const parent=dirname(target);
+  const flags=constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const configPath = join(target,'gateway.json');
-  const managerKey = randomBearer(), issuerKey = randomBearer();
   const raw = {
     version:13, host:'127.0.0.1', port:4000, servers:[],
     auth:{strategy:'api-key',apiKeys:[
-      {name:manager,key:hashApiKey(managerKey)}, {name:issuer,key:hashApiKey(issuerKey)},
+      {name:manager,key:managerVerifier}, {name:issuer,key:issuerVerifier},
     ]},
     security:{dnsRebindingProtection:true,authLockout:true},
     modelHub:{
@@ -134,5 +159,5 @@ export async function provisionLocalModelRelay(directory:string, exactAliases:re
     if (dir!==undefined) closeSync(dir);
     if (parentDir!==undefined) closeSync(parentDir);
   }
-  return {configPath,managerKey,issuerKey};
+  return configPath;
 }
