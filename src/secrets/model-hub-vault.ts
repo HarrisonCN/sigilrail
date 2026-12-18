@@ -3,7 +3,7 @@ import type { SqliteDatabase } from '../monitor/audit.js';
 import { modelProviderIds, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { openModelHubDatabase } from './model-hub-database.js';
-import { importVaultKeys } from './model-hub-key-custody.js';
+import { deriveNativeVaultKeys, importVaultKeys } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 import { EnvProvider } from './index.js';
 
@@ -36,7 +36,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     private readonly expectedPin: string | undefined,
   ) { this.#providers = providers; this.#key = key; this.#integrityKey = integrityKey; }
 
-  static async open(hub: ModelHubConfig, initialize = false): Promise<EncryptedModelHubCredentials> {
+  static async open(hub: ModelHubConfig, initialize = false, root?:KeyObject): Promise<EncryptedModelHubCredentials> {
     requireModelHubStoragePlatform('Model Hub encrypted credential store');
     const input = hub.credentialManagement;
     // A private, newly allocated list of scalar IDs; never alias the caller's arrays.
@@ -64,9 +64,9 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
       if (next !== providers.length) throw unavailable();
     };
     try {
-      const encoded = await new EnvProvider('model-hub-vault').read(masterKeyEnv);
+      const encoded = root===undefined ? await new EnvProvider('model-hub-vault').read(masterKeyEnv) : undefined;
       requireBinding();
-      const {key, integrityKey} = importVaultKeys(encoded, storeId);
+      const {key, integrityKey} = root===undefined ? importVaultKeys(encoded!,storeId) : deriveNativeVaultKeys(root,storeId);
       return openModelHubDatabase('provider-vault', file, initialize, unavailable, (db, check) => {
         const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, () => {
           requireBinding();

@@ -3,23 +3,23 @@ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirS
 import { dirname, join, resolve } from 'node:path';
 import { hashApiKey } from '../auth/middleware.js';
 import { validateConfig } from '../config/loader.js';
-import { assertModelHubSecretIsolation } from '../gateway/model-hub.js';
+import type { GatewayConfig } from '../utils/types.js';
+import { assertModelHubSecretIsolation, blocksModelHub } from '../gateway/model-hub.js';
 import { geminiModelId, modelProviderIds } from '../providers/model-hub-config.js';
-import { importUniversalIntegrityKey } from '../secrets/model-hub-key-custody.js';
+import { assertIndependentLocalRelayRoots, importUniversalIntegrityKey, relayRootNames,
+  type LocalRelayRoots } from '../secrets/model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import { EncryptedModelHubCredentials } from '../secrets/model-hub-vault.js';
 import { UniversalModelKeys } from '../secrets/universal-model-keys.js';
 
-export const relayRootNames = {
-  vault: 'SIGILRAIL_MODEL_VAULT_LOCAL_RELAY',
-  issuance: 'SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY',
-} as const;
+export { relayRootNames };
 
 const manager = 'provider-manager', issuer = 'model-issuer';
 const storeNames = ['provider-vault.sqlite','si-keys.sqlite'] as const;
 const randomBearer = () => 'sr-local-'+randomBytes(32).toString('base64url');
 
-function requireRoots() {
+function requireRoots(roots?:LocalRelayRoots) {
+  if (roots) return assertIndependentLocalRelayRoots(roots);
   const vault = process.env[relayRootNames.vault], issuance = process.env[relayRootNames.issuance];
   try {
     if (vault===issuance) throw Error();
@@ -55,13 +55,25 @@ function explicitRelayModels(exactAliases: readonly string[]) {
   ]));
 }
 
-/** Prepare the exact manifest before showing the browser confirmation. No files are created. */
-export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[]) {
+/** Prompted keys are for the existing dedicated loopback relay profile only. */
+export function assertLocalRelayPromptProfile(config:GatewayConfig):void {
+  requireModelHubStoragePlatform('Model Hub encrypted credential store');
+  const hub=config.modelHub, vault=hub?.credentialManagement, keys=hub?.universalKeys;
+  if (blocksModelHub(config) || config.servers.length!==0 || !hub?.openaiCompatibleCatalog || !hub.openaiCompatibleInference ||
+      vault?.mode!=='encrypted-local' || vault.masterKeyEnv!==relayRootNames.vault ||
+      keys?.integrityKeyEnv!==relayRootNames.issuance || hub.openaiTextAttemptQuote ||
+      !modelProviderIds.some(id=>hub[id]?.credentialSource==='managed-encrypted') ||
+      modelProviderIds.some(id=>hub[id] && hub[id]?.credentialSource!=='managed-encrypted'))
+    throw new Error('--prompt-roots requires the dedicated local model relay configuration.');
+  assertModelHubSecretIsolation(config);
+}
+
+/** Local preflight before asking an operator to type or paste any secret. */
+export function checkLocalRelaySetupTarget(directory:string, exactAliases:readonly string[]) {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   if (typeof process.getuid!=='function') throw new Error('Local model relay setup requires private POSIX storage.');
-  const providers = explicitRelayModels(exactAliases);
-  requireRoots();
-  const target = resolve(directory), parent = dirname(target);
+  const providers=explicitRelayModels(exactAliases);
+  const target=resolve(directory), parent=dirname(target);
   try {
     const stat=lstatSync(parent);
     if (!stat.isDirectory() || stat.uid!==process.getuid() || (stat.mode&0o022)!==0 ||
@@ -69,24 +81,31 @@ export function prepareLocalModelRelay(directory:string, exactAliases:readonly s
   } catch {
     throw new Error('Choose a new private directory under a canonical parent owned by this user, not writable by others. Existing files were not changed.');
   }
+  return {providers,target};
+}
+
+/** Prepare the exact manifest before showing the browser confirmation. No files are created. */
+export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots) {
+  const {providers,target}=checkLocalRelaySetupTarget(directory,exactAliases);
+  requireRoots(roots);
   return (managerVerifier:string,issuerVerifier:string) => {
     if (managerVerifier===issuerVerifier || !/^sha256:[a-f0-9]{64}$/.test(managerVerifier) ||
         !/^sha256:[a-f0-9]{64}$/.test(issuerVerifier)) throw new Error('Two separate Gateway verifiers are required.');
-    requireRoots();
-    return installRelay(target,providers,managerVerifier,issuerVerifier);
+    requireRoots(roots);
+    return installRelay(target,providers,managerVerifier,issuerVerifier,roots);
   };
 }
 
 /** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
-export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[]) {
-  const install=prepareLocalModelRelay(directory,exactAliases);
+export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots) {
+  const install=prepareLocalModelRelay(directory,exactAliases,roots);
   const managerKey=randomBearer(), issuerKey=randomBearer();
   const configPath=await install(hashApiKey(managerKey),hashApiKey(issuerKey));
   return {configPath,managerKey,issuerKey};
 }
 
 async function installRelay(target:string,providers:ReturnType<typeof explicitRelayModels>,
-  managerVerifier:string,issuerVerifier:string):Promise<string> {
+  managerVerifier:string,issuerVerifier:string,roots?:LocalRelayRoots):Promise<string> {
   const parent=dirname(target);
   const flags=constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const configPath = join(target,'gateway.json');
@@ -137,9 +156,9 @@ async function installRelay(target:string,providers:ReturnType<typeof explicitRe
     };
     check();
     fsyncSync(parentDir);
-    (await EncryptedModelHubCredentials.open(hub,true)).clear();
+    (await EncryptedModelHubCredentials.open(hub,true,roots?.vault)).clear();
     check();
-    UniversalModelKeys.open(hub.universalKeys!,true).clear();
+    UniversalModelKeys.open(hub.universalKeys!,true,roots?.issuance).clear();
     check();
     const names = readdirSync(target);
     if (names.length!==storeNames.length || !storeNames.every(name=>names.includes(name))) throw Error();

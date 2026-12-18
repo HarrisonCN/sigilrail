@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join, resolve } from 'node:path';
 import { validateConfig } from '../config/loader.js';
 import { ModelHubSchema, modelProviderIds, type ModelHubConfig } from '../providers/model-hub-config.js';
+import type { LocalRelayRoots } from '../secrets/model-hub-key-custody.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 
 const fileName = 'gateway.json';
@@ -229,10 +230,10 @@ function relayPage(modelCount:number) {
 <p id="status" role="status" aria-live="polite"></p></main><script>${relayScript}</script>`;
 }
 
-export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[]):Promise<LocalBootstrap> {
+export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[],roots?:LocalRelayRoots):Promise<LocalBootstrap> {
   const {prepareLocalModelRelay}=await import('./local-model-relay.js');
   const aliases=[...exactAliases];
-  const install=prepareLocalModelRelay(directory,aliases);
+  const install=prepareLocalModelRelay(directory,aliases,roots);
   return startSetupSession(relayPage(aliases.length),relayScript,p=>{
     const {managerVerifier,issuerVerifier}=p;
     if(Object.keys(p).length!==3 || typeof managerVerifier!=='string' || typeof issuerVerifier!=='string' ||

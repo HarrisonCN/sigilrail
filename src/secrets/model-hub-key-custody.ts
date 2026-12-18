@@ -14,14 +14,44 @@ function withRoot<T extends KeyObject | VaultKeys>(encoded: string | undefined, 
   } finally { root.fill(0); }
 }
 
+export type LocalRelayRoots = Readonly<{vault:KeyObject;issuance:KeyObject}>;
+
+export const relayRootNames = {
+  vault:'SIGILRAIL_MODEL_VAULT_LOCAL_RELAY',
+  issuance:'SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY',
+} as const;
+
+export function assertNativeRoot(key:KeyObject):void {
+  if (key.type!=='secret' || key.symmetricKeySize!==32) throw new Error('Invalid store key');
+}
+
+export function assertIndependentLocalRelayRoots(roots:LocalRelayRoots):void {
+  assertNativeRoot(roots.vault);
+  assertNativeRoot(roots.issuance);
+  if (roots.vault.equals(roots.issuance)) throw new Error('Provide two distinct local relay storage roots.');
+  assertNoInheritedLocalRelayRoots();
+}
+
+export function assertNoInheritedLocalRelayRoots():void {
+  if (Object.values(relayRootNames).some(name=>process.env[name]!==undefined))
+    throw new Error('Unset the two local relay root environment variables before using --prompt-roots.');
+}
+
+function deriveVaultKeys(root:Buffer|KeyObject, storeId:string):VaultKeys {
+  const derive = (purpose:'encryption'|'integrity') => {
+    const bytes=Buffer.from(hkdfSync('sha256',root,storeId,'sigilrail:model-hub:vault:v1:'+purpose,32));
+    try { return createSecretKey(bytes); } finally { bytes.fill(0); }
+  };
+  return {key:derive('encryption'),integrityKey:derive('integrity')};
+}
+
 export function importVaultKeys(encoded: string, storeId: string): VaultKeys {
-  return withRoot(encoded, root => {
-    const derive = (purpose: 'encryption' | 'integrity') => {
-      const bytes = Buffer.from(hkdfSync('sha256', root, storeId, 'sigilrail:model-hub:vault:v1:' + purpose, 32));
-      try { return createSecretKey(bytes); } finally { bytes.fill(0); }
-    };
-    return {key: derive('encryption'), integrityKey: derive('integrity')};
-  });
+  return withRoot(encoded, root => deriveVaultKeys(root,storeId));
+}
+
+export function deriveNativeVaultKeys(root:KeyObject, storeId:string):VaultKeys {
+  assertNativeRoot(root);
+  return deriveVaultKeys(root,storeId);
 }
 
 // v1 SI snapshots and owner bindings use the integrity key directly, without HKDF.
