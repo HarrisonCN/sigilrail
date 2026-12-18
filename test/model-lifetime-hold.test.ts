@@ -1,0 +1,196 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validateConfig } from '../src/config/loader.js';
+import { QUOTED_OPENAI_TEXT_MODEL } from '../src/costs/model-attempt-quote.js';
+import { ModelBudgetStore } from '../src/costs/model-budget.js';
+import { initializeModelHubLifetimeHold, lifetimeStoreOptions } from '../src/costs/model-lifetime-hold.js';
+import { Gateway } from '../src/gateway/index.js';
+import { openAiResponsesEndpoint } from '../src/providers/openai-text.js';
+import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
+import type { GatewayConfig } from '../src/utils/types.js';
+
+const local = globalThis.fetch;
+const owner = 'lifetime-hold-owner-fixture';
+const target = QUOTED_OPENAI_TEXT_MODEL;
+const alias = 'openai/'+target;
+const vaultEnv = 'SIGILRAIL_PROVIDER_LIFETIME_FIXTURE';
+const keyEnv = 'SIGILRAIL_UNIVERSAL_KEYS_LIFETIME_FIXTURE';
+const budgetEnv = 'SIGILRAIL_MODEL_BUDGET_LIFETIME_FIXTURE';
+const oneQuote = '0.500160000'; // fixture tariff and 32 maximum output tokens
+const validKey = () => randomBytes(32).toString('base64url');
+
+describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds at the real SI Key dispatch boundary',()=>{
+  let dir:string;
+  let config:GatewayConfig;
+  let gw:Gateway | undefined;
+  let base:string;
+  let fixture:Server | undefined;
+  let upstreams:number;
+  let onProvider:(() => void) | undefined;
+  let releaseProvider:(() => void) | undefined;
+  const budget = () => config.modelHub!.openaiTextAttemptQuote!.lifetimeReservation!;
+
+  async function prepare(override:{end?:number;cap?:string;initialize?:boolean}={}) {
+    const now = Date.now();
+    dir = mkdtempSync(join(realpathSync(tmpdir()),'si-lifetime-hold-'));
+    const settings = validateConfig({
+      version:13,host:'127.0.0.1',servers:[],logLevel:'error',
+      auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner}]},
+      modelHub:{
+        openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+        openai:{apiKeyEnv:vaultEnv,models:[target],clientIds:['key:owner'],maxOutputTokens:32},
+        universalKeys:{file:join(dir,'keys.db'),storeId:randomUUID(),integrityKeyEnv:keyEnv,issuerClientIds:['key:owner']},
+        openaiTextAttemptQuote:{
+          validFrom:now-30_000,expiresAt:now+(override.end??60_000),version:'lifetime-fixture-v1',maximumUsd:oneQuote,
+          ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
+          lifetimeReservation:{file:join(dir,'budget.db'),storeId:randomUUID(),integrityKeyEnv:budgetEnv,maximumUsd:override.cap??oneQuote},
+        },
+      },
+    });
+    config = {...settings,port:0};
+    vi.stubEnv(keyEnv,validKey()); vi.stubEnv(budgetEnv,validKey()); vi.stubEnv(vaultEnv,'lifetime-provider-local-fixture');
+    UniversalModelKeys.open(config.modelHub!.universalKeys!,true).clear();
+    if (override.initialize!==false) initializeModelHubLifetimeHold(budget());
+    upstreams=0; onProvider=undefined; releaseProvider=undefined;
+    fixture=createServer((req,res)=>{
+      upstreams++;
+      req.resume();
+      req.once('end',()=>{
+        if (onProvider) {
+          releaseProvider=()=>res.destroy();
+          onProvider();
+        } else {
+          res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+            object:'response',model:target,status:'completed',output:[{type:'message',role:'assistant',
+              content:[{type:'output_text',text:'controlled response'}]}],
+            usage:{input_tokens:4,output_tokens:2,total_tokens:6},
+          }));
+        }
+      });
+    });
+    await new Promise<void>(resolve=>fixture!.listen(0,'127.0.0.1',resolve));
+    const endpoint = 'http://127.0.0.1:' + (fixture.address() as AddressInfo).port;
+    vi.spyOn(globalThis,'fetch').mockImplementation((destination,options)=>{
+      if (String(destination)!==openAiResponsesEndpoint) throw Error('Unexpected provider destination');
+      return local(endpoint,options);
+    });
+  }
+  async function start() {
+    gw = new Gateway(config);
+    await gw.start();
+    base='http://127.0.0.1:'+gw.address()!.port;
+  }
+  async function stop() {
+    if(gw?.address()) await gw.stop();
+    gw=undefined;
+  }
+  const call = (path:string, credential:string, body:unknown) => local(base+path,{
+    method:'POST',headers:{authorization:'Bearer '+credential,'content-type':'application/json'},
+    body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(10_000),
+  });
+  const invoke = (key:string) => call('/v1/responses',key,{model:alias,input:'fixture only'});
+  async function mint() {
+    const res = await call('/api/v1/ai/keys',owner,{models:[alias],rpm:6,concurrency:2,ttlSeconds:300});
+    expect(res.status).toBe(201);
+    return (await res.json()).apiKey as string;
+  }
+  async function check(res:Response,status:number,code:string) {
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({error:{code}});
+  }
+  afterEach(async()=>{
+    releaseProvider?.();
+    await stop();
+    if(fixture?.listening){
+      fixture.closeAllConnections();
+      await new Promise<void>(resolve=>fixture!.close(()=>resolve()));
+    }
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+    if(dir) rmSync(dir,{recursive:true,force:true});
+  });
+
+  it('reserves the only attempt before provider I/O; a concurrent call, restart and new key cannot spend it again',async()=>{
+    await prepare(); await start();
+    const key = await mint();
+    const received = new Promise<void>(resolve=>{onProvider=resolve;});
+    const pending = invoke(key);
+    await received;
+    await check(await invoke(key),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+    releaseProvider!();
+    const unresolved = await pending;
+    await check(unresolved,502,'provider_outcome_unknown');
+    const attempt = unresolved.headers.get('x-request-id')!;
+    await stop(); onProvider=undefined;
+    const ledger = ModelBudgetStore.open(lifetimeStoreOptions(budget()));
+    try {
+      expect(ledger.inspect(attempt,'hub-lifetime:'+budget().storeId)).toMatchObject({
+        phase:'dispatched', actual:null, amountHeld:500_160_000n,
+      });
+      expect(ledger.settle(attempt,0n)).toBe('conflict');
+      expect(ledger.inspect(attempt,'hub-lifetime:'+budget().storeId)?.amountHeld).toBe(500_160_000n);
+    } finally { ledger.close(); }
+    await start();
+    await check(await invoke(key),402,'model_lifetime_hold_exhausted');
+    await check(await invoke(await mint()),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
+  it('refuses a busy or unavailable store before provider I/O and does not refund a completed attempt',async()=>{
+    await prepare(); await start();
+    const key=await mint();
+    const externallyBusy=new DatabaseSync(budget().file);
+    try {
+      externallyBusy.exec('BEGIN IMMEDIATE');
+      await check(await invoke(key),503,'model_lifetime_hold_unavailable');
+      expect(upstreams).toBe(0);
+    } finally { externallyBusy.close(); }
+    const saved=budget().file+'.kept';
+    renameSync(budget().file,saved);
+    try {
+      await check(await invoke(key),503,'model_lifetime_hold_unavailable');
+      expect(upstreams).toBe(0);
+    } finally { renameSync(saved,budget().file); }
+    expect((await invoke(key)).status).toBe(200);
+    await check(await invoke(key),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
+  it.each([
+    {end:-1,cap:oneQuote,status:503,code:'model_attempt_quote_unavailable'},
+    {end:60_000,cap:'0.500159999',status:402,code:'model_lifetime_hold_exhausted'},
+  ])('does not contact upstream when the quote or cumulative allowance fails ($code)',async ({end,cap,status,code})=>{
+    await prepare({end,cap}); await start();
+    await check(await invoke(await mint()),status,code);
+    expect(upstreams).toBe(0);
+  });
+
+  it('refuses startup with a missing store, shared root or existing separate-purpose database',async()=>{
+    await prepare({initialize:false});
+    await expect(start()).rejects.toThrow(/^Model Budget store unavailable$/);
+    expect(existsSync(budget().file)).toBe(false);
+    expect(gw?.address()).toBeFalsy();
+    vi.stubEnv(budgetEnv,process.env[keyEnv]!);
+    await expect(start()).rejects.toThrow('distinct private integrity key');
+    expect(gw?.address()).toBeFalsy();
+    vi.stubEnv(budgetEnv,validKey());
+    const {purpose,...old} = lifetimeStoreOptions(budget());
+    ModelBudgetStore.open(old,true).close();
+    await expect(start()).rejects.toThrow('Model Budget store unavailable');
+    expect(gw?.address()).toBeFalsy();
+    expect(upstreams).toBe(0);
+  });
+
+  it('explicit initialization never overwrites an existing file',async()=>{
+    await prepare({initialize:false});
+    writeFileSync(budget().file,'do not replace',{mode:0o600,flag:'wx'});
+    expect(()=>initializeModelHubLifetimeHold(budget())).toThrow();
+    expect(upstreams).toBe(0);
+  });
+});

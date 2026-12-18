@@ -73,6 +73,12 @@ export const ModelHubSchema = z.object({
     ctx.addIssue({code:'custom', path:['openaiTextAttemptQuote'],
       message:'Requires the quoted OpenAI snapshot alone, non-streaming SDK inference and SI Key issuance'});
   }
+  const reservation = hub.openaiTextAttemptQuote?.lifetimeReservation;
+  if (reservation && (!hub.openai?.apiKeyEnv || !hub.universalKeys ||
+      reservation.file === hub.universalKeys.file || reservation.storeId === hub.universalKeys.storeId)) {
+    ctx.addIssue({code:'custom',path:['openaiTextAttemptQuote','lifetimeReservation'],
+      message:'Requires the environment-backed provider and a distinct budget store file and identity'});
+  }
   const refs = providers.flatMap(([, c]) => c.apiKeyEnv ? [c.apiKeyEnv] : []);
   if (!unique(refs)) ctx.addIssue({ code: 'custom', message: 'Use a distinct credential reference for each provider' });
   const managed = providers.flatMap(([, c]) => c.credentialSource ? [c.credentialSource] : []);

@@ -1,9 +1,9 @@
 # Model Hub budget foundation
 
-**Status:** The durable Model Budget Store is component-verified, not wired to
-Gateway dispatch. The separate opt-in check below enforces only a single-attempt
-local quote on a restricted text path. Tool CostLedger and Token Intelligence
-keep their existing behavior. Do not treat a quote or telemetry as an upstream bill.
+**Status:** The restricted text path below supports a default-off local
+single-attempt quote and a separate default-off deployment lifetime hold in
+the durable Model Budget Store. The Gateway does not settle actual provider
+charges. Tool CostLedger and Token Intelligence keep their existing behavior.
 
 ## Gateway preview boundary
 
@@ -48,11 +48,43 @@ on restart; the running process will not revive an expired tariff based on an
 observed clock regression or stalled clock.
 
 The gateway enforces the local quote under the operator's contract, not the
-supplier's billed amount. A rate assumption can still be wrong. This check
-does **not** reserve or settle funds, prove a final provider charge, enforce
-TPM or daily/lifetime spend, or provide whole-store rollback resistance.
-Controlled loopback tests assert actual dispatch/no-dispatch behavior and
-request settings; they do not prove paid-account pricing or acceptance.
+supplier's billed amount. A rate assumption can still be wrong. The
+single-attempt check alone does not reserve anything.
+
+### Optional durable lifetime allowance for local quotes
+
+Set `modelHub.openaiTextAttemptQuote.lifetimeReservation` only if you want
+the Gateway to hold the full quote of each dispatch against a single
+deployment-wide USD ceiling. Its fields are `maximumUsd` (positive exact
+decimal string), `file` (absolute path in a private local POSIX directory),
+`storeId` (a dedicated UUID), and `integrityKeyEnv` (a dedicated
+`SIGILRAIL_MODEL_BUDGET_...` environment variable containing a 32-byte
+base64url key without padding). Use a fresh identity, a separate file and
+key, and the same store across restarts. This mode requires the provider
+credential to come from its own environment variable.
+
+Initialize with `sigilrail init-model-lifetime-hold --config <path>` before
+starting the Gateway. Initialization never overwrites an existing file.
+Startup refuses an unavailable or unauthentic store. The supported security
+boundary is one Gateway with private local storage and a trusted operator.
+The store has its own MAC domain and is not interchangeable with the SI
+Key store or the standalone budget component's original file format.
+
+At the final eligible dispatch, the Gateway durably reserves the entire
+current quote and commits the one-shot dispatch permit before contacting
+the provider. A quote over the remaining allowance, unavailable or locked
+store, or expired/unknown quote prevents provider I/O. A hold may remain
+even if a crash or local refusal prevents dispatch after reservation.
+Successful and unknown outcomes both keep the full hold. There is no
+refund, retry, pruning, settlement or reset through this Gateway.
+Rotating SI Keys does not change the deployment allowance.
+
+The allowance is for local upper quotes, not vendor invoices. This preview
+does not implement per-key/tenant, daily or monthly budgets, refunds,
+TPM, independently verified whole-file rollback protection or a supported
+multi-instance deployment. Controlled loopback tests verify dispatch,
+concurrent rejection, restart preservation and failure behavior, not paid
+provider costs or account-specific rate guarantees.
 
 ## Exact prices and quotation
 
@@ -104,9 +136,10 @@ credentials, prompts, completions, or raw provider payloads.
 
 ## Current policy for text reservations
 
-The internal `reserveText` path requires a trusted in-process policy reader
-(fourth argument to `ModelBudgetStore.open`). It is **not wired to the Gateway**.
-The reader takes only the server attempt ID. It must independently resolve
+The `reserveText` path requires a trusted in-process policy reader
+(fourth argument to `ModelBudgetStore.open`). The optional lifetime mode
+uses a request-local binding to call it without exposing a permit or a
+settlement endpoint. The reader takes only the server attempt ID. It must independently resolve
 current authorization, actor, limits, tariff and adapter ceilings, returning
 `null` on cancellation, revocation or uncertainty. It must be synchronous and
 bounded, without network, database work or re-entry. Repeating caller-supplied

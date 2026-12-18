@@ -27,6 +27,15 @@ const profiles = [
     universalKeys:{file,storeId,integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_WIN_FIXTURE',issuerClientIds:[caller]},
     openai:{apiKeyEnv:'SIGILRAIL_PROVIDER_WIN_FIXTURE',models:['fixture'],clientIds:[caller]},
   }],
+  ['init-model-lifetime-hold', 'Model Hub lifetime budget store', {
+    openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+    universalKeys:{file,storeId,integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_WIN_FIXTURE',issuerClientIds:[caller]},
+    openai:{apiKeyEnv:'SIGILRAIL_PROVIDER_WIN_FIXTURE',models:['gpt-5.4-mini-2026-03-17'],clientIds:[caller]},
+    openaiTextAttemptQuote:{version:'fixture-v1',validFrom:1,expiresAt:1000,maximumUsd:'1',
+      ratesUsdPerMillion:{input:'1',cachedInput:'1',cacheWriteInput:'1',output:'1',reasoningOutput:'1'},
+      lifetimeReservation:{file:file+'.hold',storeId:'48665378-d26b-4db4-b615-da3a6e41d118',
+        integrityKeyEnv:'SIGILRAIL_MODEL_BUDGET_WIN_FIXTURE',maximumUsd:'2'}},
+  }],
 ];
 
 try {
@@ -44,7 +53,7 @@ try {
       assert.deepEqual(readdirSync(fixture),['gateway.json']);
     }
   }
-  console.log('Native Windows rejects both private stores on initialization and startup; no database or sidecar created.');
+  console.log('Native Windows rejects the private Model Hub stores on initialization and startup; no database or sidecar created.');
 } finally {
   rmSync(fixture,{recursive:true,force:true});
 }

@@ -3,13 +3,13 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "15105ef225852230570b24986572b1103caa5b6c76e65c6ddac5df371fc27702"
+    "sha256": "0a61f4f37130861a90d88ac3da26597ac608d9bc1566921912d68c21b4ebbf4b"
   },
   "summary": {
-    "schemaPropertyOccurrences": 411,
-    "uniqueSchemaPropertyPaths": 389,
-    "schemaReviewedPropertyPaths": 7,
-    "schemaUnreviewedPropertyPaths": 382,
+    "schemaPropertyOccurrences": 416,
+    "uniqueSchemaPropertyPaths": 394,
+    "schemaReviewedPropertyPaths": 8,
+    "schemaUnreviewedPropertyPaths": 386,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
@@ -400,6 +400,11 @@
     {"path":"modelHub.openaiResponsesStreaming","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiResponsesStreaming","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Single-turn Responses text streaming requires OpenAI, SDK inference and an explicit deployment opt-in.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modelHub.openaiTextAttemptQuote","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here","classification":"deployment-owned","reason":"Explicit operator tariff and per-attempt limit for the pinned OpenAI SI Key text path; not a durable budget.","web":"not-exposed","adminApi":"read-only-preview","apply":"deployment-restart","evidence":["src/gateway/model-hub.ts","src/costs/model-attempt-quote.ts","docs/guides/model-budget-foundation.md"]},
     {"path":"modelHub.openaiTextAttemptQuote.expiresAt","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/expiresAt","role":"property","requiredAtParent":true,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here","classification":"deployment-owned","reason":"Explicit deployment allowance with a private authenticated store. Consumes the full quote; no refund or settlement.","web":"not-exposed","adminApi":"read-only-preview","apply":"deployment-restart","evidence":["src/costs/model-lifetime-hold.ts","src/gateway/model-hub.ts","docs/guides/model-budget-foundation.md"]},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.file","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/file","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.integrityKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/integrityKeyEnv","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.storeId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/storeId","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.ratesUsdPerMillion","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/ratesUsdPerMillion","role":"property","requiredAtParent":true,"types":["object"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.ratesUsdPerMillion.cacheWriteInput","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/ratesUsdPerMillion/properties/cacheWriteInput","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},

@@ -86,7 +86,9 @@ export type TextBudgetObservation = {
 type Settlement = bigint|null|{mismatch:ModelBudgetMismatch};
 type SettlementResult = 'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'conflict';
 type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'|'policy'};
-export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string};
+export const MODEL_HUB_LIFETIME_HOLD_DOMAIN = 'sigilrail:model-hub:lifetime-hold:v1';
+export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string;
+  purpose?:typeof MODEL_HUB_LIFETIME_HOLD_DOMAIN};
 const unavailable = () => new Error('Model Budget store unavailable');
 const validAmount = (v: bigint) => typeof v==='bigint' && v>=0n && v<=MAX_MODEL_MONEY;
 const DAY = 86_400_000;
@@ -136,8 +138,9 @@ export class ModelBudgetStore {
 
   static open(input:ModelBudgetStoreOptions, initialize=false, clock:()=>number=Date.now,
     readPolicy?:ReadTextBudgetPolicy):ModelBudgetStore {
-    const {file:pathname,storeId,integrityKeyEnv,currency}=input;
-    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency});
+    const {file:pathname,storeId,integrityKeyEnv,currency,purpose}=input;
+    if (purpose !== undefined && purpose !== MODEL_HUB_LIFETIME_HOLD_DOMAIN) throw unavailable();
+    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency,purpose});
     if(!scopeId.safeParse(options.storeId).success || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(options.integrityKeyEnv) ||
       !isModelCurrency(options.currency) || !options.file) throw unavailable();
     const env=process.env[options.integrityKeyEnv];
@@ -183,7 +186,7 @@ export class ModelBudgetStore {
   get currency():string {return this.options.currency;}
 
   #mac(body:string) {
-    return createHmac('sha256',this.#secret!).update(JSON.stringify(['sigilrail:model-budget:v1',this.options.storeId,this.options.currency,body])).digest();
+    return createHmac('sha256',this.#secret!).update(JSON.stringify([this.options.purpose ?? 'sigilrail:model-budget:v1',this.options.storeId,this.options.currency,body])).digest();
   }
 
   #read():State {
@@ -245,7 +248,8 @@ export class ModelBudgetStore {
   }
 
   reserve(id:string, maximum:bigint, scopes:readonly ModelBudgetScope[], expiresAt?:number):ModelBudgetReservation {
-    if(!validAmount(maximum) || (expiresAt!==undefined && !millis.safeParse(expiresAt).success))
+    if(this.options.purpose===MODEL_HUB_LIFETIME_HOLD_DOMAIN ||
+       !validAmount(maximum) || (expiresAt!==undefined && !millis.safeParse(expiresAt).success))
       throw new Error('Invalid model budget reservation');
     return this.#reserve(id,scopes,{maximum,expiresAt});
   }
@@ -358,6 +362,7 @@ export class ModelBudgetStore {
 
   /** Only a reservation that never committed dispatch can be released without provider usage. */
   #cancelBeforeDispatch(id:string,guard?:TextGuard):boolean {
+    if(this.options.purpose===MODEL_HUB_LIFETIME_HOLD_DOMAIN) return false;
     return this.#transaction(()=>{
       const s=this.#read(), row=s.rows.find(r=>r.id===id);
       if(row?.phase!=='reserved' || row.textPolicyV1!==guard?.digest || (guard && row.at!==guard.reservedAt) ||
@@ -390,6 +395,7 @@ export class ModelBudgetStore {
 
   // undefined = conflicting evidence, null = unresolved outcome, never a zero-cost settlement.
   #settle(id:string, resolve:(row:Row)=>Settlement|undefined):SettlementResult {
+    if(this.options.purpose===MODEL_HUB_LIFETIME_HOLD_DOMAIN) return 'conflict';
     return this.#transaction(()=>{
       const s=this.#read(), row=s.rows.find(r=>r.id===id);
       if(!row || row.phase==='reserved'||row.phase==='cancelled') return 'conflict';
