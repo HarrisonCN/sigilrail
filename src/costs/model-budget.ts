@@ -1,5 +1,5 @@
 /** Durable, bounded local Model Hub budget accounting. Not a provider invoice. */
-import { createHash, createHmac, createSecretKey, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, createSecretKey, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
@@ -19,7 +19,9 @@ const millis = z.number().int().min(0).max(253402300799999);
 // All legacy Gateway rows in this purpose were restricted to the pinned
 // 400k-input / 128k-output OpenAI snapshot. Never infer zero or actual usage.
 const lifetimeV1LegacyTokenUpper = 528_000;
-const maxLifetimeReservedTokens = z.number().int().min(1).max(1_000_000_000);
+const maxReservedTokens = z.number().int().min(1).max(1_000_000_000);
+const tokenMinuteMs = 60_000;
+export const MODEL_HUB_MINUTE_DISPATCH_LEASE_MS = 5_000;
 const mismatchReason = z.enum(['ceiling-exceeded','model-mismatch']);
 const rowSchema = z.object({
   id: attemptId, at: millis, scopes: z.array(scopeId).min(1).max(4), maximum: money,
@@ -32,14 +34,17 @@ const rowSchema = z.object({
   textPolicyV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   // Opt-in row extension. Older binaries fail closed rather than ignore it.
   textTokensUpperV1: z.number().int().min(1).max(lifetimeV1LegacyTokenUpper).optional(),
+  minuteV1: z.object({writer:attemptId,at:millis}).strict().optional(),
 }).strict().refine(row => new Set(row.scopes).size===row.scopes.length &&
   (row.textPolicyV1===undefined || row.textQuoteV1!==undefined) &&
   (row.textTokensUpperV1===undefined || row.textPolicyV1!==undefined) &&
+  (row.minuteV1===undefined || row.textTokensUpperV1!==undefined) &&
   (row.phase==='mismatch') === (row.mismatch!==null) &&
   ((row.phase==='settled' || row.phase==='overrun') === (row.actual!==null)) &&
   (row.actual===null || (row.phase==='overrun') === (BigInt(row.actual)>BigInt(row.maximum))));
-const stateSchema = z.object({floor:millis, rows:z.array(rowSchema).max(maxEntries)}).strict()
-  .refine(s => new Set(s.rows.map(r => r.id)).size===s.rows.length && s.rows.every(r=>r.at<=s.floor));
+const stateSchema = z.object({floor:millis, rows:z.array(rowSchema).max(maxEntries), minuteWriterV1:attemptId.optional()}).strict()
+  .refine(s => new Set(s.rows.map(r => r.id)).size===s.rows.length &&
+    s.rows.every(r=>r.at<=s.floor && (r.minuteV1===undefined || s.minuteWriterV1!==undefined)));
 type State = z.infer<typeof stateSchema>;
 type Row = z.infer<typeof rowSchema>;
 
@@ -59,7 +64,7 @@ export type ModelBudgetPermit = Readonly<{
   cancelBeforeDispatch():boolean;
 }>;
 export type ModelBudgetReservation = {kind:'admitted'; warnings:ModelBudgetWarning[]; permit:ModelBudgetPermit} |
-  {kind:'denied'; reason:'limit'|'token-limit'|'capacity'|'overrun'|'mismatch'|'expired'} | {kind:'duplicate'};
+  {kind:'denied'; reason:'limit'|'token-limit'|'token-minute-limit'|'capacity'|'overrun'|'mismatch'|'expired'} | {kind:'duplicate'};
 export type TextBudgetTerms = {
   /** All fields come from trusted server configuration and a qualified adapter, never request metadata. */
   provider:string;
@@ -95,7 +100,7 @@ type SettlementResult = 'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'co
 type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'|'policy'};
 export const MODEL_HUB_LIFETIME_HOLD_DOMAIN = 'sigilrail:model-hub:lifetime-hold:v1';
 export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string;
-  purpose?:typeof MODEL_HUB_LIFETIME_HOLD_DOMAIN; maximumReservedTokens?:number};
+  purpose?:typeof MODEL_HUB_LIFETIME_HOLD_DOMAIN; maximumReservedTokens?:number; maximumReservedTokensPerMinute?:number};
 const unavailable = () => new Error('Model Budget store unavailable');
 const validAmount = (v: bigint) => typeof v==='bigint' && v>=0n && v<=MAX_MODEL_MONEY;
 const DAY = 86_400_000;
@@ -139,17 +144,22 @@ function occupied(row:Row):bigint {
  */
 export class ModelBudgetStore {
   #secret: KeyObject | undefined;
+  #minute: {writer:string; startedAt?:number; last:number} | undefined;
   private constructor(private readonly options:Readonly<ModelBudgetStoreOptions>,private readonly db:SqliteDatabase,
     key:KeyObject,private readonly check:()=>void,private readonly clock:()=>number,
-    private readonly readPolicy?:ReadTextBudgetPolicy) {this.#secret=key;}
+    private readonly readPolicy?:ReadTextBudgetPolicy) {
+    this.#secret=key;
+    if(options.maximumReservedTokensPerMinute!==undefined) this.#minute={writer:randomUUID(),last:0};
+  }
 
   static open(input:ModelBudgetStoreOptions, initialize=false, clock:()=>number=Date.now,
     readPolicy?:ReadTextBudgetPolicy):ModelBudgetStore {
-    const {file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens}=input;
+    const {file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens,maximumReservedTokensPerMinute}=input;
     if (purpose !== undefined && purpose !== MODEL_HUB_LIFETIME_HOLD_DOMAIN) throw unavailable();
-    if (maximumReservedTokens !== undefined && (purpose !== MODEL_HUB_LIFETIME_HOLD_DOMAIN ||
-        !maxLifetimeReservedTokens.safeParse(maximumReservedTokens).success)) throw unavailable();
-    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens});
+    for(const limit of [maximumReservedTokens,maximumReservedTokensPerMinute]) {
+      if(limit!==undefined && (purpose!==MODEL_HUB_LIFETIME_HOLD_DOMAIN || !maxReservedTokens.safeParse(limit).success)) throw unavailable();
+    }
+    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens,maximumReservedTokensPerMinute});
     if(!scopeId.safeParse(options.storeId).success || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(options.integrityKeyEnv) ||
       !isModelCurrency(options.currency) || !options.file) throw unavailable();
     const env=process.env[options.integrityKeyEnv];
@@ -172,6 +182,8 @@ export class ModelBudgetStore {
     try {
       requireRollbackJournal(db);
       db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = EXTRA; PRAGMA busy_timeout = 150');
+      if(maximumReservedTokensPerMinute!==undefined &&
+         db.prepare('PRAGMA main.locking_mode=EXCLUSIVE').all()[0]?.locking_mode!=='exclusive') throw unavailable();
       const pageSize=Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
       if(!Number.isSafeInteger(pageSize)||pageSize<512||pageSize>65536) throw unavailable();
       db.exec('PRAGMA max_page_count = '+Math.floor(diskBudget/pageSize));
@@ -182,8 +194,19 @@ export class ModelBudgetStore {
           db.exec(ddl);
           db.prepare('INSERT INTO model_budget VALUES(1,?,?)').run(body,store.#mac(body));
         }
-        store.#read();
+        const state=store.#read();
+        if(store.#minute) {
+          // A real write in EXCLUSIVE locking mode retains the local SQLite
+          // file lock between transactions. Never compare two writers' clocks.
+          state.minuteWriterV1=store.#minute.writer;
+          store.#write(state);
+        }
       });
+      if(store.#minute) {
+        const startedAt=performance.now();
+        if(!Number.isFinite(startedAt) || startedAt<0) throw unavailable();
+        store.#minute.startedAt=startedAt;
+      }
       if(initialize) {
         const fd=openSync(dirname(file),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
         try{fsyncSync(fd);}finally{closeSync(fd);}
@@ -205,7 +228,10 @@ export class ModelBudgetStore {
     const row=rows[0];
     if(rows.length!==1 || row?.id!==1 || typeof row.body!=='string' || !(row.mac instanceof Uint8Array) ||
       !timingSafeEqual(row.mac,this.#mac(row.body))) throw unavailable();
-    return stateSchema.parse(JSON.parse(row.body));
+    const state=stateSchema.parse(JSON.parse(row.body));
+    if((!this.#minute && state.minuteWriterV1!==undefined) ||
+        (this.#minute?.startedAt!==undefined && state.minuteWriterV1!==this.#minute.writer)) throw unavailable();
+    return state;
   }
 
   #write(s:State):void {
@@ -217,7 +243,7 @@ export class ModelBudgetStore {
   #transaction<T>(action:()=>T):T {
     if(!this.#secret) throw unavailable();
     this.check();
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec(this.#minute ? 'BEGIN EXCLUSIVE' : 'BEGIN IMMEDIATE');
     try {
       const result=action();
       this.db.exec('COMMIT');
@@ -234,6 +260,30 @@ export class ModelBudgetStore {
     return quoteTextPrice(terms.price, {provider:terms.provider, model:terms.model, currency:this.currency}, terms.ceiling, now);
   }
 
+  #minuteNow():number {
+    const window=this.#minute;
+    if(window?.startedAt===undefined) throw unavailable();
+    const elapsed=Math.floor(performance.now()-window.startedAt);
+    if(!millis.safeParse(elapsed).success || elapsed<window.last) throw unavailable();
+    window.last=elapsed;
+    return elapsed;
+  }
+
+  #minuteOccupied(state:State, elapsed:number):number {
+    return state.rows.reduce((total,row)=>{
+      if(row.minuteV1?.writer===this.#minute!.writer) {
+        if(row.minuteV1.at>elapsed) throw unavailable();
+        // The persisted mark is sampled before its transaction commits. Cover
+        // the entire bounded dispatch lease and the integer boundary as well.
+        return elapsed-row.minuteV1.at<=tokenMinuteMs+MODEL_HUB_MINUTE_DISPATCH_LEASE_MS
+          ? total+row.textTokensUpperV1! : total;
+      }
+      // A prior owner's clock has no comparable origin. Charge its holds for
+      // the entire first minute of this exclusive owner's lifetime.
+      return elapsed<=tokenMinuteMs ? total+(row.textTokensUpperV1 ?? lifetimeV1LegacyTokenUpper) : total;
+    },0);
+  }
+
   #active(id:string) {
     try {return this.readPolicy?.(id) ?? null;}
     catch {return null;} // Unavailable policy must never become authorization.
@@ -243,17 +293,19 @@ export class ModelBudgetStore {
     if(!active || active.attemptId!==id || !scopeId.safeParse(active.actor).success ||
       !scopeId.safeParse(active.revision).success || !millis.safeParse(active.observedAt).success ||
       !millis.safeParse(active.expiresAt).success || active.observedAt>now || active.expiresAt<=now ||
-      active.expiresAt-active.observedAt>permitLifetime) return;
+      active.expiresAt-active.observedAt>(this.#minute ? MODEL_HUB_MINUTE_DISPATCH_LEASE_MS : permitLifetime)) return;
     const scopes=scopeBinding(active.scopes);
     if(!scopes || !active.scopes.some(s=>s.id===active.actor)) return;
     const quote=this.#quote(active.terms,now);
     if(!quote || (this.options.purpose===MODEL_HUB_LIFETIME_HOLD_DOMAIN &&
       quote.totalTokenUpper>lifetimeV1LegacyTokenUpper)) return;
     const tokenCap=this.options.maximumReservedTokens;
-    const tokenUpper=tokenCap===undefined ? undefined : quote.totalTokenUpper;
+    const minuteCap=this.options.maximumReservedTokensPerMinute;
+    const tokenUpper=tokenCap===undefined && minuteCap===undefined ? undefined : quote.totalTokenUpper;
     const digest=createHash('sha256').update(JSON.stringify([
       'sigilrail:model-budget:text-policy:v1',id,reservedAt,active.actor,active.revision,scopes,quote.commitment,
       ...(tokenCap===undefined ? [] : ['lifetime-token-upper-v1',tokenCap,tokenUpper]),
+      ...(minuteCap===undefined ? [] : ['minute-token-upper-v1',minuteCap,tokenUpper,this.#minute!.writer]),
     ])).digest('hex');
     const expiresAt=Math.min(active.expiresAt,quote.expiresAt);
     const guard:TextGuard={digest,reservedAt,observedAt:active.observedAt,expiresAt,monotonicEnd:started+(expiresAt-now)};
@@ -327,14 +379,19 @@ export class ModelBudgetStore {
       const tokenCap=this.options.maximumReservedTokens;
       const tokenDenied=tokenCap!==undefined && (tokenUpper===undefined ||
         s.rows.reduce((sum,row)=>sum+(row.textTokensUpperV1 ?? lifetimeV1LegacyTokenUpper),tokenUpper)>tokenCap);
-      if(denied || tokenDenied) {
+      const minuteCap=this.options.maximumReservedTokensPerMinute;
+      const minuteAt=minuteCap===undefined ? undefined : this.#minuteNow();
+      const minuteDenied=minuteCap!==undefined && (tokenUpper===undefined ||
+        this.#minuteOccupied(s,minuteAt!)+tokenUpper>minuteCap);
+      if(denied || tokenDenied || minuteDenied) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
-        return {kind:'denied',reason:denied ? 'limit' : 'token-limit'};
+        return {kind:'denied',reason:denied ? 'limit' : tokenDenied ? 'token-limit' : 'token-minute-limit'};
       }
       s.floor=now;
       s.rows.push({id,at:now,scopes:scopes.map(x=>x.id),maximum:String(maximum),phase:'reserved',actual:null,mismatch:null,
         ...('commitment' in quote ? {textQuoteV1:quote.commitment,textPolicyV1:guard!.digest} : {}),
-        ...(tokenUpper===undefined ? {} : {textTokensUpperV1:tokenUpper})});
+        ...(tokenUpper===undefined ? {} : {textTokensUpperV1:tokenUpper}),
+        ...(minuteAt===undefined ? {} : {minuteV1:{writer:this.#minute!.writer,at:minuteAt}})});
       this.#write(s);
       let attempted=false;
       return {kind:'admitted',warnings,permit:Object.freeze({
@@ -373,6 +430,15 @@ export class ModelBudgetStore {
         periods.some(period=>period!=='lifetime' && startOf(row.at,period)!==startOf(now,period))) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
         return false;
+      }
+      if(this.#minute) {
+        const at=this.#minuteNow();
+        if(!row.minuteV1 || row.minuteV1.writer!==this.#minute.writer ||
+          at-row.minuteV1.at>tokenMinuteMs ||
+          this.#minuteOccupied(s,at)>this.options.maximumReservedTokensPerMinute!) return false;
+        // Age the reservation from the local dispatch commitment, not enqueue
+        // time or eventual provider response. Lifetime holds are unaffected.
+        row.minuteV1.at=at;
       }
       s.floor=now;
       row.phase='dispatched';

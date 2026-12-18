@@ -842,6 +842,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         // No await or external dispatch since acquiring this process-local slot.
         active--; dispatchedAt.pop();
         if (res.destroyed) return;
+        if (decision==='token-minute-limit') {
+          return sdkHandlers!.sdkError(res,429,'model_token_minute_hold_exhausted','Local token reservation rate exhausted');
+        }
         if (decision==='token-limit') {
           return sdkHandlers!.sdkError(res,402,'model_lifetime_token_hold_exhausted','Local lifetime token reservation allowance exhausted');
         }

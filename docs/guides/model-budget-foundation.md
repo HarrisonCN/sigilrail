@@ -99,9 +99,33 @@ that row and refuse to open the store. A configuration change requires a
 restart, and neither an unknown result nor a successful request releases
 the reserved tokens.
 
-The allowances are for local upper bounds, not actual token usage or vendor invoices. This preview
-does not implement per-key/tenant, daily or monthly budgets, refunds,
-TPM, independently verified whole-file rollback protection or a supported
+### Optional local rolling-minute token reservation
+
+Set `maximumReservedTokensPerMinute` under the same `lifetimeReservation` for
+a deployment-wide rolling 60-second limit on the same trusted request upper
+bound. This opt-in integer takes values from 1 through 1,000,000,000. Admission
+checks the bound before any provider I/O and records it in the same SQLite
+transaction as the other holds. For the live writer the persisted dispatch mark
+is counted for the minute plus its bounded five-second dispatch lease, so
+SQLite commit time cannot shorten the effective window. Exhaustion returns HTTP 429
+(`model_token_minute_hold_exhausted`) without contacting the provider.
+
+This mode holds a [SQLite exclusive file lock](https://www.sqlite.org/pragma.html#pragma_locking_mode)
+for the lifetime of the local store connection. Do not share the database
+with another Gateway. It uses a monotonic clock for rate-window age; moving
+wall time forward does not replenish these reservations. On restart, all
+previous holds count against the new window for the first 60 seconds,
+including older rows without a trustworthy timestamp. Rows without an exact
+stored Token upper use the full v1 bound (528,000). Rate-window expiry
+never refunds a lifetime money or Token hold. A store already opened in this
+mode refuses to open without the option, rather than silently dropping the
+rate policy.
+
+This is local pacing by reserved tokens at the Gateway dispatch boundary,
+not observed or provider-enforced TPM, account quotas, or token streaming
+rate. The allowances are for local upper bounds, not actual token usage or
+vendor invoices. This preview does not implement per-key/tenant, daily or
+monthly budgets, refunds, independently verified whole-file rollback protection or a supported
 multi-instance deployment. Controlled loopback tests verify dispatch,
 concurrent rejection, restart preservation and failure behavior, not paid
 provider costs or account-specific rate guarantees.

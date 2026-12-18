@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -38,7 +39,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
   let releaseProvider:(() => void) | undefined;
   const budget = () => config.modelHub!.openaiTextAttemptQuote!.lifetimeReservation!;
 
-  async function prepare(override:{end?:number;cap?:string;tokens?:number;initialize?:boolean}={}) {
+  async function prepare(override:{end?:number;cap?:string;tokens?:number;minute?:number;initialize?:boolean}={}) {
     const now = Date.now();
     dir = mkdtempSync(join(realpathSync(tmpdir()),'si-lifetime-hold-'));
     const settings = validateConfig({
@@ -52,7 +53,8 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
           validFrom:now-30_000,expiresAt:now+(override.end??60_000),version:'lifetime-fixture-v1',maximumUsd:oneQuote,
           ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
           lifetimeReservation:{file:join(dir,'budget.db'),storeId:randomUUID(),integrityKeyEnv:budgetEnv,maximumUsd:override.cap??oneQuote,
-            ...(override.tokens===undefined ? {} : {maximumReservedTokens:override.tokens})},
+            ...(override.tokens===undefined ? {} : {maximumReservedTokens:override.tokens}),
+            ...(override.minute===undefined ? {} : {maximumReservedTokensPerMinute:override.minute})},
         },
       },
     });
@@ -236,6 +238,68 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     await prepare({end,cap,tokens:2*oneTokenUpper}); await start();
     await check(await invoke(await mint()),status,code);
     expect(upstreams).toBe(0);
+  });
+
+  it('enforces a rolling Token upper with an exclusive writer, conservative restart and no lifetime refund',async()=>{
+    const wall=Date.now.bind(Date);
+    let wallOffset=0;
+    vi.spyOn(Date,'now').mockImplementation(()=>wall()+wallOffset);
+    await prepare({end:240_000,cap:'1.000320000',minute:oneTokenUpper}); await start();
+    const key=await mint();
+    const monotonic=performance.now.bind(performance);
+    let elapsed=0;
+    vi.spyOn(performance,'now').mockImplementation(()=>monotonic()+elapsed);
+    const child=spawnSync(process.execPath,['--input-type=module','-e',[
+      "import { DatabaseSync } from 'node:sqlite';",
+      "const db=new DatabaseSync(process.argv[1]);",
+      "try { db.exec('PRAGMA busy_timeout=100; BEGIN IMMEDIATE'); process.exitCode=2; }",
+      "catch (err) { if (!/database is locked/.test(err.message)) throw err; }",
+      "finally { db.close(); }",
+    ].join(' '),budget().file],{encoding:'utf8',timeout:8_000});
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    const arrived=new Promise<void>(resolve=>{onProvider=resolve;});
+    const pending=invoke(key);
+    await arrived;
+    await check(await invoke(key),429,'model_token_minute_hold_exhausted');
+    expect(upstreams).toBe(1);
+    releaseProvider!();
+    await check(await pending,502,'provider_outcome_unknown');
+    await stop(); onProvider=undefined;
+    expect(()=>ModelBudgetStore.open({...lifetimeStoreOptions(budget()),maximumReservedTokensPerMinute:undefined}))
+      .toThrow('Model Budget store unavailable');
+    await start();
+    const newKey=await mint();
+    await check(await invoke(newKey),429,'model_token_minute_hold_exhausted');
+    wallOffset=65_000;
+    await check(await invoke(newKey),429,'model_token_minute_hold_exhausted');
+    expect(upstreams).toBe(1);
+    elapsed+=60_100;
+    expect((await invoke(newKey)).status).toBe(200);
+    expect(upstreams).toBe(2);
+    // Expiring a rate-window hold must not refund even a cent of lifetime quote.
+    elapsed+=65_100;
+    await check(await invoke(newKey),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(2);
+  });
+
+  it('does not re-admit on a forward wall-clock change in the original writer',async()=>{
+    const wall=Date.now.bind(Date);
+    let wallOffset=0;
+    vi.spyOn(Date,'now').mockImplementation(()=>wall()+wallOffset);
+    await prepare({end:240_000,cap:'4',minute:oneTokenUpper}); await start();
+    const key=await mint();
+    expect((await invoke(key)).status).toBe(200);
+    const monotonic=performance.now.bind(performance);
+    wallOffset=65_000;
+    await check(await invoke(key),429,'model_token_minute_hold_exhausted');
+    let elapsed=60_100;
+    vi.spyOn(performance,'now').mockImplementation(()=>monotonic()+elapsed);
+    await check(await invoke(key),429,'model_token_minute_hold_exhausted');
+    elapsed=65_100;
+    expect((await invoke(key)).status).toBe(200);
+    await check(await invoke(key),429,'model_token_minute_hold_exhausted');
+    expect(upstreams).toBe(2);
   });
 
   it('refuses startup with a missing store, shared root or existing separate-purpose database',async()=>{

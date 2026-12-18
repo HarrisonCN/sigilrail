@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added an optional [rolling-minute Token reservation limit](docs/guides/model-budget-foundation.md#optional-local-rolling-minute-token-reservation) to the pinned OpenAI SI Key path. Monotonic local pacing preserves lifetime holds and fails closed under concurrent writes and restart uncertainty.
+
 - Added optional [offline-signed Model Hub policy proposals](docs/guides/model-hub-text-preview.md#optional-signed-model-policy-proposal) for exact additions reviewed from a current provider catalog. Proposals and signatures are evidence only; neither grants model access.
 
 - Added a [manager-only authorization preview](docs/guides/model-hub-text-preview.md#provider-model-discovery) for discovered models. It explains when deployment approval is still required without changing the model allowlist or contacting the provider.
