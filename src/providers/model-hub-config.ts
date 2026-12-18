@@ -53,6 +53,7 @@ export const ModelHubSchema = z.object({
       masterKeyEnv: z.string().regex(/^SIGILRAIL_MODEL_VAULT_[A-Z][A-Z0-9_]{0,63}$/),
       keyId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
       keyVersion: z.number().int().min(1).max(1_000_000),
+      checkpointPinEnv: z.string().regex(/^SIGILRAIL_VAULT_PIN_[A-Z][A-Z0-9_]{0,63}$/).optional(),
     }).strict(),
   ]).optional(),
 }).strict().superRefine((hub, ctx) => {

@@ -253,9 +253,8 @@ memory and encrypted management are mutually exclusive.
   non-secret settings needed to identify it. Keep the key separately. Restore
   only a known-current trusted backup while stopped, and revoke any exposed or
   superseded provider keys at the provider before resuming if the backup may be
-  old. A full valid snapshot rollback under the retained key is **not**
-  independently detectable; this is not a distributed store or rollback
-  authority. On an unexpected missing file or crash during initialization,
+  old. The default unpinned mode cannot distinguish an old valid whole-store
+  snapshot from the current one. On an unexpected missing file or crash during initialization,
   investigate instead of automatically creating another vault.
 - This slice supports one configured slot per provider, not multi-connection or
   multi-tenant custody. No automatic master-key rotation, cloud KMS custody,
@@ -268,7 +267,43 @@ memory and encrypted management are mutually exclusive.
 | Local SQLite + encrypted slot CAS | Gateway and SQLite integration tests; no production qualification |
 | Encrypted recovery after restart | Stored key and deletion verified through real Gateway routes with synthetic credentials |
 | Per-provider calls | Pinned contract fixtures only; no verified live account or paid call |
-| Independent rollback protection, KMS, unattended master-key rotation | Not implemented |
+| Exact offline checkpoint check | Optional read-only pinned Vault, described below |
+| Online independent rollback authority, KMS, unattended master-key rotation | Not implemented |
+
+### Optional external pin for an immutable credential checkpoint
+
+After provisioning and verifying the expected Vault state, stop the Gateway.
+Use the same identity, configuration and key injection to inspect it:
+
+```bash
+sigilrail inspect-model-hub-vault-pin --config /path/to/gateway.yaml
+```
+
+The command prints the 64-character hexadecimal pin of the authenticated
+logical state. It never outputs credentials or initializes a store. It is an
+inspection, not evidence that the file is current: take the pin only from a
+checkpoint whose provenance and freshness the operator already verified.
+
+Under `modelHub.credentialManagement`, set `checkpointPinEnv` to an environment
+name such as `SIGILRAIL_VAULT_PIN_MAIN`. Supply the exact pin through a trusted
+deployment channel that is **not** restored with the Vault backup. Keep the
+pin reference, value, and startup configuration under independent custody
+from the encrypted file. The pin is an integrity value, not a credential.
+
+The Gateway refuses to start without a valid matching pin and rechecks the
+authenticated state before returning any Vault credential. It refuses to
+initialize the Vault in pinned mode. The normal manager status route remains
+readable; provider credential replacement or removal returns HTTP 409
+(`credential-checkpoint-read-only`). There is no self-repin or online
+rotation while pinned. To change it, arrange a maintenance window, prepare
+and verify the replacement checkpoint without serving gateway traffic,
+then deploy its separately approved pin and restart. Never adopt the pin
+of a restored file merely to make startup succeed.
+
+This guards the read-only Gateway against restoring a **different valid
+Vault snapshot** while the trusted expected pin is retained. It does not
+detect joint rollback of the pin, configuration and database, apply to the
+separate SI Key database, or establish an online/latest-head authority.
 
 ## Provider model discovery
 
