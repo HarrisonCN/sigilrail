@@ -16,28 +16,30 @@ keep the roots under separate custody from the database backup. Do not put
 root values or vendor API keys in the config, command arguments, or terminal
 commands. Use the same roots for initialization and every subsequent start.
 
-From a private terminal, choose a **new directory** and an exact model ID known
-to your provider account. This example uses Gemini; substitute the actual model
-you intend to authorize:
+From a private terminal, choose a **new directory** and one or more exact
+`provider/model` aliases for your accounts. Repeat `--model` for additional
+models (up to 16 distinct aliases in total). These IDs are placeholders:
 
 ```sh
-sigilrail setup-model-relay --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-text-model-id
+sigilrail setup-model-relay --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
 sigilrail start --config "$HOME/.sigilrail-model-relay/gateway.json"
 ```
 
 Setup initializes both authenticated SQLite stores and writes a loopback-only
-configuration for that one text model; it does not overwrite an existing
+configuration for exactly those text models, with one credential slot per
+provider. It does not overwrite an existing
 directory, change another Gateway, contact a provider, or start a process
 automatically. Save the two Gateway login keys displayed once in the private
 terminal. The file contains their verifiers and root references, not either
 login secret.
 
 1. Open `http://127.0.0.1:4000/dashboard`. Sign in as **Provider manager** and
-   save the vendor API key under **Model Hub → Provider keys**. The vendor key
-   goes into the encrypted vault, not into the config. Use **Verify connection
+   save each vendor API key in its own slot under **Model Hub → Provider keys**.
+   The keys go into the encrypted vault, not into the config. Use **Verify connection
    and list models** where supported; it does not grant model-inference permissions.
-2. Sign in as **SI Key issuer**. In **Universal API Keys**, choose the exact
-   model, set the key limits, and create the `sk-si-` key. The manager cannot
+2. Sign in as **SI Key issuer**. In **Universal API Keys**, explicitly choose
+   one or more allowed aliases, set the key limits, and create the `sk-si-` key.
+   One SI Key can cover two vendors only if you select an alias from each. The manager cannot
    mint keys or run models.
 3. Choose **Use this loopback Gateway**, test the model catalog, and optionally
    **Send test request** with the new key. In an application, use the listed

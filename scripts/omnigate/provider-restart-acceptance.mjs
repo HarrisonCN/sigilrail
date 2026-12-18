@@ -14,21 +14,26 @@ import { pathToFileURL } from 'node:url';
 
 const secret = () => randomBytes(32).toString('base64url');
 const model = 'gemini/gemini-fixture';
+const secondModel = 'openai/text-fixture';
+const relayModels = [secondModel,model];
 const catalog = '/models?pageSize=100';
 const generate = '/models/gemini-fixture:generateContent';
+const responses = '/openai-fixture-responses';
 const prompt = 'controlled-acceptance-request';
 const testPrompt = 'Reply with the word OK only.';
 const reply = 'controlled-acceptance-response';
+const secondReply = 'controlled-openai-response';
 let stage = 'setup';
 
 // The parent owns the provider fixture. The Gateway child has neither its expected
-// credential nor a pre-populated model response. Only the two test URLs are routed.
+// credentials nor a pre-populated model response. Only the fixed fixture URLs are routed.
 async function serve() {
   process.on('disconnect', () => process.exit(1));
   const [{config, fixturePort, expectedRefusal}] = await once(process, 'message');
   const nativeFetch = globalThis.fetch;
   globalThis.fetch = (input, options) => {
-    const path = [catalog, generate].find(p => String(input) === 'https://generativelanguage.googleapis.com/v1beta' + p);
+    const path = String(input)==='https://api.openai.com/v1/responses' ? responses :
+      [catalog, generate].find(p => String(input) === 'https://generativelanguage.googleapis.com/v1beta' + p);
     assert(path, 'unexpected network destination');
     return nativeFetch('http://127.0.0.1:' + fixturePort + path, {...options, redirect:'error'});
   };
@@ -50,7 +55,7 @@ async function run(entry, executablePath) {
   const name = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
   assert(['chromium','firefox'].includes(name) && entry);
   const engine = (await import(pathToFileURL(resolve(entry))))[name];
-  const upstream = secret();
+  const upstream = secret(), secondUpstream = secret();
   const dir = await mkdtemp(join(tmpdir(), 'sigilrail-provider-check-'));
   const {provisionLocalModelRelay,relayRootNames} = await import('../../dist/setup/local-model-relay.js');
   const {loadConfig} = await import('../../dist/config/loader.js');
@@ -59,7 +64,7 @@ async function run(entry, executablePath) {
   let setup, deployed;
   try {
     Object.assign(process.env,env);
-    setup = await provisionLocalModelRelay(join(dir,'relay'),model);
+    setup = await provisionLocalModelRelay(join(dir,'relay'),relayModels);
     deployed = await loadConfig(setup.configPath);
   } catch (error) {
     await rm(dir,{recursive:true,force:true});
@@ -73,6 +78,7 @@ async function run(entry, executablePath) {
   const {managerKey:manager,issuerKey:issuer}=setup;
   const {credentialManagement:vault,universalKeys:grants,gemini}=deployed.modelHub;
   assert.deepEqual(gemini.models,[model.split('/')[1]]);
+  assert.deepEqual(deployed.modelHub.openai.models,[secondModel.split('/')[1]]);
   const config = {
     ...deployed,port:0,logLevel:'error',
     security:{...deployed.security,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
@@ -82,12 +88,31 @@ async function run(entry, executablePath) {
     modelHub:{...deployed.modelHub,gemini:{...gemini,models:[...gemini.models,'extra-allowed']}},
   };
   const calls = [];
-  const fixture = createServer((req, res) => {
-    req.resume();
+  const fixture = createServer(async (req, res) => {
     const op = req.method === 'GET' && req.url === catalog ? 'list'
-      : req.method === 'POST' && req.url === generate ? 'infer' : null;
+      : req.method === 'POST' && req.url === generate ? 'gemini'
+      : req.method === 'POST' && req.url === responses ? 'openai' : null;
     calls.push(op);
-    if (!op || req.headers['x-goog-api-key'] !== upstream) return res.writeHead(400).end();
+    if (op==='openai') {
+      if (req.headers.authorization!=='Bearer '+secondUpstream || req.headers['x-goog-api-key']!==undefined)
+        return res.writeHead(400).end();
+      try {
+        const parts = [];
+        for await (const part of req) parts.push(part);
+        const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
+        if (body.model!==secondModel.split('/')[1] || body.input!==prompt || body.store!==false)
+          return res.writeHead(400).end();
+      } catch { return res.writeHead(400).end(); }
+      res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({
+        object:'response',status:'completed',output:[{type:'message',role:'assistant',
+          content:[{type:'output_text',text:secondReply}]}],
+        usage:{input_tokens:2,output_tokens:4,total_tokens:6},
+      }));
+      return;
+    }
+    req.resume();
+    if (!op || req.headers['x-goog-api-key'] !== upstream || req.headers.authorization!==undefined)
+      return res.writeHead(400).end();
     res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(op === 'list'
       ? {models:['gemini-fixture','extra-allowed'].map(id => ({name:'models/' + id}))}
       : {candidates:[{finishReason:'STOP',content:{parts:[{text:reply}]}}],
@@ -168,7 +193,7 @@ async function run(entry, executablePath) {
     const before = calls.length;
     const data = await request(token, '/v1/responses', status, {model:alias,input:prompt});
     assert.equal(calls.length, before + (status === 200 ? 1 : 0));
-    if (status === 200) assert.equal(data.output[0].content[0].text, reply);
+    if (status === 200) assert.equal(data.output[0].content[0].text, alias===secondModel ? secondReply : reply);
   }
   async function callFromDashboard(page,token) {
     const call = page.locator('#ukCall');
@@ -208,7 +233,8 @@ async function run(entry, executablePath) {
       assert.equal(e.source, 'model-hub');
       assert.equal(e.gatewayIdentity, 'key:model-issuer');
       assert.equal(e.invocationSurface, 'si-key');
-      assert.equal(e.provider, 'gemini');
+      assert(['gemini','openai'].includes(e.provider));
+      assert.equal(e.requestedModel,(e.provider==='openai'?secondModel:model).split('/')[1]);
       assert.equal(e.status, 'success');
       assert.deepEqual([e.inputTokens,e.outputTokens,e.totalTokens], [2,4,6]);
       assert.deepEqual([e.cost,e.currency], [null,null]);
@@ -237,8 +263,8 @@ async function run(entry, executablePath) {
     const before = calls.length;
     const panel = scopePanel(page);
     await scopeButton(page).click();
-    await panel.getByText('Status: '+state+' · 1 issued · 0 outside current deployment scope',{exact:true}).waitFor();
-    await panel.getByText(state==='Active' ? model : 'No effective model aliases.',{exact:true}).waitFor();
+    await panel.getByText('Status: '+state+' · 2 issued · 0 outside current deployment scope',{exact:true}).waitFor();
+    await panel.getByText(state==='Active' ? relayModels.join(', ') : 'No effective model aliases.',{exact:true}).waitFor();
     assert.equal(await scopeButton(page).getAttribute('aria-expanded'),'true');
     assert(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth));
     assert.equal(calls.length,before);
@@ -256,6 +282,11 @@ async function run(entry, executablePath) {
     stage = 'manager-save-and-discover';
     browser = await engine.launch({headless:true,executablePath});
     const page = await open('models', manager);
+    await page.locator('#mcProvider').selectOption('openai');
+    await page.locator('#mcSecret').fill(secondUpstream);
+    await page.locator('#mcSave').click();
+    await page.getByText('Key saved. Provider metadata access has not been verified.', {exact:true}).waitFor();
+    await page.locator('#mcProvider').selectOption('gemini');
     await page.locator('#mcSecret').fill(upstream);
     await page.locator('#mcSave').click();
     await page.getByText('Key saved. Provider metadata access has not been verified.', {exact:true}).waitFor();
@@ -269,6 +300,7 @@ async function run(entry, executablePath) {
     await page.locator('#ukModels option').last().waitFor({state:'attached'});
     await page.locator('#ukUseLocalBase').click();
     assert.equal(await page.locator('#ukBase').inputValue(), origin + '/v1');
+    await page.locator('#ukModels').selectOption(relayModels);
     await page.locator('#ukRpm').fill('3');
     await page.locator('#ukCreate').click();
     const original = await issued(page, token=>callFromDashboard(page,token));
@@ -276,7 +308,7 @@ async function run(entry, executablePath) {
     assert.equal(await page.locator('#ukCallText').textContent(),'');
     const first = await grantId();
     stage = 'grant-scope-and-usage';
-    assert.deepEqual((await request(original, '/v1/models', 200)).data.map(m => m.id), [model]);
+    assert.deepEqual((await request(original, '/v1/models', 200)).data.map(m => m.id), relayModels);
     await request(original, '/api/v1/token-usage', 401);
     await invoke(original, 404, 'gemini/extra-allowed');
     stage = 'issuer-scope-preview';
@@ -342,11 +374,11 @@ async function run(entry, executablePath) {
     await chineseScope.waitFor();
     assert(await scopePanel(fresh).isHidden());
     await chineseScope.click();
-    await scopePanel(fresh).getByText('状态：有效 · 签发时 1 个 · 当前部署范围外 0 个',{exact:true}).waitFor();
+    await scopePanel(fresh).getByText('状态：有效 · 签发时 2 个 · 当前部署范围外 0 个',{exact:true}).waitFor();
     await fresh.locator('#langBtn').click();
     await scopeButton(fresh).waitFor();
     assert(await scopePanel(fresh).isHidden());
-    await invoke(original, 200);
+    await invoke(original, 200, secondModel);
     // Pause delivery after a real authenticated HTTP read. Rotating while it
     // waits must not show the old observations against the replacement.
     await fresh.evaluate(()=>{
@@ -386,6 +418,7 @@ async function run(entry, executablePath) {
     await invoke(original, 401);
     await invoke(replacement, 401);
     const events = await history([first, first, second]);
+    assert.deepEqual(events.filter(e=>e.siKeyId===first).map(e=>e.provider).sort(),['gemini','openai']);
     const scope='/api/v1/token-usage/summary?siKeyId=';
     assert.equal((await request(issuer,scope+first,200)).events,2);
     assert.equal((await request(issuer,scope+second,200)).events,1);
@@ -393,16 +426,17 @@ async function run(entry, executablePath) {
     await stop();
     stage = 'privacy-and-dispatch-counts';
     assert.equal(pageErrors, 0);
-    assert.deepEqual(calls, ['list','infer','infer','infer']);
+    assert.deepEqual(calls, ['list','gemini','openai','gemini']);
     for (const file of [vault.file, grants.file, config.tokenIntelligence.sqlitePath]) {
       const bytes = await readFile(file);
-      for (const value of [upstream,original,replacement,manager,issuer,...Object.values(env),prompt,testPrompt,reply]) assert(!bytes.includes(value));
+      for (const value of [upstream,secondUpstream,original,replacement,manager,issuer,...Object.values(env),prompt,testPrompt,reply,secondReply]) assert(!bytes.includes(value));
     }
     return {result:'controlled-pass',platform:process.platform,node:process.version,browser:name,version:browser.version(),
-      gatewayStarts:starts,setup:'generated private config and both authenticated stores',provider:'loopback-gemini-fixture',mismatchedStoreKeys:'rejected',
+      gatewayStarts:starts,setup:'generated private config and both authenticated stores',providers:['loopback-gemini-fixture','loopback-openai-fixture'],mismatchedStoreKeys:'rejected',
       scopePreview:'active, paused, legacy fallback, stale response, both languages; no extra provider calls',
       dashboardTest:'one acknowledged live-style fixture inference with the issued SI Key; cancelled prompt sent zero requests',
-      catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'infer').length,
+      catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'gemini' || op === 'openai').length,
+      sameSIKeyAcrossProviders:true,
       durableEvents:events.length,fixtureTokens:events.reduce((sum,e) => sum + e.totalTokens, 0),cost:null,p0:'not-qualified'};
   } finally {
     if (child) { child.kill('SIGKILL'); await exited; }

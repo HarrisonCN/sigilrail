@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { hashApiKey } from '../auth/middleware.js';
 import { validateConfig } from '../config/loader.js';
 import { assertModelHubSecretIsolation } from '../gateway/model-hub.js';
-import { modelProviderIds } from '../providers/model-hub-config.js';
+import { geminiModelId, modelProviderIds } from '../providers/model-hub-config.js';
 import { importUniversalIntegrityKey } from '../secrets/model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import { EncryptedModelHubCredentials } from '../secrets/model-hub-vault.js';
@@ -32,16 +32,34 @@ function requireRoots() {
   }
 }
 
+const maxRelayModels = 16;
+
+function explicitRelayModels(exactAliases: readonly string[]) {
+  const invalid = () => new Error('Specify 1–16 distinct supported provider/exact-model-id entries. Never enter a credential as the model ID.');
+  if (!exactAliases.length || exactAliases.length>maxRelayModels || new Set(exactAliases).size!==exactAliases.length)
+    throw invalid();
+  const providers = new Map<string,string[]>();
+  for (const alias of exactAliases) {
+    if (typeof alias!=='string' || alias.length>140) throw invalid();
+    const [name, model, ...extra] = alias.split('/');
+    const provider = modelProviderIds.find(id=>id===name);
+    if (!provider || extra.length || !model || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(model) ||
+        /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model) ||
+        provider==='gemini' && !geminiModelId.test(model)) throw invalid();
+    const models = providers.get(provider);
+    if (models) models.push(model);
+    else providers.set(provider,[model]);
+  }
+  return Object.fromEntries([...providers].map(([provider,models])=>[
+    provider, {credentialSource:'managed-encrypted',clientIds:['key:'+issuer],models},
+  ]));
+}
+
 /** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
-export async function provisionLocalModelRelay(directory:string, exactAlias:string) {
+export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[]) {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   if (typeof process.getuid!=='function') throw new Error('Local model relay setup requires private POSIX storage.');
-  const parts = exactAlias.split('/');
-  const provider = modelProviderIds.find(id=>id===parts[0]), model = parts[1];
-  if (!provider || parts.length!==2 || !model || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(model) ||
-      /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model)) {
-    throw new Error('Specify one supported provider/exact-model-id. Never enter a credential as the model ID.');
-  }
+  const providers = explicitRelayModels(exactAliases);
   requireRoots();
   const target = resolve(directory), parent = dirname(target);
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -59,7 +77,7 @@ export async function provisionLocalModelRelay(directory:string, exactAlias:stri
       universalKeys:{file:join(target,storeNames[1]),storeId:randomUUID(),
         integrityKeyEnv:relayRootNames.issuance,issuerClientIds:['key:'+issuer]},
       openaiCompatibleCatalog:true,openaiCompatibleInference:true,
-      [provider]:{credentialSource:'managed-encrypted',clientIds:['key:'+issuer],models:[model]},
+      ...providers,
     },
   };
   const full = validateConfig(raw);

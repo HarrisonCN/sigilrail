@@ -73,10 +73,10 @@ program.command('setup-local')
   });
 
 program.command('setup-model-relay')
-  .description('Prepare a new private POSIX provider vault and SI Key relay for one exact local text model')
+  .description('Prepare a new private POSIX provider vault and SI Key relay for up to 16 exact local text aliases')
   .requiredOption('--directory <path>', 'New private setup directory; never overwrites existing data')
-  .requiredOption('--model <provider/model>', 'One exact text model; never put API keys in command arguments')
-  .action(async ({directory,model}: {directory:string;model:string})=>{
+  .requiredOption('--model <provider/model...>', 'One or more exact text aliases; never put API keys in command arguments')
+  .action(async ({directory,model}: {directory:string;model:string[]})=>{
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('Model relay setup requires an interactive, private terminal.');
       process.exitCode=1;return;
