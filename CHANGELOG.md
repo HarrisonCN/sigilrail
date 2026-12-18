@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extended the [HTTPS preflight](docs/guides/universal-model-keys.md#optional-loopback-only-tls-check) with an optional TLS 1.3 handshake to one explicit local port. Normal CA chain, hostname and exact leaf checks are required; no HTTP or credential is sent and remote SI Key access stays disabled.
+
 - Added an offline [HTTPS deployment preflight](docs/guides/universal-model-keys.md#offline-https-address-and-certificate-preflight) for an explicit planned SI Key Base URL and public leaf certificate. It never dials the address or changes the existing loopback execution boundary.
 
 - Added optional `--prompt-roots` for fresh private relay setup and foreground startup. Two independently held roots are entered in a non-echoing local terminal and passed to the existing stores as native key objects without export or persistence. Existing environment-based deployments are unchanged.
