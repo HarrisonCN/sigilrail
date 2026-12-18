@@ -14,6 +14,9 @@ class Control {
   textContent = '';
   dataset: Record<string, string> = {};
   children: unknown[] = [];
+  attributes: Record<string, string> = {};
+  append(...children: unknown[]) { this.children.push(...children); }
+  setAttribute(name: string, value: string) { this.attributes[name] = value; }
   listeners: Record<string, () => void> = {};
   replaceChildren(...options: unknown[]) { this.children = options; this.value = ''; }
   addEventListener(event: string, listener: () => void) { this.listeners[event] = listener; }
@@ -30,7 +33,7 @@ function harness(api: ReturnType<typeof vi.fn>, {demo = false, key = 'fixture-ga
     window: {__MCP_GATEWAY_DEMO__:demo, addEventListener: vi.fn()},
     // The adjacent SI Key controls register a real auth event. This harness
     // only exercises credentials and does not dispatch that event.
-    document: {addEventListener: vi.fn()},
+    document: {addEventListener: vi.fn(), createElement: () => new Control()},
     AbortController, setTimeout, clearTimeout,
     Option: class { constructor(public textContent: string, public value: string) {} },
   });
@@ -60,10 +63,13 @@ describe('temporary Model Hub credential controls', () => {
     await h.load();
     expect(h.el('#mcCard').hidden).toBe(false);
     expect(h.el('#mcState').textContent).toBe('mcEmpty');
+    expect(h.el('#mcChecklistItems').children).toMatchObject([{children:[{textContent:'mcChecklistEmpty',attributes:{'aria-pressed':'true'}}]}]);
     h.el('#mcSecret').value = secret;
     const waiting = h.mutate('PUT');
     expect(h.el('#mcSecret').value).toBe('');
     expect(h.el('#mcSecret').disabled).toBe(true);
+    expect(h.el('#mcChecklist').hidden).toBe(true);
+    expect(h.el('#mcChecklistItems').children).toEqual([]);
     expect(api.mock.calls[0]).toMatchObject(['/ai/credentials', {redirect: 'error'}]);
     const [url, options] = api.mock.calls[1]!;
     expect(url).toBe('/ai/credentials/gemini');
@@ -72,6 +78,7 @@ describe('temporary Model Hub credential controls', () => {
     release({...slot, configured: true, revision: 'g1'});
     await waiting;
     expect(h.el('#mcState').textContent).toBe('mcConfigured');
+    expect(h.el('#mcChecklistItems').children).toMatchObject([{children:[{textContent:'mcChecklistSaved'}]}]);
     await h.mutate('DELETE');
     expect(JSON.parse(api.mock.calls[2]![1].body)).toEqual({expectedRevision: 'g1'});
     expect(h.el('#mcState').textContent).toBe('mcEmpty');
@@ -87,6 +94,9 @@ describe('temporary Model Hub credential controls', () => {
     await h.mutate('PUT');
     expect(h.el('#mcState').textContent).toBe('mcRefreshNeeded');
     expect(h.el('#mcSecret').disabled).toBe(true);
+    expect(h.el('#mcChecklist').hidden).toBe(true);
+    expect(h.el('#mcChecklistSummary').textContent).toBe('');
+    expect(h.el('#mcChecklistItems').children).toEqual([]);
     await h.mutate('PUT');
     expect(api).toHaveBeenCalledTimes(2);
     await h.load();
@@ -112,6 +122,7 @@ describe('temporary Model Hub credential controls', () => {
     const h = harness(api);
     await h.load();
     expect(h.el('#mcProvider').children).toHaveLength(8);
+    expect(h.el('#mcChecklistItems').children).toHaveLength(8);
     expect(h.el('#mcProvider').children.at(-1)).toMatchObject({textContent:'Z.ai / GLM',value:'zai'});
     h.el('#mcProvider').value = 'zai';
     h.el('#mcSecret').value = secret;
@@ -170,6 +181,8 @@ describe('temporary Model Hub credential controls', () => {
     expect(h.el('#mcCard').hidden).toBe(true);
     await h.load();
     expect(h.el('#mcCard').hidden).toBe(true);
+    expect(h.el('#mcChecklist').hidden).toBe(true);
+    expect(h.el('#mcChecklistItems').children).toEqual([]);
     await h.mutate('PUT');
     expect(api).toHaveBeenCalledTimes(2);
   });

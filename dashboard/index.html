@@ -203,6 +203,10 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 16px 96px; }
 .mh-state[data-kind="warning"] { color:var(--warn); }
 .mc-card { margin-top:14px; }
 .mc-form { margin-top:12px; }
+.mc-checklist { margin:12px 0; }
+.mc-checklist ul { display:flex; flex-wrap:wrap; gap:8px; list-style:none; padding:0; margin:8px 0 0; }
+.mc-checklist button { max-width:100%; min-height:42px; white-space:normal; overflow-wrap:anywhere; }
+.mc-checklist button[aria-pressed="true"] { border-color:var(--accent); }
 .mc-form input { width:100%; min-width:0; }
 .md-panel { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
 #mdSummary { flex:1 1 16rem; max-width:42rem; }
@@ -661,6 +665,12 @@ tbody tr:hover { background: var(--surface-2); }
     <div id="mcCard" class="card mc-card" hidden>
       <h2 data-i18n="mcTitle">Provider keys</h2>
       <p id="mcHelp" class="muted" data-i18n="mcHelp">Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.</p>
+      <section id="mcChecklist" class="mc-checklist" aria-labelledby="mcChecklistTitle" hidden>
+        <h3 id="mcChecklistTitle" data-i18n="mcChecklistTitle">Provider setup</h3>
+        <p id="mcChecklistSummary" class="muted" role="status"></p>
+        <p class="muted" data-i18n="mcChecklistHelp">Choose a provider to edit its slot. A saved key has not necessarily passed a connection or inference test.</p>
+        <ul id="mcChecklistItems" aria-labelledby="mcChecklistTitle"></ul>
+      </section>
       <form id="mcForm" class="mh-form mc-form" autocomplete="off">
         <label><span data-i18n="mcProvider">Provider slot</span><select id="mcProvider" class="input" disabled aria-describedby="mcHelp"></select></label>
         <p id="mcState" class="mh-state muted" role="status" aria-live="polite"></p>
@@ -1275,6 +1285,11 @@ const I18N = {
     mhSubmit: 'Send to provider', mhStop: 'Stop waiting', mhResult: 'Provider response', mhActual: 'Actual model', mhAttempt: 'Attempt ID',
     mdTitle: 'Provider model discovery', mdHelp: 'Read provider metadata without running inference. Discovery never changes Gateway permissions.',
     mcManagerSignIn: 'Sign in as provider manager',
+    mcChecklistTitle: 'Provider setup',
+    mcChecklistSummary: '{saved} of {total} provider slots have a saved key.',
+    mcChecklistHelp: 'Choose a provider to edit its slot. A saved key has not necessarily passed a connection or inference test.',
+    mcChecklistSaved: '{provider}: key saved',
+    mcChecklistEmpty: '{provider}: no key saved',
     mcAccessDenied: 'Use a provider manager Gateway key on the direct local Dashboard. A model caller cannot manage provider keys.',
     mcNotEnabled: 'Provider key management is unavailable. Ask the operator to provision managed slots and a separate manager identity, then restart the Gateway.',
     mdCallerSignIn: 'Sign in as model caller',
@@ -1563,6 +1578,11 @@ const I18N = {
     mhSubmit: '发送给供应商', mhStop: '停止等待', mhResult: '供应商响应', mhActual: '实际模型', mhAttempt: '尝试 ID',
     mdTitle: '发现供应商模型', mdHelp: '只读取供应商元数据，不调用推理。发现模型不会改变网关权限。',
     mcManagerSignIn: '以供应商密钥管理员身份登录',
+    mcChecklistTitle: '供应商配置进度',
+    mcChecklistSummary: '已为 {total} 个供应商槽位中的 {saved} 个保存密钥。',
+    mcChecklistHelp: '选择供应商即可管理对应槽位。已保存的密钥不一定已通过连接或推理测试。',
+    mcChecklistSaved: '{provider}：已保存密钥',
+    mcChecklistEmpty: '{provider}：尚未保存密钥',
     mcAccessDenied: '请在本机直接打开控制台，使用供应商密钥管理员的网关凭据登录。模型调用者不能管理供应商密钥。',
     mcNotEnabled: '当前无法管理供应商密钥。请联系管理员配置托管密钥槽和独立的管理身份，然后重启网关。',
     mdCallerSignIn: '以模型调用者身份登录',
@@ -3291,6 +3311,37 @@ function mcParse(value) {
       typeof value.revision !== 'string' || value.revision.length === 0 || value.revision.length > 128) return null;
   return {provider:value.provider, configured:value.configured, revision:value.revision};
 }
+function mcRenderChecklist(selected) {
+  const panel = $('#mcChecklist'), list = $('#mcChecklistItems');
+  const ready = mc.visible && !mc.op && !mc.status && mc.slots.size > 0;
+  panel.hidden = !ready;
+  const slots = ready ? [...mc.slots.values()] : [];
+  const summary = ready ? t('mcChecklistSummary', {saved:slots.filter(row=>row.configured).length,total:slots.length}) : '';
+  if ($('#mcChecklistSummary').textContent !== summary) $('#mcChecklistSummary').textContent = summary;
+  // Data comes only from the manager's credential-status read or exact mutation receipt.
+  // Never show a stale slot as saved when a mutation's outcome is unknown.
+  const buttons = slots.map(slot => {
+    const item = document.createElement('li'), button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn sm';
+    button.setAttribute('aria-pressed', String(slot === selected));
+    button.textContent = t(slot.configured ? 'mcChecklistSaved' : 'mcChecklistEmpty', {
+      provider:modelHubProviderNames.get(slot.provider),
+    });
+    button.addEventListener('click', () => {
+      if (!button.isConnected || mc.op || mc.status || !mc.visible || mc.slots.get(slot.provider) !== slot) return;
+      const picker = $('#mcProvider');
+      if (picker.value !== slot.provider) {
+        picker.value = slot.provider;
+        picker.dispatchEvent(new Event('change'));
+      }
+      $('#mcSecret').focus();
+    });
+    item.append(button);
+    return item;
+  });
+  list.replaceChildren(...buttons);
+}
 function mcRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const editable = mc.visible && !mc.op && !!slot && !mc.status;
@@ -3308,6 +3359,7 @@ function mcRender() {
   const message = mc.status ?? ($('#mcSecret').value ? 'mcDraft' : slot?.configured ? 'mcConfigured' : 'mcEmpty');
   $('#mcState').textContent = t(message);
   $('#mcState').dataset.kind = ['mcRefreshNeeded','mcReadFailed','mcSlotChanged','mcSyncChanged'].includes(message) ? 'warning' : 'info';
+  mcRenderChecklist(slot);
   mdRender();
 }
 function mcReset() {

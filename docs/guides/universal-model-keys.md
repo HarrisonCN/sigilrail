@@ -35,8 +35,12 @@ login secret.
 
 1. Open `http://127.0.0.1:4000/dashboard`. Sign in as **Provider manager** and
    save each vendor API key in its own slot under **Model Hub → Provider keys**.
-   The keys go into the encrypted vault, not into the config. Use **Verify connection
-   and list models** where supported; it does not grant model-inference permissions.
+   **Provider setup** lists the configured slots and which have a saved key.
+   Select a provider there to edit its slot. Switching slots clears any unsaved
+   key entry; it does not request anything from a provider. The keys go into the
+   encrypted vault, not into the config. A saved key is not proof of provider access.
+   Use **Verify connection and list models** where supported; it does not grant
+   model-inference permissions.
 2. Sign in as **SI Key issuer**. In **Universal API Keys**, explicitly choose
    one or more allowed aliases, set the key limits, and create the `sk-si-` key.
    One SI Key can cover two vendors only if you select an alias from each. The manager cannot
