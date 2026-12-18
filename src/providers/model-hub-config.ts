@@ -21,6 +21,7 @@ const providerSettings = z.object({
 export type ProviderSettings = z.infer<typeof providerSettings>;
 
 export const ModelHubSchema = z.object({
+  authorizationProposalDeploymentId: z.uuidv4().optional(),
   /** Optional, read-only SDK-compatible model catalog; not a new inference or credential surface. */
   openaiCompatibleCatalog: z.literal(true).optional(),
   /** Separate opt-in for bounded, synchronous text POSTs on the SDK surface. */

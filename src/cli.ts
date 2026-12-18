@@ -101,6 +101,35 @@ program.command('setup-model-relay')
     }
   });
 
+program.command('approve-model-policy-proposal')
+  .description('Sign an exact Model Hub proposal for offline review only; never grants authorization')
+  .requiredOption('--proposal <file>', 'Exact proposal document, not the enclosing Gateway response')
+  .requiredOption('--expect-digest <digest>', 'Independently reviewed proposal digest')
+  .requiredOption('--authority <file>', 'Trusted deployment authority descriptor')
+  .requiredOption('--signing-key <file>', 'Private Ed25519 + ML-DSA-65 key held outside the Gateway')
+  .action(async ({proposal,expectDigest,authority,signingKey}: {proposal:string;expectDigest:string;authority:string;signingKey:string}) => {
+    try {
+      const {readModelPolicyReviewFile, readModelPolicySigningKey, signModelPolicyProposal} =
+        await import('./security/model-policy-proposal.js');
+      console.log(JSON.stringify(signModelPolicyProposal(readModelPolicyReviewFile(proposal),expectDigest,
+        readModelPolicyReviewFile(authority),readModelPolicySigningKey(signingKey))));
+    } catch { console.error('Could not sign the exact Model Hub policy proposal. No authorization was changed.'); process.exitCode=1; }
+  });
+
+program.command('verify-model-policy-approval')
+  .description('Verify an exact offline Model Hub proposal signature without applying it')
+  .requiredOption('--proposal <file>', 'Exact reviewed proposal document')
+  .requiredOption('--expect-digest <digest>', 'Independently reviewed proposal digest')
+  .requiredOption('--authority <file>', 'Trusted deployment authority descriptor')
+  .requiredOption('--approval <file>', 'Signed offline review document')
+  .action(async ({proposal,expectDigest,authority,approval}: {proposal:string;expectDigest:string;authority:string;approval:string}) => {
+    try {
+      const {readModelPolicyReviewFile,verifyModelPolicyApproval} = await import('./security/model-policy-proposal.js');
+      console.log(JSON.stringify(verifyModelPolicyApproval(readModelPolicyReviewFile(proposal),expectDigest,
+        readModelPolicyReviewFile(authority),readModelPolicyReviewFile(approval))));
+    } catch { console.error('Model Hub policy proposal verification failed. No authorization was changed.'); process.exitCode=1; }
+  });
+
 program.command('init-model-hub-vault')
   .description('Initialize a new, empty private Model Hub credential database; never overwrites an existing file')
   .requiredOption('-c, --config <path>', 'Path to the encrypted-local Model Hub configuration')
