@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added an optional [deployment-wide lifetime token reservation limit](docs/guides/model-budget-foundation.md#optional-durable-lifetime-allowance-for-local-quotes) to the pinned OpenAI SI Key text path. The limit reserves the request ceiling alongside the USD quote before dispatch; it is not observed usage or TPM.
+
 - Added a default-off [OpenAI Responses stream preview](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental) for authorized local single-turn text with bounded events, backpressure and per-attempt usage observations.
 
 - Extended the opt-in [OMNIGATE SDK text preview](docs/guides/omnigate-phase-ii.md#bounded-dialogue-for-openai-aliases) with bounded OpenAI text history and instructions. Native and other providers remain single-turn.

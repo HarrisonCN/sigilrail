@@ -98,6 +98,8 @@ export type TextPriceQuote = Readonly<{
   model: string;
   version: string;
   maximum: bigint;
+  /** Inclusive upper bound; cache and reasoning tokens are subsets, not additions. */
+  totalTokenUpper: number;
   expiresAt: number;
   /** Canonical commitment to the original schedule, effective interval, exact target and inclusive ceilings. */
   commitment: string;
@@ -149,7 +151,7 @@ export function quoteTextPrice(price: TextPrice, target: {provider:string; model
       return actual===null ? {kind:'mismatch',reason:'ceiling-exceeded'} : {kind:'priced',actual};
     }
     return Object.freeze({currency:price.currency, provider:price.provider, model:price.model, version:price.version,
-      maximum, expiresAt:price.expiresAt, commitment, evaluate,
+      maximum, totalTokenUpper:maxInput+maxOutput, expiresAt:price.expiresAt, commitment, evaluate,
       evaluateCounts(usage:TokenCounts):TextPriceEvaluation {
         const {inputTokens:i, outputTokens:o, cachedInputTokens:c, cacheReadTokens:read, cacheWriteTokens:w,
           reasoningTokens:r, totalTokens:t} = usage;

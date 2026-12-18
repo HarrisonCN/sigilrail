@@ -15,6 +15,7 @@ const LifetimeReservation = z.object({
   storeId: z.uuid(),
   integrityKeyEnv: z.string().regex(/^SIGILRAIL_MODEL_BUDGET_[A-Z][A-Z0-9_]{0,63}$/),
   maximumUsd: amount,
+  maximumReservedTokens: z.number().int().min(1).max(1_000_000_000).optional(),
 }).strict();
 export type LifetimeReservationOptions = z.infer<typeof LifetimeReservation>;
 
