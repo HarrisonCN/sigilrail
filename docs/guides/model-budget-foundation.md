@@ -2,7 +2,8 @@
 
 **Status:** The restricted text path below supports a default-off local
 single-attempt quote and a separate default-off deployment lifetime hold in
-the durable Model Budget Store. The Gateway does not settle actual provider
+the durable Model Budget Store, with an optional lifetime token ceiling. The
+Gateway does not settle actual provider
 charges. Tool CostLedger and Token Intelligence keep their existing behavior.
 
 ## Gateway preview boundary
@@ -15,7 +16,8 @@ Starting with tool costs configured makes Model Hub unavailable, not
 monetarily capped. Reloadable quota, billing and realtime-budget controls
 also block the preview while configured.
 
-SI keys currently limit request rate and concurrency, not cumulative spend. A successful
+SI Keys limit request rate and concurrency. The optional deployment-wide
+ceilings below do not introduce separate budgets per SI Key. A successful
 SDK response returns the requested alias, not proof of the billed model.
 Unverified model identities and unavailable prices remain unknown in usage
 reports. See `test/model-budget-runtime-boundary.test.ts`.
@@ -79,7 +81,25 @@ Successful and unknown outcomes both keep the full hold. There is no
 refund, retry, pruning, settlement or reset through this Gateway.
 Rotating SI Keys does not change the deployment allowance.
 
-The allowance is for local upper quotes, not vendor invoices. This preview
+Set `maximumReservedTokens` under the same `lifetimeReservation` to also cap
+the deployment's cumulative **reserved** tokens. It is an optional integer
+from 1 through 1,000,000,000. Each admitted attempt occupies the full input
+bound (400,000) plus its configured output bound, not its observed usage.
+Cached and reasoning tokens are subsets, so they are not added again. Both
+limits are checked and recorded in one SQLite transaction. If only the
+token limit prevents a new hold, the response is HTTP 402
+(`model_lifetime_token_hold_exhausted`) and no request goes upstream.
+An absent, invalid or expired quote cannot supply a token bound.
+
+Use the same existing hold ledger when enabling the token cap. Older
+holds and holds written with the token cap off each count as 528,000
+tokens (the full v1 input plus maximum supported output), never as zero.
+Once a token-bound hold is written, earlier binaries do not understand
+that row and refuse to open the store. A configuration change requires a
+restart, and neither an unknown result nor a successful request releases
+the reserved tokens.
+
+The allowances are for local upper bounds, not actual token usage or vendor invoices. This preview
 does not implement per-key/tenant, daily or monthly budgets, refunds,
 TPM, independently verified whole-file rollback protection or a supported
 multi-instance deployment. Controlled loopback tests verify dispatch,

@@ -23,6 +23,8 @@ const vaultEnv = 'SIGILRAIL_PROVIDER_LIFETIME_FIXTURE';
 const keyEnv = 'SIGILRAIL_UNIVERSAL_KEYS_LIFETIME_FIXTURE';
 const budgetEnv = 'SIGILRAIL_MODEL_BUDGET_LIFETIME_FIXTURE';
 const oneQuote = '0.500160000'; // fixture tariff and 32 maximum output tokens
+const oneTokenUpper = 400_032;
+const legacyTokenUpper = 528_000;
 const validKey = () => randomBytes(32).toString('base64url');
 
 describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds at the real SI Key dispatch boundary',()=>{
@@ -36,7 +38,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
   let releaseProvider:(() => void) | undefined;
   const budget = () => config.modelHub!.openaiTextAttemptQuote!.lifetimeReservation!;
 
-  async function prepare(override:{end?:number;cap?:string;initialize?:boolean}={}) {
+  async function prepare(override:{end?:number;cap?:string;tokens?:number;initialize?:boolean}={}) {
     const now = Date.now();
     dir = mkdtempSync(join(realpathSync(tmpdir()),'si-lifetime-hold-'));
     const settings = validateConfig({
@@ -49,7 +51,8 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
         openaiTextAttemptQuote:{
           validFrom:now-30_000,expiresAt:now+(override.end??60_000),version:'lifetime-fixture-v1',maximumUsd:oneQuote,
           ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
-          lifetimeReservation:{file:join(dir,'budget.db'),storeId:randomUUID(),integrityKeyEnv:budgetEnv,maximumUsd:override.cap??oneQuote},
+          lifetimeReservation:{file:join(dir,'budget.db'),storeId:randomUUID(),integrityKeyEnv:budgetEnv,maximumUsd:override.cap??oneQuote,
+            ...(override.tokens===undefined ? {} : {maximumReservedTokens:override.tokens})},
         },
       },
     });
@@ -142,8 +145,72 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     expect(upstreams).toBe(1);
   });
 
+  it('atomically keeps the same upper bound after unknown outcome, restart and key replacement',async()=>{
+    await prepare({cap:'4',tokens:oneTokenUpper}); await start();
+    const key=await mint();
+    const arrived=new Promise<void>(resolve=>{onProvider=resolve;});
+    const pending=invoke(key);
+    await arrived;
+    await check(await invoke(key),402,'model_lifetime_token_hold_exhausted');
+    expect(upstreams).toBe(1);
+    releaseProvider!();
+    const failed=await pending;
+    await check(failed,502,'provider_outcome_unknown');
+    await stop(); onProvider=undefined;
+    const ledger=ModelBudgetStore.open(lifetimeStoreOptions(budget()));
+    try {
+      expect(ledger.inspect(failed.headers.get('x-request-id')!,'hub-lifetime:'+budget().storeId)).toMatchObject({
+        actual:null, amountHeld:500_160_000n, reservedTokenUpper:oneTokenUpper,
+      });
+    } finally { ledger.close(); }
+    await start();
+    await check(await invoke(await mint()),402,'model_lifetime_token_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
+  it('does not spend USD on token denial and retains a successful call at the full cap',async()=>{
+    await prepare({tokens:oneTokenUpper-1}); await start();
+    const key=await mint();
+    await check(await invoke(key),402,'model_lifetime_token_hold_exhausted');
+    expect(upstreams).toBe(0);
+    await stop();
+    budget().maximumReservedTokens=oneTokenUpper;
+    await start();
+    expect((await invoke(key)).status).toBe(200);
+    expect(upstreams).toBe(1);
+    // Money and tokens were committed together; no dependency on settled observation.
+    const capped=new DatabaseSync(budget().file);
+    try {
+      const row=capped.prepare('SELECT body FROM model_budget').get()!;
+      expect(JSON.parse(String(row.body)).rows).toEqual([
+        expect.objectContaining({phase:'dispatched',maximum:'500160000',textTokensUpperV1:oneTokenUpper,actual:null}),
+      ]);
+    } finally { capped.close(); }
+  });
+
+  it('counts attempts written before opt-in at the v1 maximum, without changing old rows',async()=>{
+    await prepare({cap:'4'}); await start();
+    const key=await mint();
+    expect((await invoke(key)).status).toBe(200);
+    await stop();
+    budget().maximumReservedTokens=legacyTokenUpper+oneTokenUpper-1;
+    await start();
+    await check(await invoke(key),402,'model_lifetime_token_hold_exhausted');
+    expect(upstreams).toBe(1);
+    await stop();
+    budget().maximumReservedTokens=legacyTokenUpper+oneTokenUpper;
+    await start();
+    expect((await invoke(key)).status).toBe(200);
+    await check(await invoke(key),402,'model_lifetime_token_hold_exhausted');
+    expect(upstreams).toBe(2);
+  });
+
+  it.each([0,1.5,1_000_000_001])('rejects invalid provisioned maximumReservedTokens (%s)',async tokens=>{
+    await expect(prepare({tokens})).rejects.toThrow(/maximumReservedTokens/);
+  });
+
   it('refuses a busy or unavailable store before provider I/O and does not refund a completed attempt',async()=>{
-    await prepare(); await start();
+    await prepare({tokens:2*oneTokenUpper}); await start();
     const key=await mint();
     const externallyBusy=new DatabaseSync(budget().file);
     try {
@@ -166,7 +233,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     {end:-1,cap:oneQuote,status:503,code:'model_attempt_quote_unavailable'},
     {end:60_000,cap:'0.500159999',status:402,code:'model_lifetime_hold_exhausted'},
   ])('does not contact upstream when the quote or cumulative allowance fails ($code)',async ({end,cap,status,code})=>{
-    await prepare({end,cap}); await start();
+    await prepare({end,cap,tokens:2*oneTokenUpper}); await start();
     await check(await invoke(await mint()),status,code);
     expect(upstreams).toBe(0);
   });

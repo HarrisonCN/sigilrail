@@ -16,6 +16,10 @@ const scopeId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,95}$/);
 const attemptId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const money = z.string().regex(/^(?:0|[1-9]\d{0,18})$/).refine(v => /^\d+$/.test(v) && BigInt(v) <= MAX_MODEL_MONEY);
 const millis = z.number().int().min(0).max(253402300799999);
+// All legacy Gateway rows in this purpose were restricted to the pinned
+// 400k-input / 128k-output OpenAI snapshot. Never infer zero or actual usage.
+const lifetimeV1LegacyTokenUpper = 528_000;
+const maxLifetimeReservedTokens = z.number().int().min(1).max(1_000_000_000);
 const mismatchReason = z.enum(['ceiling-exceeded','model-mismatch']);
 const rowSchema = z.object({
   id: attemptId, at: millis, scopes: z.array(scopeId).min(1).max(4), maximum: money,
@@ -26,8 +30,11 @@ const rowSchema = z.object({
   textQuoteV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   // Absent on legacy text holds. No persisted row can recreate a live permit.
   textPolicyV1: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // Opt-in row extension. Older binaries fail closed rather than ignore it.
+  textTokensUpperV1: z.number().int().min(1).max(lifetimeV1LegacyTokenUpper).optional(),
 }).strict().refine(row => new Set(row.scopes).size===row.scopes.length &&
   (row.textPolicyV1===undefined || row.textQuoteV1!==undefined) &&
+  (row.textTokensUpperV1===undefined || row.textPolicyV1!==undefined) &&
   (row.phase==='mismatch') === (row.mismatch!==null) &&
   ((row.phase==='settled' || row.phase==='overrun') === (row.actual!==null)) &&
   (row.actual===null || (row.phase==='overrun') === (BigInt(row.actual)>BigInt(row.maximum))));
@@ -52,7 +59,7 @@ export type ModelBudgetPermit = Readonly<{
   cancelBeforeDispatch():boolean;
 }>;
 export type ModelBudgetReservation = {kind:'admitted'; warnings:ModelBudgetWarning[]; permit:ModelBudgetPermit} |
-  {kind:'denied'; reason:'limit'|'capacity'|'overrun'|'mismatch'|'expired'} | {kind:'duplicate'};
+  {kind:'denied'; reason:'limit'|'token-limit'|'capacity'|'overrun'|'mismatch'|'expired'} | {kind:'duplicate'};
 export type TextBudgetTerms = {
   /** All fields come from trusted server configuration and a qualified adapter, never request metadata. */
   provider:string;
@@ -88,7 +95,7 @@ type SettlementResult = 'settled'|'pending'|'overrun'|'mismatch'|'duplicate'|'co
 type TextReservation = ModelBudgetReservation | {kind:'denied'; reason:'unpriced'|'policy'};
 export const MODEL_HUB_LIFETIME_HOLD_DOMAIN = 'sigilrail:model-hub:lifetime-hold:v1';
 export type ModelBudgetStoreOptions = {file:string; storeId:string; integrityKeyEnv:string; currency:string;
-  purpose?:typeof MODEL_HUB_LIFETIME_HOLD_DOMAIN};
+  purpose?:typeof MODEL_HUB_LIFETIME_HOLD_DOMAIN; maximumReservedTokens?:number};
 const unavailable = () => new Error('Model Budget store unavailable');
 const validAmount = (v: bigint) => typeof v==='bigint' && v>=0n && v<=MAX_MODEL_MONEY;
 const DAY = 86_400_000;
@@ -138,9 +145,11 @@ export class ModelBudgetStore {
 
   static open(input:ModelBudgetStoreOptions, initialize=false, clock:()=>number=Date.now,
     readPolicy?:ReadTextBudgetPolicy):ModelBudgetStore {
-    const {file:pathname,storeId,integrityKeyEnv,currency,purpose}=input;
+    const {file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens}=input;
     if (purpose !== undefined && purpose !== MODEL_HUB_LIFETIME_HOLD_DOMAIN) throw unavailable();
-    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency,purpose});
+    if (maximumReservedTokens !== undefined && (purpose !== MODEL_HUB_LIFETIME_HOLD_DOMAIN ||
+        !maxLifetimeReservedTokens.safeParse(maximumReservedTokens).success)) throw unavailable();
+    const options=Object.freeze({file:pathname,storeId,integrityKeyEnv,currency,purpose,maximumReservedTokens});
     if(!scopeId.safeParse(options.storeId).success || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(options.integrityKeyEnv) ||
       !isModelCurrency(options.currency) || !options.file) throw unavailable();
     const env=process.env[options.integrityKeyEnv];
@@ -238,13 +247,17 @@ export class ModelBudgetStore {
     const scopes=scopeBinding(active.scopes);
     if(!scopes || !active.scopes.some(s=>s.id===active.actor)) return;
     const quote=this.#quote(active.terms,now);
-    if(!quote) return;
+    if(!quote || (this.options.purpose===MODEL_HUB_LIFETIME_HOLD_DOMAIN &&
+      quote.totalTokenUpper>lifetimeV1LegacyTokenUpper)) return;
+    const tokenCap=this.options.maximumReservedTokens;
+    const tokenUpper=tokenCap===undefined ? undefined : quote.totalTokenUpper;
     const digest=createHash('sha256').update(JSON.stringify([
       'sigilrail:model-budget:text-policy:v1',id,reservedAt,active.actor,active.revision,scopes,quote.commitment,
+      ...(tokenCap===undefined ? [] : ['lifetime-token-upper-v1',tokenCap,tokenUpper]),
     ])).digest('hex');
     const expiresAt=Math.min(active.expiresAt,quote.expiresAt);
     const guard:TextGuard={digest,reservedAt,observedAt:active.observedAt,expiresAt,monotonicEnd:started+(expiresAt-now)};
-    return {guard,quote,scopes};
+    return {guard,quote,scopes,tokenUpper};
   }
 
   reserve(id:string, maximum:bigint, scopes:readonly ModelBudgetScope[], expiresAt?:number):ModelBudgetReservation {
@@ -279,6 +292,7 @@ export class ModelBudgetStore {
         return {kind:'denied',reason:'unpriced'};
       }
       let guard:TextGuard|undefined;
+      let tokenUpper:number|undefined;
       if('commitment' in quote) {
         const current=this.#binding(id,active,now,started);
         if(!current || current.quote.commitment!==quote.commitment || current.scopes!==requestedScopes ||
@@ -287,6 +301,7 @@ export class ModelBudgetStore {
           return {kind:'denied',reason:'policy'};
         }
         guard=current.guard;
+        tokenUpper=current.tokenUpper;
       }
       const {maximum,expiresAt}=quote;
       if(expiresAt!==undefined && now>=expiresAt) {
@@ -307,14 +322,19 @@ export class ModelBudgetStore {
           }
         }
       }
-      // Remember the latest observed clock even when an amount limit refused this attempt.
-      if(denied) {
+      // Rows and both ceilings are checked under the same writer lock. Legacy
+      // or cap-off holds consume the full v1 bound, including unknown outcomes.
+      const tokenCap=this.options.maximumReservedTokens;
+      const tokenDenied=tokenCap!==undefined && (tokenUpper===undefined ||
+        s.rows.reduce((sum,row)=>sum+(row.textTokensUpperV1 ?? lifetimeV1LegacyTokenUpper),tokenUpper)>tokenCap);
+      if(denied || tokenDenied) {
         if(now>s.floor) {s.floor=now;this.#write(s);}
-        return {kind:'denied',reason:'limit'};
+        return {kind:'denied',reason:denied ? 'limit' : 'token-limit'};
       }
       s.floor=now;
       s.rows.push({id,at:now,scopes:scopes.map(x=>x.id),maximum:String(maximum),phase:'reserved',actual:null,mismatch:null,
-        ...('commitment' in quote ? {textQuoteV1:quote.commitment,textPolicyV1:guard!.digest} : {})});
+        ...('commitment' in quote ? {textQuoteV1:quote.commitment,textPolicyV1:guard!.digest} : {}),
+        ...(tokenUpper===undefined ? {} : {textTokensUpperV1:tokenUpper})});
       this.#write(s);
       let attempted=false;
       return {kind:'admitted',warnings,permit:Object.freeze({
@@ -345,6 +365,7 @@ export class ModelBudgetStore {
       const matched=guard
         ? current && row?.at===guard.reservedAt && row.textPolicyV1===guard.digest && current.guard.digest===guard.digest &&
           row.textQuoteV1===current.quote.commitment && BigInt(row.maximum)===current.quote.maximum &&
+          row.textTokensUpperV1===current.tokenUpper &&
           current.guard.observedAt>=guard.observedAt && now<guard.expiresAt &&
           performance.now()<Math.min(current.guard.monotonicEnd,guard.monotonicEnd)
         : row?.textQuoteV1===undefined;
@@ -420,13 +441,14 @@ export class ModelBudgetStore {
 
   /** Internal audit lookup. Caller supplies an already-authorized tenant-qualified scope. */
   inspect(id:string, authorizedScope:string):Readonly<{
-    phase:Row['phase']; at:number; amountHeld:bigint; maximum:bigint; actual:bigint|null; mismatch:ModelBudgetMismatch|null;
+    phase:Row['phase']; at:number; amountHeld:bigint; maximum:bigint; actual:bigint|null; mismatch:ModelBudgetMismatch|null; reservedTokenUpper?:number;
   }> | undefined {
     if(!attemptId.safeParse(id).success || !scopeId.safeParse(authorizedScope).success) return undefined;
     return this.#transaction(()=>{
       const row=this.#read().rows.find(r=>r.id===id && r.scopes.includes(authorizedScope));
       return row && Object.freeze({phase:row.phase,at:row.at,amountHeld:occupied(row),maximum:BigInt(row.maximum),
-        actual:row.actual===null?null:BigInt(row.actual),mismatch:row.mismatch});
+        actual:row.actual===null?null:BigInt(row.actual),mismatch:row.mismatch,
+        ...(row.textTokensUpperV1===undefined ? {} : {reservedTokenUpper:row.textTokensUpperV1})});
     });
   }
 
