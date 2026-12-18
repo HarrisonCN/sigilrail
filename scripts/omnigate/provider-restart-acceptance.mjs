@@ -256,6 +256,12 @@ async function run(entry, executablePath) {
     assert((await usage.textContent()).includes('successful with unconfirmed model: 1'));
     assert(await usage.evaluate(node=>node.scrollWidth<=node.clientWidth));
   }
+  const providerSetup = page => page.locator('#mcChecklist');
+  const chooseSlot = (page, label) => providerSetup(page).getByRole('button',{name:label,exact:true});
+  async function checkSlots(page, count) {
+    await providerSetup(page).getByText(count + ' of 2 provider slots have a saved key.',{exact:true}).waitFor();
+    assert(await providerSetup(page).evaluate(node=>node.scrollWidth<=node.clientWidth));
+  }
   const scopeText = 'Check current model scope';
   const scopeButton = (page, label=scopeText) => page.getByRole('button',{name:label,exact:true});
   const scopePanel = page => page.locator('#ukList .uk-scope');
@@ -282,14 +288,30 @@ async function run(entry, executablePath) {
     stage = 'manager-save-and-discover';
     browser = await engine.launch({headless:true,executablePath});
     const page = await open('models', manager);
-    await page.locator('#mcProvider').selectOption('openai');
+    await checkSlots(page, 0);
+    await chooseSlot(page, 'OpenAI: no key saved').click();
+    assert.equal(await page.locator('#mcProvider').inputValue(), 'openai');
+    assert.equal(await chooseSlot(page, 'OpenAI: no key saved').getAttribute('aria-pressed'), 'true');
+    assert(await page.locator('#mcSecret').evaluate(el=>el===document.activeElement));
+    await page.locator('#mcSecret').fill(secondUpstream);
+    await chooseSlot(page, 'Gemini: no key saved').click();
+    assert.equal(await page.locator('#mcSecret').inputValue(), '');
+    assert.equal(await page.locator('#mcProvider').inputValue(), 'gemini');
+    await chooseSlot(page, 'OpenAI: no key saved').click();
     await page.locator('#mcSecret').fill(secondUpstream);
     await page.locator('#mcSave').click();
     await page.getByText('Key saved. Provider metadata access has not been verified.', {exact:true}).waitFor();
-    await page.locator('#mcProvider').selectOption('gemini');
+    await checkSlots(page, 1);
+    await chooseSlot(page, 'OpenAI: key saved').waitFor();
+    await chooseSlot(page, 'Gemini: no key saved').click();
     await page.locator('#mcSecret').fill(upstream);
     await page.locator('#mcSave').click();
     await page.getByText('Key saved. Provider metadata access has not been verified.', {exact:true}).waitFor();
+    await checkSlots(page, 2);
+    await page.locator('#langBtn').click();
+    await providerSetup(page).getByText('已为 2 个供应商槽位中的 2 个保存密钥。',{exact:true}).waitFor();
+    await page.locator('#langBtn').click();
+    await checkSlots(page, 2);
     assert.deepEqual(calls, []);
     await page.locator('#mdRefresh').click();
     await page.getByRole('checkbox', {name:'gemini-fixture',exact:true}).check();
@@ -342,6 +364,16 @@ async function run(entry, executablePath) {
     stage = 'recover-paused-grant-and-usage';
     await invoke(original, 401);
     await history([first]);
+    const managerRestart = await open('models', manager);
+    await checkSlots(managerRestart, 2);
+    await chooseSlot(managerRestart, 'OpenAI: key saved').waitFor();
+    await chooseSlot(managerRestart, 'Gemini: key saved').waitFor();
+    await managerRestart.close();
+    const issuerInspection = await open('models', issuer);
+    await issuerInspection.locator('#mcAccess').getByText(/Use a provider manager Gateway key/).waitFor();
+    assert(await providerSetup(issuerInspection).isHidden());
+    assert.equal(await providerSetup(issuerInspection).locator('button').count(),0);
+    await issuerInspection.close();
     const fresh = await open('universal-keys', issuer);
     await observedUsage(fresh);
     await readScope(fresh,'Paused');
@@ -437,6 +469,7 @@ async function run(entry, executablePath) {
       dashboardTest:'one acknowledged live-style fixture inference with the issued SI Key; cancelled prompt sent zero requests',
       catalogRequests:calls.filter(op => op === 'list').length,inferenceRequests:calls.filter(op => op === 'gemini' || op === 'openai').length,
       sameSIKeyAcrossProviders:true,
+      providerSetup:'0/2, 1/2, 2/2; roles, switching, localization and restart',
       durableEvents:events.length,fixtureTokens:events.reduce((sum,e) => sum + e.totalTokens, 0),cost:null,p0:'not-qualified'};
   } finally {
     if (child) { child.kill('SIGKILL'); await exited; }
