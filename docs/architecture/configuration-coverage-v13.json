@@ -3,13 +3,13 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "9b2e4235a23fa03adaada4ba5f05d070d475c3b1b3854baec59a767e9309f030"
+    "sha256": "6268a16776a5822510fa1fd882506937ed381f56491d4bc5b19acd1516d84274"
   },
   "summary": {
-    "schemaPropertyOccurrences": 419,
-    "uniqueSchemaPropertyPaths": 397,
+    "schemaPropertyOccurrences": 420,
+    "uniqueSchemaPropertyPaths": 398,
     "schemaReviewedPropertyPaths": 8,
-    "schemaUnreviewedPropertyPaths": 389,
+    "schemaUnreviewedPropertyPaths": 390,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
@@ -341,6 +341,7 @@
     {"path":"modelHub.anthropic.models","module":"modelHub","schemaPointer":"/properties/modelHub/properties/anthropic/properties/models","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.anthropic.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/anthropic/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.anthropic.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/anthropic/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.authorizationProposalDeploymentId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/authorizationProposalDeploymentId","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/0","role":"variant","requiredAtParent":null,"types":["object"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement.managerClientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/0/properties/managerClientIds","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},

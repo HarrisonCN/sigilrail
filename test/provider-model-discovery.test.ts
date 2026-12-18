@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
 import { beginProviderDiscovery, discoverProviderModels } from '../src/providers/provider-model-discovery.js';
+import { signModelPolicyProposal, verifyModelPolicyApproval } from '../src/security/model-policy-proposal.js';
+import { hybridKeygen } from '../src/security/pq.js';
 import { EncryptedModelHubCredentials } from '../src/secrets/model-hub-vault.js';
 import type { GatewayConfig } from '../src/utils/types.js';
 
@@ -494,11 +496,13 @@ describe('bounded provider sync', () => {
   // Exercise the real Gateway and HTTP stack. Only redirect the fixed vendor destination
   // to a local fixture; no real account, inference, or dynamic destination is involved.
   const secondManager = 'model-second-manager-fixture';
+  const deploymentId = randomUUID();
   async function setup(provider:'gemini'|'anthropic', onPage:(i:number) => Promise<void>|void = ()=>{},
     catalog?:GatewayConfig['catalog']) {
     const config:GatewayConfig = {host:'127.0.0.1',port:0,servers:[],logLevel:'error',catalog,
       auth:{...auth,apiKeys:[...auth.apiKeys!,{name:'second',key:secondManager}]},
       modelHub:{
+        authorizationProposalDeploymentId:deploymentId,
         credentialManagement:{mode:'memory',managerClientIds:['key:manager','key:second']},
         [provider]:{credentialSource:'managed-memory',models:['item-1'],clientIds:['key:caller'],timeoutMs:1500,discoveryCacheSeconds:120},
       },
@@ -578,6 +582,7 @@ describe('bounded provider sync', () => {
           body:JSON.stringify({selections:[{provider,models,revision:f.revision,viewId}]})});
       expect(page).not.toHaveProperty('canPreviewAuthorization');
       expect((await authorizationReview(page.catalogViewId,['item-1'])).status).toBe(409);
+      expect((await authorizationReview(page.catalogViewId,['item-2'],undefined,'authorization-proposal')).status).toBe(409);
       const first = page.continuationId;
       expect((await f.request(first,secondManager)).status).toBe(409);
       expect((await f.request(first,'model-caller-fixture')).status).toBe(403);
@@ -612,6 +617,28 @@ describe('bounded provider sync', () => {
       expect((await authorizationReview(done.catalogViewId,['item-7'],'model-caller-fixture')).status).toBe(403);
       expect((await authorizationReview(done.catalogViewId,['item-7'],secondManager)).status).toBe(409);
       expect((await authorizationReview(done.catalogViewId,['item-7'],undefined,'selection-check')).status).toBe(409);
+      const exported = await authorizationReview(done.catalogViewId,['item-7'],undefined,'authorization-proposal');
+      expect(exported.status).toBe(200);
+      expect(exported.headers.get('cache-control')).toBe('no-store');
+      const draft = await exported.json();
+      expect(draft).toMatchObject({mode:'proposal-only',authorizationChanged:false,
+        proposal:{deploymentId,manager:'key:manager',intent:'review-model-allowlist-additions',
+          groups:[{provider,revision:f.revision,viewId:done.catalogViewId,models:['item-7'],policyDigest:expect.stringMatching(/^[a-f0-9]{64}$/)}]},
+        proposalDigest:expect.stringMatching(/^[a-f0-9]{64}$/)});
+      expect(JSON.stringify(draft)).not.toContain(secret);
+      const {privateKey,publicKey}=hybridKeygen('ml-dsa-65','native');
+      const authority={deploymentId,authorityId:'deployment-review',keyId:'sample-dedicated-authority',keyVersion:1,publicKey};
+      const evidence=signModelPolicyProposal(draft.proposal,draft.proposalDigest,authority,privateKey);
+      expect(verifyModelPolicyApproval(draft.proposal,draft.proposalDigest,authority,evidence)).toEqual({
+        status:'signature-verified-only',authorizationChanged:false,proposalDigest:draft.proposalDigest,
+      });
+      const execution=await realFetch(f.base+'/models/authorization-proposal',{method:'POST',headers:headers(),
+        body:JSON.stringify({approval:evidence})});
+      expect(execution.status).toBe(413);
+      const shortApproval = await realFetch(f.base+'/models/authorization-proposal',{method:'POST',headers:headers(),
+        body:JSON.stringify({approval:evidence.payload.proposalDigest})});
+      expect(shortApproval.status).toBe(400);
+      expect((await authorizationReview(done.catalogViewId,['item-1','item-7'],undefined,'authorization-proposal')).status).toBe(409);
       expect(done).not.toHaveProperty('continuationId');
       expect(done.expiresInMs).toBeLessThanOrEqual(59_000);
       const metadata = (id: string) => done.models.find((m:{id:string})=>m.id===id)?.providerMetadata;
@@ -635,6 +662,7 @@ describe('bounded provider sync', () => {
       expect(rechecked).toMatchObject({status:'listed',complete:true,total:7});
       expect(rechecked.catalogViewId).not.toBe(done.catalogViewId);
       expect((await authorizationReview(done.catalogViewId,['item-7'])).status).toBe(409);
+      expect((await authorizationReview(done.catalogViewId,['item-7'],undefined,'authorization-proposal')).status).toBe(409);
       expect(f.count()).toBe(7);
     } finally { await f.close(); }
   });

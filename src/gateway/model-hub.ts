@@ -6,6 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubModelIdSchema, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
+import { exportModelPolicyProposal, modelPolicyBaseDigest, type modelPolicyProposalGroup } from '../security/model-policy-proposal.js';
 import { beginProviderDiscovery, type ProviderDiscoveryMetadata, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';
@@ -562,7 +563,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     provider:z.enum(modelProviderIds), revision:expectedRevision, viewId:z.uuid(),
     models:z.array(ModelHubModelIdSchema).min(1).max(16),
   }).strict()).min(1).max(modelProviderIds.length) }).strict();
-  const reviewSelection = (kind:'existing-draft'|'authorization-preview'):RequestHandler => (req,res) => {
+  const reviewSelection = (kind:'existing-draft'|'authorization-preview'|'authorization-proposal'):RequestHandler => (req,res) => {
       const result = selectionCheck.safeParse(req.body);
       if (Object.keys(req.query).length || !result.success) {
         return void res.status(400).json({error:'invalid-model-selection'});
@@ -575,8 +576,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       }
       const cfg = settings();
       if (!cfg) return void res.status(404).json({error:'model-hub-unavailable'});
+      const deploymentId = cfg.authorizationProposalDeploymentId;
+      if (kind==='authorization-proposal' && !deploymentId) return void res.status(404).json({error:'model-authorization-proposals-disabled'});
       const now = performance.now();
       let until = Infinity;
+      const groups: z.infer<typeof modelPolicyProposalGroup>[] = [];
       const modelsToReview: Array<{provider:ModelProviderId; id:string; deploymentPolicy:'configured'|'approval-required';
         providerEntitlement:'unknown'}> = [];
       // One synchronous observation of all views; no awaited I/O, refresh,
@@ -600,9 +604,17 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
             // A complete, pinned provider view is evidence of listing only.
             // Never hand the caller a grant or reuse the pre-existing SI Key eligibility check.
             if (!snapshot?.complete || models.some(id=>!snapshot.models.includes(id))) return changedSlot(res);
-            for (const id of models) modelsToReview.push({provider,id,
-              deploymentPolicy:connection.models.includes(id) ? 'configured' : 'approval-required',
-              providerEntitlement:'unknown'});
+            if (kind==='authorization-proposal') {
+              if (models.some(id=>connection.models.includes(id))) {
+                return void res.status(409).json({error:'model-authorization-proposal-not-an-addition'});
+              }
+              groups.push({provider,revision,viewId,observedAt:Date.parse(snapshot.checkedAt),
+                policyDigest:modelPolicyBaseDigest(provider,connection),models});
+            } else {
+              for (const id of models) modelsToReview.push({provider,id,
+                deploymentPolicy:connection.models.includes(id) ? 'configured' : 'approval-required',
+                providerEntitlement:'unknown'});
+            }
           }
         }
       } catch {
@@ -610,12 +622,22 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       }
       if (performance.now() >= until) return changedSlot(res);
       if (kind==='existing-draft') return void res.json({current:true});
+      if (kind==='authorization-proposal') {
+        const manager = (req as AuthedRequest).clientId;
+        if (!deploymentId || !manager) return changedSlot(res);
+        try {
+          const output = exportModelPolicyProposal({deploymentId,manager,configurationGeneration:ctx.generation(),groups});
+          if (performance.now()>=until) return changedSlot(res);
+          return void res.set('Cache-Control','no-store').json({mode:'proposal-only',authorizationChanged:false,...output});
+        } catch { return changedSlot(res); }
+      }
       res.set('Cache-Control','no-store').json({mode:'preview-only',authorizationChanged:false,models:modelsToReview});
     };
   const selectionReview = [enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
     ctx.authenticate, managerAccess];
   router.post('/models/selection-check', ...selectionReview, reviewSelection('existing-draft'));
   router.post('/models/authorization-preview', ...selectionReview, reviewSelection('authorization-preview'));
+  router.post('/models/authorization-proposal', ...selectionReview, reviewSelection('authorization-proposal'));
   const failedDiscovery = (res:Response, reason:CatalogRejection, legacy=false, partial=false) => {
     res.status(reason === 'deadline-exceeded' ? 504 : 502)
       .json({ error:'provider-discovery-unavailable', ...(!legacy ? {reason} : {}), ...(partial ? {complete:false} : {}) });

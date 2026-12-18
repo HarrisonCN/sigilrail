@@ -509,6 +509,41 @@ closed. The preview sends no provider request, does not update configuration
 or mint a key, and returns no approval or grant token. A separate deployment
 policy decision is still required.
 
+### Optional signed model policy proposal
+
+To permit exporting review proposals, configure
+`modelHub.authorizationProposalDeploymentId` to a deployment-specific UUIDv4
+and restart. The authenticated manager sends the same selection shape to
+`POST /api/v1/ai/models/authorization-proposal`. This is opt-in. Unlike
+`selection-check`, every selected ID here must be listed in the complete,
+current pinned provider view and absent from the existing static allowlist.
+The response contains the exact `proposal` and `proposalDigest`: the deployment,
+manager, configuration generation and, for each group, the provider, credential
+revision, retained view, observed time, current policy hash and requested IDs.
+It contains neither provider secrets nor credential verifiers.
+
+A deployment operator reviews the proposal over a trusted channel and
+independently retains the expected digest. Save the `proposal` object, not the
+whole response, in `proposal.json`. On a separate trusted POSIX signing workstation, use
+an authority descriptor containing `deploymentId`, `authorityId`, `keyId`,
+`keyVersion` and `publicKey` (the `ed25519` PEM and `mldsa` ML-DSA-65 public
+key object from the existing hybrid key tooling). Keep that authority
+descriptor under separate custody and use a dedicated private signing key;
+do not load it into the Gateway. The signing key file must be private.
+
+```bash
+sigilrail approve-model-policy-proposal --proposal proposal.json --expect-digest "$REVIEWED_DIGEST" --authority authority.json --signing-key private.hybrid.json > approval.json
+sigilrail verify-model-policy-approval --proposal proposal.json --expect-digest "$REVIEWED_DIGEST" --authority authority.json --approval approval.json
+```
+
+Signatures cover the canonical proposal under a distinct native Ed25519 +
+ML-DSA-65 signature domain. Signing refuses exports older than five minutes;
+that age check does **not** prove the current catalog, deployment, or authority
+head. This is detached review evidence only. No Gateway endpoint accepts it as
+authorization, alters policy, or dispatches a model. Independent latest-head
+and rollback protection, crash-safe apply and final authorization still need
+to be qualified before any online grant path can be enabled.
+
 Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to
 authenticate with a separate Gateway identity permitted to issue keys and call
