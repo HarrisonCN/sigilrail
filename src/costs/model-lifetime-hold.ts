@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
-import { MODEL_HUB_LIFETIME_HOLD_DOMAIN, ModelBudgetStore, type ModelBudgetScope, type ReadTextBudgetPolicy } from './model-budget.js';
+import { MODEL_HUB_LIFETIME_HOLD_DOMAIN, MODEL_HUB_MINUTE_DISPATCH_LEASE_MS, ModelBudgetStore, type ModelBudgetScope, type ReadTextBudgetPolicy } from './model-budget.js';
 import { parseModelMoney } from './model-pricing.js';
 import { openAiTextBudgetTerms, type LifetimeReservationOptions, type OpenAiTextAttemptQuoteTerms } from './model-attempt-quote.js';
 
-export function lifetimeStoreOptions({file,storeId,integrityKeyEnv,maximumReservedTokens}:LifetimeReservationOptions) {
-  return {file,storeId,integrityKeyEnv,currency:'USD',purpose:MODEL_HUB_LIFETIME_HOLD_DOMAIN,maximumReservedTokens} as const;
+export function lifetimeStoreOptions({file,storeId,integrityKeyEnv,maximumReservedTokens,maximumReservedTokensPerMinute}:LifetimeReservationOptions) {
+  return {file,storeId,integrityKeyEnv,currency:'USD',purpose:MODEL_HUB_LIFETIME_HOLD_DOMAIN,maximumReservedTokens,maximumReservedTokensPerMinute} as const;
 }
 
 export function initializeModelHubLifetimeHold(options:LifetimeReservationOptions):void {
@@ -40,10 +40,10 @@ export class ModelHubLifetimeHold {
     } catch { throw new Error('Model Budget store unavailable'); }
   }
 
-  reserveDispatch(attempt:Attempt):'admitted'|'limit'|'token-limit'|'unavailable' {
+  reserveDispatch(attempt:Attempt):'admitted'|'limit'|'token-limit'|'token-minute-limit'|'unavailable' {
     if (this.state.active || this.rootDigest===createHash('sha256').update(attempt.providerSecret).digest('hex')) return 'unavailable';
     const observedAt = Date.now(), born = performance.now();
-    const expiresAt = Math.min(observedAt+5_000,attempt.terms.expiresAt,attempt.grantExpiresAt);
+    const expiresAt = Math.min(observedAt+MODEL_HUB_MINUTE_DISPATCH_LEASE_MS,attempt.terms.expiresAt,attempt.grantExpiresAt);
     const terms = openAiTextBudgetTerms(attempt.terms,attempt.maxOutputTokens);
     const active = () => {
       const wall = Date.now();
@@ -56,7 +56,8 @@ export class ModelHubLifetimeHold {
     try {
       if (!active()) return 'unavailable';
       const result = this.ledger.reserveText(attempt.id,terms,this.scopes);
-      if (result.kind==='denied' && (result.reason==='limit' || result.reason==='token-limit')) return result.reason;
+      if (result.kind==='denied' && (result.reason==='limit' || result.reason==='token-limit' ||
+          result.reason==='token-minute-limit')) return result.reason;
       // Commit the hold before dispatch. Even a failed mark, crash or unknown
       // provider outcome never calls cancel/settle or revives the permit.
       return result.kind==='admitted' && result.permit.markDispatch() && active() ? 'admitted' : 'unavailable';

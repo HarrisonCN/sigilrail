@@ -3,13 +3,13 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "6268a16776a5822510fa1fd882506937ed381f56491d4bc5b19acd1516d84274"
+    "sha256": "5a92d313c366221c80b8dedbdec6073549dc0e8fcbd90ed7ef49bf558534aab0"
   },
   "summary": {
-    "schemaPropertyOccurrences": 420,
-    "uniqueSchemaPropertyPaths": 398,
+    "schemaPropertyOccurrences": 421,
+    "uniqueSchemaPropertyPaths": 399,
     "schemaReviewedPropertyPaths": 8,
-    "schemaUnreviewedPropertyPaths": 390,
+    "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
@@ -406,6 +406,7 @@
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.file","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/file","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.integrityKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/integrityKeyEnv","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumReservedTokens","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumReservedTokens","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumReservedTokensPerMinute","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumReservedTokensPerMinute","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.storeId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/storeId","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
