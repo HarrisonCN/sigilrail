@@ -186,7 +186,9 @@ async function installRelay() {
   const requests=[];
   page.on('request',req=>requests.push(req.url()));
   await page.goto(url);
-  assert.deepEqual(await page.locator('li code').allTextContents(),models);
+  assert.equal(await page.locator('#modelCount').textContent(),String(models.length));
+  const beforeApproval=await page.content();
+  assert(models.every(id=>!beforeApproval.includes(id)));
   const secrets=[];
   for(const role of ['manager','issuer']){
     const field=page.locator('#'+role+'Key');

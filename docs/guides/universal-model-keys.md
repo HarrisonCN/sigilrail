@@ -26,8 +26,9 @@ sigilrail setup-model-relay --browser --directory "$HOME/.sigilrail-model-relay"
 
 Open the literal loopback URL from that terminal. Use the one-time code within
 five minutes. The browser generates two independent Gateway keys. Save them
-separately before confirming the exact models shown on the page. A successful
-submission initializes both stores and removes the raw keys from the page.
+separately before confirming the model scope from the original terminal. The
+page shows only the count, not the model IDs. A successful submission initializes
+both stores and removes the raw keys from the page.
 The terminal does not print either key. If the result is uncertain, keep both
 keys and check the original terminal and directory rather than replacing them.
 Do not expose or proxy the setup listener.

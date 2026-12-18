@@ -211,21 +211,20 @@ form.addEventListener('submit',async e=>{
   }
 });
 `;
-function relayPage(aliases:readonly string[]) {
-  // The terminal parser permits only bounded ASCII identifiers, never markup.
+function relayPage(modelCount:number) {
+  // Before the terminal code is verified, do not disclose the selected model IDs.
   const roles=[['manager','Provider manager / 供应商凭据管理者'],['issuer','SI Key issuer / SI Key 签发者']];
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sigilrail local text relay setup</title><main><h1>Local text relay / 本机模型转发</h1>
 <p>Save both Gateway keys separately. They do not appear in the terminal or configuration and cannot be recovered. / 请分开保存两把网关密钥。终端和配置均不显示原文，遗失后无法找回。</p>
 <div id="keyArea">${roles.map(([id,label])=>`<p><label for="${id}Key">${label}</label><br><input id="${id}Key" type="password" size="19" readonly autocomplete="off">
 <button id="${id}Reveal" type="button" aria-pressed="false">Reveal / 显示</button></p>`).join('')}</div>
-<p>Exact text models preapproved in the terminal / 终端预批准的精确文本模型：</p>
-<ul>${aliases.map(id=>`<li><code>${id}</code></li>`).join('')}</ul>
+<p><strong id="modelCount">${modelCount}</strong> exact text models were selected in the terminal. Check the original list there. / 请在原终端核对已预选的精确文本模型。</p>
 <p>Setup only creates the local stores. No provider is called and there is no spending cap. Never paste storage roots or provider keys here. / 初始化只建立本机存储，不调用供应商，不设置消费上限。不要在此粘贴存储根或供应商密钥。</p>
 <form autocomplete="off"><p><label for="code">One-time code from the terminal / 终端一次性代码</label><br><input type="password" id="code" maxlength="43" required autocomplete="off"></p>
 <p><label><input id="savedManager" type="checkbox" required> I saved my manager key / 我已保存管理者密钥</label></p>
 <p><label><input id="savedIssuer" type="checkbox" required> I saved my issuer key / 我已保存签发者密钥</label></p>
-<p><label><input id="acceptedModels" type="checkbox" required> Approve only the exact models shown above / 仅确认以上精确模型</label></p>
+<p><label><input id="acceptedModels" type="checkbox" required> Confirm only the models selected in the terminal / 仅确认在终端选定的模型</label></p>
 <button type="submit" id="commit" disabled>Initialize private relay / 初始化私有转发</button></form>
 <p id="status" role="status" aria-live="polite"></p></main><script>${relayScript}</script>`;
 }
@@ -234,7 +233,7 @@ export async function beginLocalRelayBootstrap(directory:string,exactAliases:rea
   const {prepareLocalModelRelay}=await import('./local-model-relay.js');
   const aliases=[...exactAliases];
   const install=prepareLocalModelRelay(directory,aliases);
-  return startSetupSession(relayPage(aliases),relayScript,p=>{
+  return startSetupSession(relayPage(aliases.length),relayScript,p=>{
     const {managerVerifier,issuerVerifier}=p;
     if(Object.keys(p).length!==3 || typeof managerVerifier!=='string' || typeof issuerVerifier!=='string' ||
        !verifierPattern.test(managerVerifier) || !verifierPattern.test(issuerVerifier) ||

@@ -114,7 +114,10 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
     await expect(beginLocalRelayBootstrap(dir,['openai/<bad>'])).rejects.toThrow('1–16 distinct');
     setup=await beginLocalRelayBootstrap(dir,['gemini/model-one','openai/model-two']);
     const body=(fields:Record<string,unknown>)=>JSON.stringify({code:setup!.code,managerVerifier:verifier,issuerVerifier:issuer,...fields});
-    expect((await (await fetch(setup.url)).text())).toContain('openai/model-two');
+    const page=await (await fetch(setup.url)).text();
+    expect(page).toContain('<strong id="modelCount">2</strong>');
+    expect(page).not.toContain('openai/model-two');
+    expect(page).not.toContain('gemini/model-one');
     expect((await post(setup,setup.code,setup.url,body({issuerVerifier:verifier}))).status).toBe(403);
     expect((await post(setup,setup.code,setup.url,body({model:'other'}))).status).toBe(403);
     expect(readdirSync(parent)).toEqual([]);
@@ -130,6 +133,7 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
   });
 
   it('does not open a relay setup without both roots or modify a destination created after start',async()=>{
+    for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,undefined);
     await expect(beginLocalRelayBootstrap(dir,['openai/model-two'])).rejects.toThrow('separate canonical');
     for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,randomBytes(32).toString('base64url'));
     setup=await beginLocalRelayBootstrap(dir,['openai/model-two']);
