@@ -15,6 +15,7 @@ const ddl = 'CREATE TABLE model_keys (id INTEGER PRIMARY KEY CHECK(id=1), body T
 export const opaqueKeyPattern = /^sk-si-[A-Za-z0-9_-]{43}$/;
 const verifier = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const ownerBinding = z.string().regex(/^[a-f0-9]{64}$/);
+const epochId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
 export const keyGrant = z.object({
   models: z.array(z.string().regex(/^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)).min(1).max(16)
     .refine(items=>new Set(items).size===items.length),
@@ -28,6 +29,8 @@ const rowSchema = keyGrant.extend({
   paused: z.literal(true).optional(),
   owner: z.string().regex(/^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
   ownerBinding,
+  // Optional externally selected namespace. Old rows are never adopted into it.
+  authorizationEpoch: epochId.optional(),
   verifier,
   issuedAt: z.number().int().positive(),
   expiresAt: z.number().int().positive(),
@@ -37,13 +40,14 @@ const snapshot = z.array(rowSchema).max(maxKeys).refine(rows=>
 type Row = z.infer<typeof rowSchema>;
 type Grant = z.infer<typeof keyGrant>;
 export type AuthenticatedModelKey = Omit<Row,'verifier'>;
-const publicRow = ({verifier:_digest, ownerBinding:_parent, ...meta}: Row) => meta;
+const publicRow = ({verifier:_digest, ownerBinding:_parent, authorizationEpoch:_epoch, ...meta}: Row) => meta;
 const unavailable = () => new Error('Universal model key store unavailable');
 
 export class UniversalModelKeys {
   #secret: KeyObject | undefined;
   private constructor(private readonly options: StoreIdentity, private readonly db: SqliteDatabase,
-    key: KeyObject, private readonly check: () => void, private readonly bindingCurrent: () => boolean) {
+    key: KeyObject, private readonly check: () => void, private readonly bindingCurrent: () => boolean,
+    private readonly authorizationEpoch: string | undefined) {
     this.#secret = key;
   }
 
@@ -51,14 +55,18 @@ export class UniversalModelKeys {
     requireModelHubStoragePlatform('Universal Model Key store');
     // Bind both MAC domains to one identity. Issuer eligibility still comes
     // from the current Gateway policy, never a copy of the original issuer list.
-    const {file, storeId, integrityKeyEnv} = input;
+    const {file, storeId, integrityKeyEnv, authorizationEpochEnv} = input;
+    const authorizationEpoch = authorizationEpochEnv === undefined ? undefined : process.env[authorizationEpochEnv];
+    if (authorizationEpochEnv !== undefined && !epochId.safeParse(authorizationEpoch).success) throw unavailable();
     const options = Object.freeze({file, storeId});
-    const bindingCurrent = () => input.file === file && input.storeId === storeId && input.integrityKeyEnv === integrityKeyEnv;
+    const bindingCurrent = () => input.file === file && input.storeId === storeId && input.integrityKeyEnv === integrityKeyEnv &&
+      input.authorizationEpochEnv === authorizationEpochEnv &&
+      (authorizationEpochEnv === undefined || process.env[authorizationEpochEnv] === authorizationEpoch);
     let key: KeyObject;
     try { key = importUniversalIntegrityKey(process.env[integrityKeyEnv]); }
     catch { throw unavailable(); }
     return openModelHubDatabase('universal-keys', file, initialize, unavailable, (db, check) => {
-      const store = new UniversalModelKeys(options,db,key,check,bindingCurrent);
+      const store = new UniversalModelKeys(options,db,key,check,bindingCurrent,authorizationEpoch);
       store.#transaction(() => {
         if (initialize) {
           db.exec(ddl);
@@ -76,11 +84,18 @@ export class UniversalModelKeys {
 
   #owner(owner:string, verifier:string) {
     if (!this.#secret) throw unavailable();
-    return createHmac('sha256',this.#secret).update(JSON.stringify(['sigilrail:model-key-owner:v1',this.options.storeId,owner,verifier])).digest('hex');
+    const fields = this.authorizationEpoch === undefined
+      ? ['sigilrail:model-key-owner:v1',this.options.storeId,owner,verifier]
+      : ['sigilrail:model-key-owner:epoch-v1',this.options.storeId,this.authorizationEpoch,owner,verifier];
+    return createHmac('sha256',this.#secret).update(JSON.stringify(fields)).digest('hex');
+  }
+
+  #current(row: Pick<Row,'authorizationEpoch'>): boolean {
+    return row.authorizationEpoch===this.authorizationEpoch;
   }
 
   matchesIssuer(key:AuthenticatedModelKey, verifier:string): boolean {
-    return this.bindingCurrent() && timingSafeEqual(Buffer.from(key.ownerBinding,'ascii'),Buffer.from(this.#owner(key.owner,verifier),'ascii'));
+    return this.bindingCurrent() && this.#current(key) && timingSafeEqual(Buffer.from(key.ownerBinding,'ascii'),Buffer.from(this.#owner(key.owner,verifier),'ascii'));
   }
 
   #read(): Row[] {
@@ -90,7 +105,11 @@ export class UniversalModelKeys {
     const row = rows[0];
     if (rows.length!==1 || row?.id!==1 || typeof row.body!=='string' || !(row.mac instanceof Uint8Array) ||
       !timingSafeEqual(row.mac,this.#mac(row.body))) throw unavailable();
-    return snapshot.parse(JSON.parse(row.body));
+    const parsed = snapshot.parse(JSON.parse(row.body));
+    // Removing the environment reference does not silently downgrade an
+    // observed epoch-bound ledger to legacy mode.
+    if (this.authorizationEpoch===undefined && parsed.some(r=>r.authorizationEpoch!==undefined)) throw unavailable();
+    return parsed;
   }
 
   #write(rows: Row[]) {
@@ -121,7 +140,8 @@ export class UniversalModelKeys {
     return this.#transaction(() => {
       let found: Row | undefined;
       for (const row of this.#read()) {
-        if (timingSafeEqual(candidate,Buffer.from(row.verifier,'ascii')) && !row.paused && row.issuedAt<=now && now<row.expiresAt) found=row;
+        if (timingSafeEqual(candidate,Buffer.from(row.verifier,'ascii')) && this.#current(row) && !row.paused &&
+          row.issuedAt<=now && now<row.expiresAt) found=row;
       }
       if (!found) return undefined;
       const {verifier:_digest,...key} = found;
@@ -130,7 +150,7 @@ export class UniversalModelKeys {
   }
 
   list(owner:string) {
-    return this.#transaction(()=>this.#read().filter(row=>row.owner===owner).map(publicRow));
+    return this.#transaction(()=>this.#read().filter(row=>row.owner===owner && this.#current(row)).map(publicRow));
   }
 
   // The issuer's label alone is insufficient: its Gateway credential may
@@ -143,14 +163,16 @@ export class UniversalModelKeys {
 
   #mint(rows:Row[],owner:string,binding:string,grant:Grant,expiresAt:number,now:number,paused?:true) {
     const secret = 'sk-si-'+randomBytes(32).toString('base64url');
-    const row = {...grant,...(paused ? {paused} : {}),id:randomUUID(),owner,ownerBinding:binding,verifier:hashApiKey(secret),issuedAt:now,expiresAt};
+    const row = {...grant,...(paused ? {paused} : {}),
+      ...(this.authorizationEpoch===undefined ? {} : {authorizationEpoch:this.authorizationEpoch}),
+      id:randomUUID(),owner,ownerBinding:binding,verifier:hashApiKey(secret),issuedAt:now,expiresAt};
     this.#write([...rows,row]);
     return {key:publicRow(row),secret};
   }
 
   issue(owner:string,ownerVerifier:string,grant:Grant,expiresAt:number,now=Date.now()) {
     return this.#transaction(()=>{
-      const rows = this.#read().filter(row=>row.expiresAt>now);
+      const rows = this.#read().filter(row=>this.#current(row) && row.expiresAt>now);
       if (rows.length>=maxKeys || rows.filter(row=>row.owner===owner).length>=8) return undefined;
       return this.#mint(rows,owner,this.#owner(owner,ownerVerifier),grant,expiresAt,now);
     });
@@ -161,7 +183,7 @@ export class UniversalModelKeys {
       const rows = this.#read();
       const binding = this.#owner(owner,ownerVerifier);
       const old = rows.find(row=>row.owner===owner && row.id===id && row.ownerBinding===binding);
-      if (!old || old.issuedAt>now || old.expiresAt<=now || !stillAllowed(old.models)) return undefined;
+      if (!old || !this.#current(old) || old.issuedAt>now || old.expiresAt<=now || !stillAllowed(old.models)) return undefined;
       const {models,rpm,concurrency,name,note,paused}=old;
       return this.#mint(rows.filter(row=>row.id!==id),owner,binding,{models,rpm,concurrency,name,note},old.expiresAt,now,paused);
     });
@@ -173,7 +195,7 @@ export class UniversalModelKeys {
       const rows = this.#read();
       const binding = this.#owner(owner,ownerVerifier);
       const old = rows.find(row=>row.owner===owner && row.id===id && row.ownerBinding===binding);
-      if (!old || old.issuedAt>now || old.expiresAt<=now || (!paused && !stillAllowed(old.models))) return undefined;
+      if (!old || !this.#current(old) || old.issuedAt>now || old.expiresAt<=now || (!paused && !stillAllowed(old.models))) return undefined;
       if (!!old.paused===paused) return 'unchanged';
       const {paused:_prior,...active}=old;
       this.#write(rows.map(row=>row.id===id ? {...active,...(paused ? {paused:true as const} : {})} : row));
@@ -184,7 +206,7 @@ export class UniversalModelKeys {
   revoke(owner:string,id:string): boolean {
     return this.#transaction(()=>{
       const rows = this.#read();
-      const next = rows.filter(row=>row.owner!==owner || row.id!==id);
+      const next = rows.filter(row=>row.owner!==owner || row.id!==id || !this.#current(row));
       if (next.length===rows.length) return false;
       this.#write(next);
       return true;

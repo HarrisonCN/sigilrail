@@ -1,7 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Gateway } from '../src/gateway/index.js';
@@ -15,6 +17,7 @@ const realFetch = globalThis.fetch;
 const issuer = 'fixture-original-parent-key';
 const other = 'fixture-other-parent-key';
 const env = 'SIGILRAIL_UNIVERSAL_KEYS_FIXTURE';
+const epochEnv = 'SIGILRAIL_MODEL_KEY_EPOCH_FIXTURE';
 const secret = 'fixture-upstream-credential';
 const alias = 'openai/fixture';
 const second = 'anthropic/fixture';
@@ -37,8 +40,8 @@ afterEach(async()=>{
   await gateway?.stop();gateway=undefined;
   vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true});
 });
-async function start(currentAuth=auth) {
-  gateway=new Gateway({host:'127.0.0.1',port:0,logLevel:'error',servers:[],auth:currentAuth,modelHub:hub()});
+async function start(currentAuth=auth, modelHub=hub()) {
+  gateway=new Gateway({host:'127.0.0.1',port:0,logLevel:'error',servers:[],auth:currentAuth,modelHub});
   await gateway.start();
   return 'http://127.0.0.1:'+gateway.address()!.port;
 }
@@ -49,6 +52,92 @@ const create = (base:string, grant:unknown=scope,key=issuer) => call(base,'/api/
 const preview = (base:string, key:string, mode='1') => realFetch(base+'/api/v1/ai/keys',{
   headers:{authorization:'Bearer '+key,'X-Sigilrail-Scope-Preview':mode},
 });
+
+it('rejects old-epoch snapshots while preserving live pause, resume and revocation', async ()=>{
+  const modelHub=ModelHubSchema.parse({...hub(),universalKeys:{...options(),authorizationEpochEnv:epochEnv}});
+  const stop=async()=>{await gateway?.stop();gateway=undefined;};
+  const subject=async(base:string)=>{
+    const created=await create(base,{...scope,rpm:6,ttlSeconds:300});
+    expect(created.status).toBe(201);
+    const issued=await created.json();
+    expect(issued.key).not.toHaveProperty('authorizationEpoch');
+    expect(issued.key).not.toHaveProperty('ownerBinding');
+    return issued as {key:{id:string};apiKey:string};
+  };
+  let base=await start();
+  const legacy=await subject(base);
+  await stop();
+  for (const invalid of [undefined, 'not-a-uuid', '00000000-0000-0000-0000-000000000000']) {
+    vi.stubEnv(epochEnv,invalid);
+    await expect(start(auth,modelHub)).rejects.toThrow('Universal model key store unavailable');
+    expect(gateway?.address()).toBeFalsy();
+  }
+  let requests=0;
+  let observedProviderAuth:string|undefined;
+  const provider=createServer((req,res)=>{
+    requests++;
+    observedProviderAuth=req.headers.authorization;
+    req.resume();
+    req.once('end',()=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+      model:'fixture',object:'response',status:'completed',output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:'Epoch fixture response'}]}],
+    })));
+  });
+  try {
+    await new Promise<void>(resolve=>provider.listen(0,'127.0.0.1',resolve));
+    const endpoint='http://127.0.0.1:' + (provider.address() as AddressInfo).port;
+    vi.spyOn(globalThis,'fetch').mockImplementation((destination,init)=>{
+      if (String(destination)!=='https://api.openai.com/v1/responses') throw Error('Unexpected provider destination');
+      return realFetch(endpoint,init);
+    });
+    const inference=(key:string)=>call(base,'/v1/responses',key,'POST',{model:alias,input:'isolated fixture'});
+    const earlyEpoch=randomUUID(), currentEpoch=randomUUID();
+    vi.stubEnv(epochEnv,earlyEpoch);
+    base=await start(auth,modelHub);
+    expect((await inference(legacy.apiKey)).status).toBe(401);
+    expect(requests).toBe(0);
+    const old=await subject(base);
+    expect((await inference(old.apiKey)).status).toBe(200);
+    expect(observedProviderAuth).toBe('Bearer '+secret);
+    await stop();
+    const earlierSnapshot=readFileSync(dbPath);
+
+    vi.stubEnv(epochEnv,currentEpoch);
+    base=await start(auth,modelHub);
+    await subject(base); // Commit an actual later-epoch state before the restore.
+    await stop();
+    writeFileSync(dbPath,earlierSnapshot,{mode:0o600});
+    base=await start(auth,modelHub);
+    expect((await inference(old.apiKey)).status).toBe(401);
+    expect((await call(base,'/v1/models',old.apiKey)).status).toBe(401);
+    expect(await (await call(base,'/api/v1/ai/keys',issuer)).json()).toEqual({keys:[]});
+    expect((await call(base,'/api/v1/ai/keys/'+old.key.id+'/resume',issuer,'POST')).status).toBe(404);
+    expect(requests).toBe(1);
+
+    const now=await subject(base);
+    const keyPath='/api/v1/ai/keys/'+now.key.id;
+    expect((await call(base,keyPath+'/pause',issuer,'POST')).status).toBe(204);
+    expect((await inference(now.apiKey)).status).toBe(401);
+    expect((await call(base,keyPath+'/resume',issuer,'POST')).status).toBe(204);
+    expect((await inference(now.apiKey)).status).toBe(200);
+    expect((await call(base,keyPath,issuer,'DELETE')).status).toBe(204);
+    expect((await inference(now.apiKey)).status).toBe(401);
+    expect(requests).toBe(2);
+
+    const retained=await subject(base);
+    vi.stubEnv(epochEnv,earlyEpoch);
+    expect((await inference(retained.apiKey)).status).toBe(503);
+    expect(requests).toBe(2);
+    vi.stubEnv(epochEnv,currentEpoch);
+    await stop();
+    // A deployed epoch-bound store cannot silently revert to default mode.
+    await expect(start()).rejects.toThrow('Universal model key store unavailable');
+    expect(gateway?.address()).toBeFalsy();
+  } finally {
+    provider.closeAllConnections();
+    if(provider.listening) await new Promise<void>(resolve=>provider.close(()=>resolve()));
+  }
+}, 30_000);
 
 it('projects only per-slot next steps to the manager, excluding absent, restricted and inactive issuers', async ()=>{
   const manager = 'fixture-provider-manager';
