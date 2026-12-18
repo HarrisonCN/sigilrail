@@ -4,7 +4,7 @@ import { hashApiKey } from '../auth/middleware.js';
 import type { SqliteDatabase } from '../monitor/audit.js';
 import type { ModelHubConfig } from '../providers/model-hub-config.js';
 import { openModelHubDatabase } from './model-hub-database.js';
-import { importUniversalIntegrityKey } from './model-hub-key-custody.js';
+import { assertNativeRoot, importUniversalIntegrityKey } from './model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from './model-hub-storage-platform.js';
 
 type Options = NonNullable<ModelHubConfig['universalKeys']>;
@@ -51,7 +51,7 @@ export class UniversalModelKeys {
     this.#secret = key;
   }
 
-  static open(input: Options, initialize = false): UniversalModelKeys {
+  static open(input: Options, initialize = false, root?:KeyObject): UniversalModelKeys {
     requireModelHubStoragePlatform('Universal Model Key store');
     // Bind both MAC domains to one identity. Issuer eligibility still comes
     // from the current Gateway policy, never a copy of the original issuer list.
@@ -63,8 +63,10 @@ export class UniversalModelKeys {
       input.authorizationEpochEnv === authorizationEpochEnv &&
       (authorizationEpochEnv === undefined || process.env[authorizationEpochEnv] === authorizationEpoch);
     let key: KeyObject;
-    try { key = importUniversalIntegrityKey(process.env[integrityKeyEnv]); }
-    catch { throw unavailable(); }
+    try {
+      if (root===undefined) key=importUniversalIntegrityKey(process.env[integrityKeyEnv]);
+      else { assertNativeRoot(root); key=root; }
+    } catch { throw unavailable(); }
     return openModelHubDatabase('universal-keys', file, initialize, unavailable, (db, check) => {
       const store = new UniversalModelKeys(options,db,key,check,bindingCurrent,authorizationEpoch);
       store.#transaction(() => {

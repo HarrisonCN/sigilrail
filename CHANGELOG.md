@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added optional `--prompt-roots` for fresh private relay setup and foreground startup. Two independently held roots are entered in a non-echoing local terminal and passed to the existing stores as native key objects without export or persistence. Existing environment-based deployments are unchanged.
+
 - Added a one-time [local relay setup page](docs/guides/universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml) for initializing the Provider Vault and SI Key store. The browser generates separate manager and issuer credentials without printing them on the terminal. The setup still requires independent storage roots and explicit local model configuration.
 
 - Added an optional [rolling-minute Token reservation limit](docs/guides/model-budget-foundation.md#optional-local-rolling-minute-token-reservation) to the pinned OpenAI SI Key path. Monotonic local pacing preserves lifetime holds and fails closed under concurrent writes and restart uncertainty.

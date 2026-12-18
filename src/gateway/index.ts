@@ -303,8 +303,8 @@ export class Gateway {
   /** 14.0.0: this gateway's module state (F3) — entered for start / reload / stop and every HTTP request. */
   readonly instanceScope = new InstanceScope();
 
-  async start(): Promise<void> {
-    return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
+  async start(localRelayRoots?:import('../secrets/model-hub-key-custody.js').LocalRelayRoots): Promise<void> {
+    return runInScope(this.instanceScope, () => this.startInScope(localRelayRoots).catch(async error => {
       this.modelProviderCredentials?.clear();
       this.universalModelKeys?.clear();
       this.modelLifetimeBudget?.close();
@@ -314,8 +314,17 @@ export class Gateway {
     }));
   }
 
-  private async startInScope(): Promise<void> {
+  private async startInScope(localRelayRoots?:import('../secrets/model-hub-key-custody.js').LocalRelayRoots): Promise<void> {
     if (this.started) throw new Error('Gateway already started');
+    if (localRelayRoots) {
+      const {assertLocalRelayPromptProfile}=await import('../setup/local-model-relay.js');
+      const {assertIndependentLocalRelayRoots}=await import('../secrets/model-hub-key-custody.js');
+      assertLocalRelayPromptProfile(this.config);
+      assertIndependentLocalRelayRoots(localRelayRoots);
+      this.installed.load();
+      if (this.withInstalled(this.config.servers).length)
+        throw new Error('--prompt-roots requires a dedicated local model relay without MCP servers.');
+    }
     if (this.options.managedMetricsFile!==undefined) {
       const {ManagedMetricsStore}=await import('../config/managed-metrics.js');
       this.managedMetrics=ManagedMetricsStore.open(this.options.managedMetricsFile);
@@ -325,12 +334,13 @@ export class Gateway {
       assertModelHubSecretIsolation(this.config, this.withInstalled(this.config.servers));
       if (this.config.modelHub.universalKeys) {
         const {UniversalModelKeys} = await import('../secrets/universal-model-keys.js');
-        this.universalModelKeys = UniversalModelKeys.open(this.config.modelHub.universalKeys);
+        this.universalModelKeys = UniversalModelKeys.open(this.config.modelHub.universalKeys,false,localRelayRoots?.issuance);
       }
       if (this.config.modelHub.credentialManagement?.mode === 'encrypted-local') {
         const { EncryptedModelHubCredentials } = await import('../secrets/model-hub-vault.js');
-        this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub);
+        this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub,false,localRelayRoots?.vault);
       }
+      localRelayRoots=undefined;
       const lifetime = this.config.modelHub.openaiTextAttemptQuote?.lifetimeReservation;
       if (lifetime) {
         const {ModelHubLifetimeHold} = await import('../costs/model-lifetime-hold.js');

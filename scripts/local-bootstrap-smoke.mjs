@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -168,10 +168,58 @@ async function installRelay() {
     SIGILRAIL_MODEL_VAULT_LOCAL_RELAY:randomBytes(32).toString('base64url'),
     SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY:randomBytes(32).toString('base64url'),
   };
-  const relayEnv={...env,...roots};
-  const args=[process.execPath,cli,'setup-model-relay','--browser','--directory',data,'--model',...models];
-  const setup=launch('script',['-qefc',args.map(shellQuote).join(' '),'/dev/null'],relayEnv);
+  const relayEnv={...env};
+  for(const name of Object.keys(roots))delete relayEnv[name];
+  const rootValues=Object.values(roots);
+  let rootExposed=false;
+  function launchRelay(args,environment=relayEnv) {
+    assert(!args.some(arg=>rootValues.some(root=>arg.includes(root))));
+    const child=launch('script',['-qefc','exec '+[process.execPath,cli,...args].map(shellQuote).join(' '),'/dev/null'],environment);
+    for(const stream of [child.stdout,child.stderr]){
+      let tail='';
+      stream.on('data',part=>{
+        const text=tail+part;
+        if(rootValues.some(root=>text.includes(root)))rootExposed=true;
+        tail=text.slice(-100);
+      });
+    }
+    return child;
+  }
+  async function enterRoots(child,issuedRoot=rootValues[1]){
+    await transcript(child,s=>s.includes('Provider Vault storage root (hidden; Ctrl+C cancels): '));
+    child.stdin.write(rootValues[0]+'\n');
+    await transcript(child,s=>s.includes('SI Key store storage root (hidden; Ctrl+C cancels): '));
+    child.stdin.write(issuedRoot+'\n');
+  }
+
+  async function stopRelay(child){
+    const exit=new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('Local relay did not stop gracefully')),7000);
+      child.once('exit',code=>{clearTimeout(timer);resolve(code);});
+    });
+    child.stdin.write('');
+    assert.equal(await exit,0);
+  }
+
+  const setupArgs=['setup-model-relay','--prompt-roots','--browser','--directory',data,'--model',...models];
+  const inherited=launchRelay(setupArgs,{...relayEnv,[Object.keys(roots)[0]]:rootValues[0]});
+  assert.equal(await new Promise(resolve=>inherited.once('exit',resolve)),1);
+  assert(!existsSync(data));
+  const cancelled=launchRelay(setupArgs);
+  const cancelExit=new Promise(resolve=>cancelled.once('exit',resolve));
+  await transcript(cancelled,s=>s.includes('Provider Vault storage root (hidden; Ctrl+C cancels): '));
+  cancelled.stdin.write('\u0003');
+  assert.equal(await cancelExit,1);
+  assert(!existsSync(data));
+  const reused=launchRelay(setupArgs);
+  const reusedExit=new Promise(resolve=>reused.once('exit',resolve));
+  await enterRoots(reused,rootValues[0]);
+  assert.equal(await reusedExit,1);
+  assert(!existsSync(data));
+
+  const setup=launchRelay(setupArgs);
   const closed=new Promise(resolve=>setup.once('exit',resolve));
+  await enterRoots(setup);
   const {url,code}=await transcript(setup,buffer=>{
     const url=/Open the local setup page: (http:\/\/127\.0\.0\.1:\d+)/.exec(buffer)?.[1];
     const code=/One-time terminal code: ([A-Za-z0-9_-]{43})/.exec(buffer)?.[1];
@@ -216,7 +264,16 @@ async function installRelay() {
   assert.deepEqual(JSON.parse(saved).auth.apiKeys,[
     {name:'provider-manager',key:body.managerVerifier},{name:'model-issuer',key:body.issuerVerifier},
   ]);
-  const gw=launch(process.execPath,[cli,'start','--config',config,'--port','0','--no-watch'],relayEnv);
+  const startArgs=['start','--prompt-roots','--config',config,'--port','0','--no-watch'];
+  const wrong=launchRelay(startArgs);
+  const wrongExit=new Promise(resolve=>wrong.once('exit',resolve));
+  let wrongOpened=false;
+  wrong.stdout.on('data',part=>{if(part.toString().includes('listening on'))wrongOpened=true;});
+  await enterRoots(wrong,randomBytes(32).toString('base64url'));
+  assert.equal(await wrongExit,1);
+  assert(!wrongOpened);
+  const gw=launchRelay(startArgs);
+  await enterRoots(gw);
   const base=await transcript(gw,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
   await page.goto(base+'/dashboard');
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTH_REQUIRED');
@@ -232,9 +289,18 @@ async function installRelay() {
   assert.deepEqual(allowed.data.map(row=>row.id).sort(),[...models].sort());
   assert.equal(errors,0);
   await browser.close();browser=undefined;
-  await closeChild(gw);
-  assert(!exposed);
+  await stopRelay(gw);
+  const restarted=launchRelay(startArgs);
+  await enterRoots(restarted);
+  const again=await transcript(restarted,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
+  const reopened=await fetch(again+'/v1/models',{headers:{Authorization:'Bearer '+secrets[1]}});
+  assert.equal(reopened.status,200);
+  assert.deepEqual((await reopened.json()).data.map(row=>row.id).sort(),[...models].sort());
+  await stopRelay(restarted);
+  assert(!exposed&&!rootExposed);
   console.log('Private relay: real terminal and browser initialized two stores; no raw keys in POST, config or CLI; Gateway enforced manager/issuer role separation.');
+  console.log('Hidden root handoff: refused existing environment, cancelled and duplicate roots; wrong root did not bind; both stores reopened on restart without environment root values.');
+
 }
 
 try {

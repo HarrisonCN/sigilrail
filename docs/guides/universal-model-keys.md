@@ -9,19 +9,28 @@ A Gateway login credential is still required to manage its delegated keys.
 ## Set up a new local relay without hand-editing YAML
 
 On supported private POSIX storage, prepare two **independent** random 32-byte
-roots encoded as unpadded Base64URL. Inject them with your deployment secret
-mechanism as `SIGILRAIL_MODEL_VAULT_LOCAL_RELAY` and
-`SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY`. Use a separate pair per deployment, and
-keep the roots under separate custody from the database backup. Do not put
-root values or vendor API keys in the config, command arguments, or terminal
-commands. Use the same roots for initialization and every subsequent start.
+roots encoded as unpadded Base64URL. Keep the two roots in separate protected
+custody, apart from the database backup. Do not put their values in the config,
+browser, shell commands or command arguments. Use the same roots for
+initialization and every subsequent start.
+
+For a **foreground local relay**, use `--prompt-roots` to give the roots to
+the running process at a private interactive terminal. Paste one root at each
+explicit prompt. Input is not echoed, the CLI does not export either root to
+the environment, and neither root is sent to the browser. The process opens the
+two stores with native key objects; this is not a new secret store and does not
+replace your backups. Do not use a terminal that records input. Press Ctrl+C
+to cancel before setup or startup. The usual supervised/non-interactive path is
+still supported: omit `--prompt-roots` and inject the roots separately as
+`SIGILRAIL_MODEL_VAULT_LOCAL_RELAY` and `SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY`.
+Do not mix the two modes; prompted mode refuses inherited root variables.
 
 From a private terminal, choose a **new directory** and one or more exact
 `provider/model` aliases for your accounts. Repeat `--model` for additional
 models (up to 16 distinct aliases in total). These IDs are placeholders:
 
 ```sh
-sigilrail setup-model-relay --browser --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
+sigilrail setup-model-relay --browser --prompt-roots --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
 ```
 
 Open the literal loopback URL from that terminal. Use the one-time code within
@@ -43,7 +52,7 @@ verifiers and the root variable names are stored in the config. Omit
 After setup reports success, start the Gateway with the same two storage roots:
 
 ```sh
-sigilrail start --config "$HOME/.sigilrail-model-relay/gateway.json"
+sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.json"
 ```
 
 1. Open `http://127.0.0.1:4000/dashboard`. Sign in as **Provider manager** and

@@ -97,4 +97,4 @@ For a **new local text relay** with its own encrypted Provider Vault and a
 separate SI Key issuer, use the [relay setup option](universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml)
 instead of this basic administrator flow. The browser can generate both Gateway
 login keys without printing them in the terminal. The relay still needs
-operator-supplied storage roots and preapproved model IDs.
+operator-supplied storage roots and preapproved model IDs. The dedicated relay\ncommands can read the two roots at hidden terminal prompts instead of requiring\nexported environment variables. They never enter the setup page.
