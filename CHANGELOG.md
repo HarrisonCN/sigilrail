@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added an offline [HTTPS deployment preflight](docs/guides/universal-model-keys.md#offline-https-address-and-certificate-preflight) for an explicit planned SI Key Base URL and public leaf certificate. It never dials the address or changes the existing loopback execution boundary.
+
 - Added optional `--prompt-roots` for fresh private relay setup and foreground startup. Two independently held roots are entered in a non-echoing local terminal and passed to the existing stores as native key objects without export or persistence. Existing environment-based deployments are unchanged.
 
 - Added a one-time [local relay setup page](docs/guides/universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml) for initializing the Provider Vault and SI Key store. The browser generates separate manager and issuer credentials without printing them on the terminal. The setup still requires independent storage roots and explicit local model configuration.
