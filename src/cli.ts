@@ -121,21 +121,28 @@ program.command('setup-model-relay')
   });
 
 program.command('check-model-relay-https')
-  .description('Check a planned HTTPS Base URL against one public leaf certificate offline; leaves SI Key remote access disabled')
+  .description('Check a planned HTTPS Base URL against one public leaf certificate; optionally verify one local TLS listener')
   .requiredOption('-c, --config <path>', 'Existing direct-loopback SI Key relay configuration')
   .requiredOption('--public-base-url <https-url>', 'Explicit planned HTTPS DNS address ending in /v1; never inferred from requests')
   .requiredOption('--leaf-cert <file>', 'One public PEM leaf certificate, without its private key or chain')
   .option('--expected-fingerprint <sha256>', 'Optional expected leaf SHA-256 fingerprint (lowercase hexadecimal, no separators)')
-  .action(async ({config,publicBaseUrl,leafCert,expectedFingerprint}:{
-    config:string;publicBaseUrl:string;leafCert:string;expectedFingerprint?:string;
+  .option('--loopback-tls-port <port>', 'Optionally verify one listener at 127.0.0.1, without sending HTTP')
+  .option('--ca-cert <file>', 'One public CA PEM for the optional local TLS handshake')
+  .action(async ({config,publicBaseUrl,leafCert,expectedFingerprint,loopbackTlsPort,caCert}:{
+    config:string;publicBaseUrl:string;leafCert:string;expectedFingerprint?:string;loopbackTlsPort?:string;caCert?:string;
   })=>{
     try {
       // Do not display loader diagnostics that could include user-controlled values.
       let local;
       try {local=await loadConfig(config);}
       catch {throw new Error('Could not load the specified local Gateway configuration.');}
-      const {inspectPlannedModelRelayHttps}=await import('./setup/model-relay-https-preflight.js');
-      console.log(JSON.stringify(await inspectPlannedModelRelayHttps(local,publicBaseUrl,leafCert,expectedFingerprint),null,2));
+      if((loopbackTlsPort===undefined)!==(caCert===undefined))
+        throw new Error('Supply both --loopback-tls-port and --ca-cert, or omit both for offline validation.');
+      const {inspectPlannedModelRelayHttps,inspectModelRelayLoopbackTls,parseModelRelayLoopbackPort}=await import('./setup/model-relay-https-preflight.js');
+      const report=await inspectPlannedModelRelayHttps(local,publicBaseUrl,leafCert,expectedFingerprint);
+      const result=loopbackTlsPort===undefined?report:
+        await inspectModelRelayLoopbackTls(report,parseModelRelayLoopbackPort(loopbackTlsPort),caCert!);
+      console.log(JSON.stringify(result,null,2));
     } catch (error) {
       console.error(error instanceof Error ? error.message : 'Offline HTTPS preflight failed.');
       process.exitCode=1;

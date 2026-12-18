@@ -23,8 +23,8 @@ export function parsePlannedModelRelayBaseUrl(value:string):URL {
   return url;
 }
 
-async function readPublicLeaf(path:string):Promise<X509Certificate> {
-  const invalid=()=>new Error('Supply one readable public PEM leaf certificate (at most 16 KiB), not a directory, private key or bundle.');
+async function readPublicCertificate(path:string,role:'leaf'|'CA'):Promise<X509Certificate> {
+  const invalid=()=>new Error('Supply one readable public PEM '+role+' certificate (at most 16 KiB), not a directory, private key or bundle.');
   try {
     const file=await open(path,constants.O_RDONLY|constants.O_NONBLOCK);
     try {
@@ -45,7 +45,7 @@ async function readPublicLeaf(path:string):Promise<X509Certificate> {
         const der=Buffer.from(base64,'base64');
         if(der.toString('base64')!==base64)throw invalid();
         const leaf=new X509Certificate(der);
-        if(leaf.ca||!leaf.raw.equals(der))throw invalid();
+        if(leaf.ca!==(role==='CA')||!leaf.raw.equals(der))throw invalid();
         return leaf;
       } finally {bytes.fill(0);}
     } finally {await file.close();}
@@ -61,7 +61,7 @@ export async function inspectPlannedModelRelayHttps(config:GatewayConfig,baseUrl
   const url=parsePlannedModelRelayBaseUrl(baseUrl);
   if(expectedFingerprint!==undefined&&!/^[a-f0-9]{64}$/.test(expectedFingerprint))
     throw new Error('Expected certificate fingerprint must be 64 lowercase hexadecimal digits, without separators.');
-  const leaf=await readPublicLeaf(leafFile);
+  const leaf=await readPublicCertificate(leafFile,'leaf');
   if(!leaf.checkHost(url.hostname,{subject:'never',wildcards:true,partialWildcards:false,multiLabelWildcards:false,singleLabelSubdomains:false}))
     throw new Error('The leaf certificate DNS SAN does not match the explicitly selected host.');
   const from=Date.parse(leaf.validFrom), expiry=Date.parse(leaf.validTo);
@@ -80,5 +80,59 @@ export async function inspectPlannedModelRelayHttps(config:GatewayConfig,baseUrl
     certificateChain:'not-checked' as const,
     liveTlsAndProxy:'not-checked' as const,
     siKeyRemoteAccess:'disabled' as const,
+  };
+}
+
+const loopback='127.0.0.1';
+const tlsDeadlineMs=3500;
+
+export function parseModelRelayLoopbackPort(raw:string):number {
+  if(typeof raw!=='string'||!/^[1-9][0-9]{0,4}$/.test(raw)||Number(raw)>65535)
+    throw new Error('Loopback TLS port must be an explicit integer from 1 to 65535.');
+  return Number(raw);
+}
+
+/** Optional authenticated TLS handshake only, to one explicitly chosen IPv4 loopback port. */
+export async function inspectModelRelayLoopbackTls(
+  report:Awaited<ReturnType<typeof inspectPlannedModelRelayHttps>>,port:number,caFile:string,
+) {
+  const host=parsePlannedModelRelayBaseUrl(report.plannedBaseUrl).hostname;
+  parseModelRelayLoopbackPort(String(port));
+  const ca=await readPublicCertificate(caFile,'CA');
+  const {connect,checkServerIdentity}=await import('node:tls');
+  await new Promise<void>((resolve,reject)=>{
+    const failed=()=>new Error('Loopback TLS verification failed. Check the local listener, supplied CA chain and planned hostname.');
+    let socket;
+    try {
+      socket=connect({host:loopback,port,servername:host,ca:ca.toString(),
+        minVersion:'TLSv1.3',rejectUnauthorized:true,
+        checkServerIdentity:(_name,certificate)=>checkServerIdentity(host,certificate)});
+    } catch {reject(failed());return;}
+    const peer=socket;
+    let settled=false, authenticated=false;
+    const finish=(error?:Error)=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);peer.destroy();
+      if(error)reject(error);
+      else resolve();
+    };
+    const timer=setTimeout(()=>finish(new Error('Loopback TLS verification timed out.')),tlsDeadlineMs);
+    peer.once('error',()=>finish(failed()));
+    peer.once('close',()=>finish(authenticated?undefined:failed()));
+    peer.once('secureConnect',()=>{
+      if(!peer.authorized||peer.remoteAddress!==loopback||peer.getProtocol()!=='TLSv1.3')
+        return finish(failed());
+      const certificate=peer.getPeerX509Certificate();
+      if(!certificate||certificate.fingerprint256.replaceAll(':','').toLowerCase()!==report.leafFingerprintSha256)
+        return finish(new Error('The local TLS listener did not serve the exact preflight leaf certificate.'));
+      authenticated=true;
+      peer.end(()=>finish());
+    });
+    // Deliberately do not send HTTP, forward an identity, or make another connection.
+  });
+  return {...report,result:'loopback-tls-match' as const,
+    certificateChain:'verified-on-loopback-with-supplied-ca' as const,
+    liveTlsAndProxy:'loopback-tls-only' as const,
+    loopbackTls:{address:loopback,port,protocol:'TLSv1.3' as const,verifiedHostname:host},
   };
 }

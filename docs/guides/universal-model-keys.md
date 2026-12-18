@@ -100,6 +100,25 @@ trusted CA chain, installation at a listener, client authorization, or secure
 proxy behavior. Continue using the loopback Base URL for clients; do not copy
 this planned address into an SI Key export.
 
+### Optional loopback-only TLS check
+
+To check a TLS terminator you have already started and authorized on
+`127.0.0.1`, add both flags below. The destination is always the specified
+IPv4 loopback port; the planned URL supplies only the hostname for SNI and
+normal certificate identity verification. Its address and port are never used
+to connect.
+
+```sh
+sigilrail check-model-relay-https --config "$HOME/.sigilrail-model-relay/gateway.json" --public-base-url https://relay.example.net/v1 --leaf-cert /path/to/leaf.pem --loopback-tls-port 8443 --ca-cert /path/to/trusted-ca.pem
+```
+
+The check uses TLS 1.3, the explicitly supplied public CA, the standard CA
+chain and hostname checks, and the exact offline leaf fingerprint. It does not
+read a private key, send HTTP or bearer credentials, follow routing metadata,
+or retry. A successful handshake proves only what that local listener served.
+Public DNS, internet reachability, HTTP proxy behavior and authorization are
+still untested. SI Key remote access remains disabled.
+
 ## Enable on an existing local deployment
 
 Set up the [local SDK inference routes](omnigate-phase-ii.md) and provider

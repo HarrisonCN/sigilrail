@@ -1,12 +1,15 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer as createTcpServer, type Socket } from 'node:net';
+import { createSecureContext, createServer as createTlsServer } from 'node:tls';
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateConfig } from '../src/config/loader.js';
-import { inspectPlannedModelRelayHttps, parsePlannedModelRelayBaseUrl } from '../src/setup/model-relay-https-preflight.js';
+import { inspectModelRelayLoopbackTls, inspectPlannedModelRelayHttps, parseModelRelayLoopbackPort, parsePlannedModelRelayBaseUrl } from '../src/setup/model-relay-https-preflight.js';
 
 const leafPath=fileURLToPath(new URL('./fixtures/model-relay-preflight-leaf.pem',import.meta.url));
 const goodUrl='https://relay.example.net/v1';
@@ -98,4 +101,115 @@ describe('offline Model Hub HTTPS preflight',()=>{
     expect(readFileSync(file,'utf8')).toBe(saved);
     expect(readdirSync(dir)).toEqual(['gateway.json']);
   },25000);
+});
+
+// Only this disposable TLS server uses its own throwaway fixture private key.
+// The CLI under test only receives the fixture's public certificate paths.
+describe.skipIf(process.platform==='win32')('controlled HTTPS preflight TLS listener',()=>{
+  let dir:string;
+  const name='relay.example.net';
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('MCP_GATEWAY_')));
+  const cli=promisify(execFile);
+  beforeAll(()=>{
+    dir=mkdtempSync(join(tmpdir(),'relay-https-tls-fixture-'));
+    const ssl=(...args:string[])=>execFileSync('openssl',args,{cwd:dir,stdio:'pipe',timeout:12000});
+    const key=(id:string)=>ssl('genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256','-out',id+'.key');
+    for(const id of ['root','unrelated']){
+      key(id);
+      ssl('req','-x509','-new','-key',id+'.key','-subj','/CN=fixture-'+id,'-days','30','-out',id+'.pem',
+        '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign');
+    }
+    function sign(id:string,issuer:string,ext:string) {
+      key(id);
+      writeFileSync(join(dir,id+'.ext'),ext);
+      ssl('req','-new','-key',id+'.key','-subj','/CN=fixture-'+id,'-out',id+'.csr');
+      ssl('x509','-req','-in',id+'.csr','-CA',issuer+'.pem','-CAkey',issuer+'.key','-CAcreateserial',
+        '-days','20','-extfile',id+'.ext','-out',id+'.pem');
+    }
+    sign('intermediate','root','basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n');
+    for(const [id,san] of [['expected',name],['replacement',name],['wrong-name','wrong.example.net']]){
+      sign(id!,'intermediate','basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:'+san+'\n');
+    }
+    writeFileSync(join(dir,'gateway.json'),JSON.stringify(raw));
+  },25000);
+  afterAll(()=>{if(dir)rmSync(dir,{recursive:true,force:true});});
+
+  async function local<T>(id:string,chain:boolean,
+    run:(port:number)=>Promise<T>, observe?:(name:string|false)=>void):Promise<T> {
+    const sockets=new Set<Socket>();
+    let bytes=0;
+    const certificates=[readFileSync(join(dir,id+'.pem'))];
+    if(chain)certificates.push(readFileSync(join(dir,'intermediate.pem')));
+    const options={key:readFileSync(join(dir,id+'.key')),cert:Buffer.concat(certificates),minVersion:'TLSv1.3' as const};
+    const context=createSecureContext(options);
+    const server=createTlsServer({...options,SNICallback:(sni,ready)=>{observe?.(sni);ready(null,context);}},peer=>{
+      peer.on('data',data=>{bytes+=data.length;});
+    });
+    server.on('connection',peer=>{sockets.add(peer);peer.once('close',()=>sockets.delete(peer));});
+    await new Promise<void>((ready,fail)=>{
+      server.once('error',fail);server.listen(0,'127.0.0.1',()=>ready());
+    });
+    try {
+      const bound=server.address();
+      if(!bound||typeof bound==='string')throw new Error('No TLS fixture address');
+      return await run(bound.port);
+    } finally {
+      for(const peer of sockets)peer.destroy();
+      await new Promise<void>(ready=>server.close(()=>ready()));
+      expect(bytes).toBe(0);
+    }
+  }
+
+  const planned=()=>inspectPlannedModelRelayHttps(validateConfig(raw),goodUrl,join(dir,'expected.pem'));
+  const root=()=>join(dir,'root.pem');
+
+  it('uses the real CLI against a CA-signed leaf and intermediate with no HTTP data', async()=>{
+    const observations:Array<string|false>=[];
+    await local('expected',true,async port=>{
+      const args=['--import','tsx','src/cli.ts','check-model-relay-https','--config',join(dir,'gateway.json'),
+        '--public-base-url',goodUrl,'--leaf-cert',join(dir,'expected.pem'),'--loopback-tls-port',String(port)];
+      const {stdout}=await cli(process.execPath,[...args,'--ca-cert',root()],{env,timeout:14000});
+      expect(JSON.parse(stdout)).toMatchObject({result:'loopback-tls-match',dns:'not-checked',
+        certificateChain:'verified-on-loopback-with-supplied-ca',liveTlsAndProxy:'loopback-tls-only',siKeyRemoteAccess:'disabled',
+        loopbackTls:{address:'127.0.0.1',port,protocol:'TLSv1.3',verifiedHostname:name}});
+      await expect(cli(process.execPath,args,{env,timeout:14000})).rejects.toMatchObject({stderr:expect.stringContaining('Supply both')});
+    },san=>observations.push(san));
+    expect(observations).toEqual([name]);
+  },25000);
+
+  it('rejects the wrong CA, missing intermediate, and wrong hostname using normal TLS checks',async()=>{
+    const report=await planned();
+    await local('expected',true,port=>expect(inspectModelRelayLoopbackTls(report,port,join(dir,'unrelated.pem')))
+      .rejects.toThrow('Loopback TLS verification failed'));
+    await local('expected',false,port=>expect(inspectModelRelayLoopbackTls(report,port,root()))
+      .rejects.toThrow('Loopback TLS verification failed'));
+    await local('wrong-name',true,port=>expect(inspectModelRelayLoopbackTls(report,port,root()))
+      .rejects.toThrow('Loopback TLS verification failed'));
+  });
+
+  it('refuses another valid leaf for the same host, a non-CA certificate and invalid port values',async()=>{
+    const report=await planned();
+    await local('replacement',true,port=>expect(inspectModelRelayLoopbackTls(report,port,root()))
+      .rejects.toThrow('exact preflight leaf certificate'));
+    await expect(inspectModelRelayLoopbackTls(report,443,join(dir,'expected.pem'))).rejects.toThrow('public PEM CA certificate');
+    for(const invalid of ['0','65536','01','127.0.0.1:80','443.0'])
+      expect(()=>parseModelRelayLoopbackPort(invalid)).toThrow('explicit integer');
+  });
+
+  it('bounds a single local TLS handshake when its listener does not respond',async()=>{
+    const report=await planned();
+    const sockets=new Set<Socket>();
+    let attempts=0;
+    const server=createTcpServer(peer=>{attempts++;sockets.add(peer);peer.once('close',()=>sockets.delete(peer));});
+    await new Promise<void>((ready,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',()=>ready());});
+    try {
+      const bound=server.address();
+      if(!bound||typeof bound==='string')throw new Error('No timeout fixture address');
+      await expect(inspectModelRelayLoopbackTls(report,bound.port,root())).rejects.toThrow('timed out');
+      expect(attempts).toBe(1);
+    } finally {
+      for(const peer of sockets)peer.destroy();
+      await new Promise<void>(ready=>server.close(()=>ready()));
+    }
+  },8000);
 });
