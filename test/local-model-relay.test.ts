@@ -26,7 +26,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
   });
   it('creates both private stores, publishes exactly one authorized model and starts the real Gateway',async()=>{
     const outbound = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('unexpected supplier call'));
-    const setup=await provisionLocalModelRelay(dir,alias);
+    const setup=await provisionLocalModelRelay(dir,[alias]);
     expect(setup.configPath).toBe(join(dir,'gateway.json'));
     expect(setup.managerKey).not.toBe(setup.issuerKey);
     for(const key of [setup.managerKey,setup.issuerKey]) expect(key).toMatch(/^sr-local-[A-Za-z0-9_-]{43}$/);
@@ -53,30 +53,40 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     expect((await status(setup.managerKey)).status).toBe(200);
     expect((await status(setup.issuerKey)).status).toBe(403);
     expect(outbound).not.toHaveBeenCalled();
-    await expect(provisionLocalModelRelay(dir,alias)).rejects.toThrow('Existing files were not changed');
+    await expect(provisionLocalModelRelay(dir,[alias])).rejects.toThrow('Existing files were not changed');
     expect(readFileSync(setup.configPath,'utf8')).toBe(saved);
   });
   it('rejects missing roots, the same root twice, and unknown or credential-like model aliases before installation',async()=>{
     vi.stubEnv(relayRootNames.issuance,undefined);
-    await expect(provisionLocalModelRelay(dir,alias)).rejects.toThrow('separate canonical');
+    await expect(provisionLocalModelRelay(dir,[alias])).rejects.toThrow('separate canonical');
     vi.stubEnv(relayRootNames.issuance,process.env[relayRootNames.vault]);
-    await expect(provisionLocalModelRelay(dir,alias)).rejects.toThrow('separate canonical');
+    await expect(provisionLocalModelRelay(dir,[alias])).rejects.toThrow('separate canonical');
     vi.stubEnv(relayRootNames.issuance,root());
     for(const malformed of ['other/model','openai/sk-fixture','gemini/models/one','gemini/a:b','gemini/'+root()])
-      await expect(provisionLocalModelRelay(dir,malformed)).rejects.toThrow();
+      await expect(provisionLocalModelRelay(dir,[malformed])).rejects.toThrow();
+    for (const invalid of [[],[alias,alias],Array.from({length:17},(_,i)=>'gemini/fixture-'+i)])
+      await expect(provisionLocalModelRelay(dir,invalid)).rejects.toThrow('1–16 distinct');
     expect(readdirSync(parent)).toEqual([]);
+  });
+  it('groups models by exact provider and permits the same distinct alias suffix at two providers',async()=>{
+    const setup=await provisionLocalModelRelay(dir,[alias,'openai/one-text-model','gemini/other-text-model']);
+    const config=await loadConfig(setup.configPath);
+    expect(config.modelHub?.gemini?.models).toEqual(['one-text-model','other-text-model']);
+    expect(config.modelHub?.openai?.models).toEqual(['one-text-model']);
+    expect(config.modelHub?.anthropic).toBeUndefined();
+    expect(config.modelHub?.credentialManagement?.managerClientIds).toEqual(['key:provider-manager']);
   });
   it('does not follow a symlink or change an existing directory or file',async()=>{
     const old=join(parent,'old');
     writeFileSync(old,'do not replace',{mode:0o600});
     symlinkSync(parent,join(parent,'alias'));
-    await expect(provisionLocalModelRelay(join(parent,'alias','new'),alias)).rejects.toThrow('canonical parent');
-    await expect(provisionLocalModelRelay(parent,alias)).rejects.toThrow('Existing files were not changed');
-    await expect(provisionLocalModelRelay(old,alias)).rejects.toThrow('Existing files were not changed');
+    await expect(provisionLocalModelRelay(join(parent,'alias','new'),[alias])).rejects.toThrow('canonical parent');
+    await expect(provisionLocalModelRelay(parent,[alias])).rejects.toThrow('Existing files were not changed');
+    await expect(provisionLocalModelRelay(old,[alias])).rejects.toThrow('Existing files were not changed');
     expect(readFileSync(old,'utf8')).toBe('do not replace');
     expect(readdirSync(parent).sort()).toEqual(['alias','old']);
     chmodSync(parent,0o777);
-    await expect(provisionLocalModelRelay(dir,alias)).rejects.toThrow('not writable by others');
+    await expect(provisionLocalModelRelay(dir,[alias])).rejects.toThrow('not writable by others');
     expect(readdirSync(parent).sort()).toEqual(['alias','old']);
   });
 });
