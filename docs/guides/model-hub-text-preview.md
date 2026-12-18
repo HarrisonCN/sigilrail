@@ -444,6 +444,18 @@ view clears the selection; pages without a view ID cannot retain it between
 reads. Review the remaining aliases, then choose **Continue to SI Key**.
 This makes one authorized, rate-limited GET of the local cached view, not
 another provider request. A changed or unavailable view stops the handoff.
+
+For a client preparing a multi-provider handoff, the manager-only
+`POST /api/v1/ai/models/selection-check` accepts
+`{"selections":[{"provider":"openai","revision":"<saved slot UUID>","viewId":"<catalog view UUID>","models":["<exact ID>"]}]}`.
+The Gateway checks all selected models together against the manager's current,
+revision-pinned catalog views and its configured model lists. It rejects the
+whole request if any view or model no longer matches. The limit is 16 distinct
+aliases across the configured providers, with one group per provider. The
+check does not refresh catalogs, call inference, change permissions, or create
+a key. A successful response is an observation, not an authorization or a
+reservation; issuance still requires an authorized issuer with current scope.
+The Dashboard still hands off a single provider's selection at a time.
 This local read cannot detect later changes or make issuance atomic with it.
 Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to

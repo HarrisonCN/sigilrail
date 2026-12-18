@@ -4,7 +4,7 @@ import { Router, json, type Request, type RequestHandler, type Response } from '
 import { hashApiKey, isHashedKey, normalizeApiKeys, type AuthedRequest, type AuthMiddleware } from '../auth/middleware.js';
 import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.js';
 import { isRestricted } from '../auth/scopes.js';
-import { modelProviderIds, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
+import { modelProviderIds, ModelHubModelIdSchema, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import { beginProviderDiscovery, type ProviderDiscoveryMetadata, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
@@ -475,7 +475,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   // actual Gateway config and the retained snapshot (or raw manual slot).
   type InventoryView = { provider:ModelProviderId; revision:string; generation:number; id:string };
   const inventoryViews = new WeakMap<GatewayConfig,Map<string,WeakMap<object,InventoryView>>>();
-  const inventoryViewId = (req:Request, selected:DiscoverySelection, snapshot?:DiscoverySnapshot) => {
+  const inventoryViewId = (req:Request, selected:DiscoverySelection, snapshot?:DiscoverySnapshot, create = true) => {
     const {provider, inventory, expected} = selected;
     const manager = (req as AuthedRequest).clientId;
     if (!inventory || !manager || expected === undefined) return undefined;
@@ -484,13 +484,20 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (!source) return undefined;
     // At most eight authenticated manager identities per configuration.
     let managers = inventoryViews.get(config);
-    if (!managers) { managers = new Map(); inventoryViews.set(config, managers); }
+    if (!managers) {
+      if (!create) return undefined;
+      managers = new Map(); inventoryViews.set(config, managers);
+    }
     let views = managers.get(manager);
-    if (!views) { views = new WeakMap(); managers.set(manager, views); }
+    if (!views) {
+      if (!create) return undefined;
+      views = new WeakMap(); managers.set(manager, views);
+    }
     // Catalog changes can publish a new generation without replacing the config object.
     const generation = ctx.generation();
     const current = views.get(source);
     if (current?.provider === provider && current.revision === expected && current.generation === generation) return current.id;
+    if (!create) return undefined;
     const id = randomUUID();
     views.set(source, {provider, revision:expected, generation, id});
     return id;
@@ -526,6 +533,54 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   };
   const discoveryPath = '/models/discovery/:provider';
   const changedSlot = (res:Response) => { res.status(409).json({error:'discovery-context-changed'}); };
+  const currentDiscovery = (provider:ModelProviderId, binding:string|undefined, now:number) => {
+    const cached = discovery.get(provider);
+    return cached && cached.binding === binding && cached.expiresAt > now &&
+      (cached.complete || cached.generation === ctx.generation()) ? cached : undefined;
+  };
+  const selectionCheck = z.object({ selections:z.array(z.object({
+    provider:z.enum(modelProviderIds), revision:expectedRevision, viewId:z.uuid(),
+    models:z.array(ModelHubModelIdSchema).min(1).max(16),
+  }).strict()).min(1).max(modelProviderIds.length) }).strict();
+  router.post('/models/selection-check', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
+    ctx.authenticate, managerAccess, (req,res) => {
+      const result = selectionCheck.safeParse(req.body);
+      if (Object.keys(req.query).length || !result.success) {
+        return void res.status(400).json({error:'invalid-model-selection'});
+      }
+      const {selections} = result.data;
+      if (new Set(selections.map(group=>group.provider)).size !== selections.length ||
+          selections.reduce((sum,group)=>sum+group.models.length,0)>16 ||
+          selections.some(group=>new Set(group.models).size!==group.models.length)) {
+        return void res.status(400).json({error:'invalid-model-selection'});
+      }
+      const cfg = settings();
+      if (!cfg) return void res.status(404).json({error:'model-hub-unavailable'});
+      const now = performance.now();
+      let until = Infinity;
+      // One synchronous observation of all views; no awaited I/O, refresh,
+      // permission write, or inference. The issuer later checks current scope.
+      try {
+        for (const {provider,revision,viewId,models} of selections) {
+          const connection = cfg[provider];
+          if (!connection?.credentialSource) return changedSlot(res);
+          const selected = {provider,connection,inventory:true,expected:revision,resume:undefined};
+          const current = discoveryContext(selected);
+          if (!current) return changedSlot(res);
+          const dynamic = hasModelDiscovery(provider);
+          const snapshot = dynamic ? currentDiscovery(provider,current.binding,now) : undefined;
+          if (snapshot) until = Math.min(until,snapshot.expiresAt);
+          if ((dynamic && !snapshot) || inventoryViewId(req,selected,snapshot,false)!==viewId ||
+              models.some(id=>!connection.models.includes(id) || (snapshot && !snapshot.models.includes(id)))) {
+            return changedSlot(res);
+          }
+        }
+      } catch {
+        return void res.status(503).json({error:'credential-store-unavailable'});
+      }
+      if (performance.now() >= until) return changedSlot(res);
+      res.json({current:true});
+    });
   const failedDiscovery = (res:Response, reason:CatalogRejection, legacy=false, partial=false) => {
     res.status(reason === 'deadline-exceeded' ? 504 : 502)
       .json({ error:'provider-discovery-unavailable', ...(!legacy ? {reason} : {}), ...(partial ? {complete:false} : {}) });
@@ -538,11 +593,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       try { current = discoveryContext(selected); }
       catch { return void res.status(503).json({ error: 'credential-store-unavailable' }); }
       if (selected.expected !== undefined && !current) return changedSlot(res);
-      const cached = discovery.get(selected.provider);
       // A harmless reload can preserve a finished observation after current
       // access + slot verification, never an unfinished sync or old manager view ID.
-      const snapshot = cached && cached.binding === current?.binding && cached.expiresAt > performance.now() &&
-        (cached.complete || cached.generation === ctx.generation()) ? cached : undefined;
+      const snapshot = currentDiscovery(selected.provider,current?.binding,performance.now());
       if (!snapshot) discovery.delete(selected.provider);
       renderDiscovery(req, res, selected, snapshot);
     });

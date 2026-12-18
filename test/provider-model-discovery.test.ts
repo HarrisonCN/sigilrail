@@ -284,11 +284,40 @@ describe('Gateway catalog discovery', () => {
       expect(await (await read(current)).json()).toMatchObject({status:'listed',slotRevisionMatched:true,
         catalogViewId:verified.catalogViewId});
       expect(seen).toEqual([true,true,true,true]);
+
+      const picked = [
+        {provider:'deepseek',revision:current,viewId:verified.catalogViewId,models:['configured']},
+        {provider:'qwen',revision:manual,viewId:manualView,models:['configured']},
+      ];
+      const checkSelection = (selections: unknown, actor?: string, suffix = '') =>
+        realFetch(base+'/models/selection-check'+suffix,{method:'POST',headers:headers(actor),
+          body:JSON.stringify({selections})});
+      const ok = await checkSelection(picked);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get('cache-control')).toBe('no-store');
+      expect(await ok.json()).toEqual({current:true});
+      expect((await checkSelection(picked,'model-caller-fixture')).status).toBe(403);
+      await conflict(await checkSelection(picked,'second-manager-fixture'));
+      await conflict(await checkSelection([picked[0],{...picked[1],viewId:randomUUID()}]));
+      await conflict(await checkSelection([picked[0],{...picked[1],models:['not-configured']}]));
+      await conflict(await checkSelection([picked[0],{...picked[1],revision:current}]));
+      expect((await checkSelection([picked[0],picked[0]])).status).toBe(400);
+      expect((await checkSelection([{...picked[0],models:['configured','configured']}])).status).toBe(400);
+      expect((await checkSelection([picked[0],{...picked[1],models:Array.from({length:16},(_,i)=>'pick-'+i)}])).status).toBe(400);
+      expect((await checkSelection(picked,undefined,'?unused=1')).status).toBe(400);
+      expect(seen).toEqual([true,true,true,true]);
+
       // A deliberate refresh rotates the view even for byte-identical metadata.
       const next=await (await read(current,'POST')).json();
       expect(next.catalogViewId).toMatch(/^[a-f0-9-]{36}$/);
       expect(next.catalogViewId).not.toBe(verified.catalogViewId);
       expect((await (await read(current)).json()).catalogViewId).toBe(next.catalogViewId);
+      expect(seen).toEqual([true,true,true,true,true]);
+      await conflict(await checkSelection(picked));
+      const renewed = [{...picked[0],viewId:next.catalogViewId},picked[1]];
+      expect((await checkSelection(renewed)).status).toBe(200);
+      await save('qwen',manual);
+      await conflict(await checkSelection(renewed));
       expect(seen).toEqual([true,true,true,true,true]);
       // The Playground caller cannot pin a manager revision. A late rejection
       // for an old revision must not diagnose the replacement, even for an
