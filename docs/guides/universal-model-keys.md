@@ -79,6 +79,27 @@ storage. See [storage compatibility](model-hub-storage-platform.md) before
 choosing the host. A restart is not required for normal vendor key entry or SI
 Key issuance after the first configuration and launch.
 
+## Offline HTTPS address and certificate preflight
+
+SI Key inference and export remain **direct-loopback only**. This command checks
+an explicitly planned HTTPS address and the public certificate file before a
+separate remote deployment review. It does not configure a listener, change the
+Gateway, follow forwarded headers, contact the planned host, use a bearer token
+or authorize a remote client.
+
+```sh
+sigilrail check-model-relay-https --config "$HOME/.sigilrail-model-relay/gateway.json" --public-base-url https://relay.example.net/v1 --leaf-cert /path/to/leaf.pem
+```
+
+Use one public PEM leaf certificate, not a private key or full chain. The command
+requires a canonical HTTPS DNS URL ending in `/v1`, checks the leaf's DNS subject
+alternative name and validity window, and prints its SHA-256 fingerprint.
+Supply `--expected-fingerprint` to require an exact previously obtained
+fingerprint. A matching leaf does **not** establish DNS, public reachability,
+trusted CA chain, installation at a listener, client authorization, or secure
+proxy behavior. Continue using the loopback Base URL for clients; do not copy
+this planned address into an SI Key export.
+
 ## Enable on an existing local deployment
 
 Set up the [local SDK inference routes](omnigate-phase-ii.md) and provider
