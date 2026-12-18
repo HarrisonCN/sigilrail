@@ -140,6 +140,26 @@ program.command('init-universal-model-keys')
     }
   });
 
+program.command('init-model-lifetime-hold')
+  .description('Initialize a new private Model Hub lifetime quote ledger without overwriting an existing file')
+  .requiredOption('-c, --config <path>', 'Path to the explicit lifetime reservation configuration')
+  .action(async ({config}: {config:string}) => {
+    try {
+      const cfg = await loadConfig(config);
+      const opts = cfg.modelHub?.openaiTextAttemptQuote?.lifetimeReservation;
+      if (!opts) throw new Error('Missing lifetime quote store settings');
+      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub.js');
+      assertModelHubSecretIsolation(cfg);
+      const {initializeModelHubLifetimeHold} = await import('./costs/model-lifetime-hold.js');
+      initializeModelHubLifetimeHold(opts);
+      console.log('Initialized Model Hub lifetime quote ledger');
+    } catch (error) {
+      if (error instanceof UnsupportedModelHubStoragePlatform) console.error(error.message);
+      else console.error('Could not initialize a new Model Hub lifetime quote ledger; check configuration, distinct key and private directory. Existing files are not overwritten.');
+      process.exitCode = 1;
+    }
+  });
+
 program.command('init-managed-metrics')
   .description('Initialize a new private database for the delegated Prometheus switch')
   .requiredOption('--store <absolute-path>', 'Absolute path in a private, local POSIX directory')

@@ -14,11 +14,12 @@ import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
 import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
-import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platform.js';
+import { blocksNativeWindowsStorage, requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference, SdkInput } from './omnigate-inference.js';
 import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
 import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
+import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
 function wantsStream(request: SdkInput): request is OpenAiStreamRequest {
   return request.provider === 'openai' && typeof request.input === 'string' &&
@@ -31,6 +32,7 @@ interface ModelHubContext {
   active(): boolean;
   managedCredentials?: ProviderCredentialStore;
   tokenUsage?: TokenUsageLedger;
+  lifetimeBudget?: ModelHubLifetimeHold;
   keys?: {store:UniversalModelKeys; module:typeof import('../secrets/universal-model-keys.js');
     resolveClient(id: string): ReturnType<NonNullable<AuthMiddleware['resolveClient']>> | undefined;
     lockout(): LockoutTracker | undefined;
@@ -52,13 +54,23 @@ export function assertModelHubSecretIsolation(config: GatewayConfig, servers: re
   const management = config.modelHub?.credentialManagement;
   const masterRef = management?.mode === 'encrypted-local' ? management.masterKeyEnv : undefined;
   const keyRef = config.modelHub?.universalKeys?.integrityKeyEnv;
-  if ((masterRef || keyRef) && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
+  const budgetRef = config.modelHub?.openaiTextAttemptQuote?.lifetimeReservation?.integrityKeyEnv;
+  if (budgetRef) {
+    requireModelHubStoragePlatform('Model Hub lifetime budget store');
+    const budget = process.env[budgetRef], upstreamRef = config.modelHub?.openai?.apiKeyEnv;
+    if (!budget || !keyRef || !upstreamRef || budget === process.env[keyRef] || budget === process.env[upstreamRef] ||
+        normalizeApiKeys(config.auth?.apiKeys).some(item=>item.key===budget || item.key.toLowerCase()===hashApiKey(budget))) {
+      throw new Error('Model Hub lifetime budget requires a distinct private integrity key');
+    }
+  }
+  if ((masterRef || keyRef || budgetRef) && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
     throw new Error(masterRef ? 'Model Hub encrypted credentials require a dedicated gateway without stdio or generic secret providers'
       : 'Universal model keys require a dedicated gateway without stdio or generic secret providers');
   }
   const names = modelProviderIds.flatMap(id => config.modelHub?.[id]?.apiKeyEnv ?? []);
   if (masterRef) names.push(masterRef);
   if (keyRef) names.push(keyRef);
+  if (budgetRef) names.push(budgetRef);
   for (const name of names) {
     const match = (value: string) => envAllowed(value, [name]);
     const invokes = (value: string) =>
@@ -771,6 +783,26 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (!keyUsage.has(grant.id) && keyUsage.size>=66) return void res.status(429).json({error:'model-api-key-capacity'});
     }
     if (!acquireOutbound()) return void res.status(429).json({ error: 'model-hub-capacity', status: 'not-dispatched' });
+    const attemptId = randomUUID();
+    if (terms?.lifetimeReservation) {
+      const expected = ctx.config(), generation = ctx.generation();
+      const decision = grant && current.apiKeyEnv && ctx.lifetimeBudget?.reserveDispatch({
+        id:attemptId,revision:'g'+generation+'.'+grant.id,terms,maxOutputTokens,providerSecret:secret,
+        grantExpiresAt:grant.expiresAt,
+        authorized:()=>!res.destroyed && ctx.active() && ctx.config()===expected && ctx.generation()===generation &&
+          delegated.get(req)===grant && canUse(req,current.clientIds) &&
+          current.models.includes(model) && grant.models.includes(provider+'/'+model) &&
+          !!current.apiKeyEnv && process.env[current.apiKeyEnv]===secret,
+      });
+      if (decision!=='admitted') {
+        // No await or external dispatch since acquiring this process-local slot.
+        active--; dispatchedAt.pop();
+        if (res.destroyed) return;
+        return decision==='limit'
+          ? sdkHandlers!.sdkError(res,402,'model_lifetime_hold_exhausted','Local lifetime quote allowance exhausted')
+          : sdkHandlers!.sdkError(res,503,'model_lifetime_hold_unavailable','Could not commit the local lifetime quote hold');
+      }
+    }
     if (grant && usage) {
       usage.active++;
       usage.times.push(performance.now());
@@ -778,7 +810,6 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       usage.lastUsedAt=Date.now();
       keyUsage.set(grant.id,usage);
     }
-    const attemptId = randomUUID();
     const disconnect = new AbortController();
     const timeout = AbortSignal.timeout(current.timeoutMs ?? 30_000);
     // Node emits close on orderly finish too, including a delivered SSE error.

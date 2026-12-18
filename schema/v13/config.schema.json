@@ -2246,6 +2246,36 @@
               "type": "string",
               "pattern": "^(?!0(?:\\.0{1,9})?$)(?:0|[1-9]\\d{0,8})(?:\\.\\d{1,9})?$"
             },
+            "lifetimeReservation": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^\\/(?!\\/)[^\\u0000]+$"
+                },
+                "storeId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "integrityKeyEnv": {
+                  "type": "string",
+                  "pattern": "^SIGILRAIL_MODEL_BUDGET_[A-Z][A-Z0-9_]{0,63}$"
+                },
+                "maximumUsd": {
+                  "type": "string",
+                  "pattern": "^(?!0(?:\\.0{1,9})?$)(?:0|[1-9]\\d{0,8})(?:\\.\\d{1,9})?$"
+                }
+              },
+              "required": [
+                "file",
+                "storeId",
+                "integrityKeyEnv",
+                "maximumUsd"
+              ],
+              "additionalProperties": false
+            },
             "ratesUsdPerMillion": {
               "type": "object",
               "properties": {

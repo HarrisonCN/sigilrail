@@ -201,6 +201,7 @@ export class Gateway {
   faults?: Partial<Record<ReloadPhase, () => void>>;
   private modelProviderCredentials?: ProviderCredentialStore;
   private universalModelKeys?: import('../secrets/universal-model-keys.js').UniversalModelKeys;
+  private modelLifetimeBudget?: import('../costs/model-lifetime-hold.js').ModelHubLifetimeHold;
   /** Developer portal keys (3.8). */
   readonly portal: PortalStore;
   /** Peer gateways (3.6). */
@@ -306,6 +307,7 @@ export class Gateway {
     return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
       this.modelProviderCredentials?.clear();
       this.universalModelKeys?.clear();
+      this.modelLifetimeBudget?.close();
       this.managedMetrics?.close();
       await this.stopWorkloadAudit?.();
       throw error;
@@ -328,6 +330,11 @@ export class Gateway {
       if (this.config.modelHub.credentialManagement?.mode === 'encrypted-local') {
         const { EncryptedModelHubCredentials } = await import('../secrets/model-hub-vault.js');
         this.modelProviderCredentials = await EncryptedModelHubCredentials.open(this.config.modelHub);
+      }
+      const lifetime = this.config.modelHub.openaiTextAttemptQuote?.lifetimeReservation;
+      if (lifetime) {
+        const {ModelHubLifetimeHold} = await import('../costs/model-lifetime-hold.js');
+        this.modelLifetimeBudget = ModelHubLifetimeHold.open(lifetime);
       }
     }
     const insecure = insecureBindError(this.config);
@@ -734,6 +741,7 @@ export class Gateway {
         active: () => !this.stopping,
         managedCredentials: this.modelProviderCredentials,
         tokenUsage: this.tokenUsage,
+        lifetimeBudget: this.modelLifetimeBudget,
         ...(this.universalModelKeys && keyModule ? {keys:{
           store:this.universalModelKeys, module:keyModule,
           resolveClient:id=>this.router!.resolveClient(id), lockout:()=>this.router!.lockout(),
@@ -1129,6 +1137,7 @@ export class Gateway {
   private async _stop(): Promise<void> {
     this.modelProviderCredentials?.clear();
     this.universalModelKeys?.clear();
+    this.modelLifetimeBudget?.close();
     this.managedMetrics?.close();
     logger.info('Shutting down mcp-gateway...');
     this.overload.close();

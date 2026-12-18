@@ -1,4 +1,4 @@
-type DurableModelStore = 'Model Hub encrypted credential store' | 'Universal Model Key store';
+type DurableModelStore = 'Model Hub encrypted credential store' | 'Universal Model Key store' | 'Model Hub lifetime budget store';
 
 /** This safe diagnostic names a feature but never its configured path or secret. */
 export class UnsupportedModelHubStoragePlatform extends Error {
