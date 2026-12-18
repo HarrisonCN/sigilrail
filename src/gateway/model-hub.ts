@@ -18,6 +18,7 @@ import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platfor
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference, SdkInput } from './omnigate-inference.js';
 import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
+import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 
 function wantsStream(request: SdkInput): request is OpenAiStreamRequest {
   return request.provider === 'openai' && typeof request.input === 'string' &&
@@ -700,6 +701,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   type KeyUsage = {active:number;times:number[];expiresAt:number;attempts:number;lastUsedAt:number|null;
     observedTokens:number|null;reportedUsageAttempts:number;unknownUsageAttempts:number};
   const keyUsage = new Map<string,KeyUsage>();
+  const quoteStartedAt = Date.now(), quoteStartedMono = performance.now();
+  let lastQuoteWall = quoteStartedAt;
   const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
@@ -737,6 +740,26 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const grant = delegated.get(req);
+    const maxOutputTokens = current.maxOutputTokens ?? 1024;
+    const terms = config?.openaiTextAttemptQuote;
+    if (terms) {
+      // The opt-in covers this Hub, not just one route callers could bypass.
+      // It cannot change which model/key was already authorized.
+      if (sdk !== 'responses' || streaming || !grant || provider !== 'openai' ||
+          model !== QUOTED_OPENAI_TEXT_MODEL || typeof request.input !== 'string' || 'instructions' in request) {
+        if (sdk) return sdkHandlers!.sdkError(res,403,'model_attempt_quote_scope','This Gateway requires the quoted SI Key Responses path');
+        return void res.status(403).json({error:'model-attempt-quote-scope',status:'not-dispatched'});
+      }
+      const wall = Date.now();
+      const quoteNow = Math.max(wall,quoteStartedAt+Math.floor(performance.now()-quoteStartedMono));
+      // Don't let an observed clock regression or stalled clock restore an
+      // expired tariff in this running process. Restart assumes a trusted clock.
+      const quote = wall < lastQuoteWall || wall < terms.validFrom
+        ? 'unavailable' : admitOpenAiTextAttempt(terms,maxOutputTokens,quoteNow);
+      lastQuoteWall = Math.max(lastQuoteWall,wall);
+      if (quote === 'over-limit') return sdkHandlers!.sdkError(res,402,'model_attempt_quote_over_limit','Local quote exceeds the single-attempt limit');
+      if (quote !== 'approved') return sdkHandlers!.sdkError(res,503,'model_attempt_quote_unavailable','Current text quote is unavailable');
+    }
     let usage: KeyUsage | undefined;
     if (grant) {
       const wall = Date.now(), mono = performance.now();
@@ -764,11 +787,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     res.once('close', onClose);
     const signal = AbortSignal.any([disconnect.signal, timeout]);
     const began = ctx.tokenUsage ? performance.now() : 0;
-    const options = { maxOutputTokens: current.maxOutputTokens ?? 1024, signal };
+    const options = { maxOutputTokens, signal };
     const outcome = await (streaming
       ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
       : request.provider === 'openai'
-        ? textAdapters.openai.run(request, secret, options)
+        ? textAdapters.openai.run(request, secret, terms ? {...options,quotedStandardText:true} : options)
         : textAdapters[provider].run(request, secret, options)).finally(() => {
       res.off('close', onClose);
       active--;

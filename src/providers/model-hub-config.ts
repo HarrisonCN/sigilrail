@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OpenAiTextAttemptQuoteV1, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 
 export const ModelHubModelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const clientId = z.string().regex(/^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
@@ -26,6 +27,8 @@ export const ModelHubSchema = z.object({
   openaiCompatibleInference: z.literal(true).optional(),
   /** Opt-in to one streaming protocol, never implied by the non-streaming SDK switch. */
   openaiResponsesStreaming: z.literal(true).optional(),
+  /** Operator-supplied single-attempt USD quote gate; not the durable budget ledger. */
+  openaiTextAttemptQuote: OpenAiTextAttemptQuoteV1.optional(),
   universalKeys: z.object({
     file: z.string().max(512).regex(/^\/(?!\/)[^\u0000]+$/),
     storeId: z.uuid(),
@@ -64,6 +67,12 @@ export const ModelHubSchema = z.object({
   }
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });
+  if (hub.openaiTextAttemptQuote &&
+      (!hub.openaiCompatibleInference || !hub.universalKeys || hub.openaiResponsesStreaming ||
+       providers.length !== 1 || hub.openai?.models.length !== 1 || hub.openai.models[0] !== QUOTED_OPENAI_TEXT_MODEL)) {
+    ctx.addIssue({code:'custom', path:['openaiTextAttemptQuote'],
+      message:'Requires the quoted OpenAI snapshot alone, non-streaming SDK inference and SI Key issuance'});
+  }
   const refs = providers.flatMap(([, c]) => c.apiKeyEnv ? [c.apiKeyEnv] : []);
   if (!unique(refs)) ctx.addIssue({ code: 'custom', message: 'Use a distinct credential reference for each provider' });
   const managed = providers.flatMap(([, c]) => c.credentialSource ? [c.credentialSource] : []);

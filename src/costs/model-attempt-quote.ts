@@ -1,0 +1,37 @@
+import { z } from 'zod';
+import { parseModelMoney, quoteTextPrice } from './model-pricing.js';
+
+// This first policy deliberately does not follow a moving model alias.
+export const QUOTED_OPENAI_TEXT_MODEL = 'gpt-5.4-mini-2026-03-17';
+const inputCeiling = 400_000; // entire documented context window, not a local token estimate
+const outputCeiling = 128_000;
+const maxAgeMs = 7 * 24 * 60 * 60_000;
+// Positive exact USD decimal strings; a missing or zero rate must not masquerade as coverage.
+const amount = z.string().regex(/^(?!0(?:\.0{1,9})?$)(?:0|[1-9]\d{0,8})(?:\.\d{1,9})?$/);
+
+export const OpenAiTextAttemptQuoteV1 = z.object({
+  version: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+  validFrom: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+  maximumUsd: amount,
+  ratesUsdPerMillion: z.object({
+    input: amount, cachedInput: amount, cacheWriteInput: amount, output: amount, reasoningOutput: amount,
+  }).strict(),
+}).strict().refine(terms => terms.expiresAt > terms.validFrom && terms.expiresAt - terms.validFrom <= maxAgeMs, {
+  path: ['expiresAt'], message: 'A quote tariff must have a positive validity window of at most seven days',
+});
+export type OpenAiTextAttemptQuoteTerms = z.infer<typeof OpenAiTextAttemptQuoteV1>;
+
+export function admitOpenAiTextAttempt(terms: OpenAiTextAttemptQuoteTerms, maxOutputTokens: number, now: number):
+  'approved' | 'over-limit' | 'unavailable' {
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 16 || maxOutputTokens > outputCeiling) return 'unavailable';
+  const target = { provider:'openai', model:QUOTED_OPENAI_TEXT_MODEL, currency:'USD' };
+  const quote = quoteTextPrice({
+    ...target, kind:'flat-text-token-v1', source:{kind:'administrator'}, version:terms.version,
+    validFrom:terms.validFrom, expiresAt:terms.expiresAt, rates:terms.ratesUsdPerMillion,
+  }, target, {inputTokens:inputCeiling,outputTokens:maxOutputTokens}, now);
+  if (!quote) return 'unavailable';
+  try {
+    return quote.maximum > parseModelMoney(terms.maximumUsd) ? 'over-limit' : 'approved';
+  } catch { return 'unavailable'; }
+}

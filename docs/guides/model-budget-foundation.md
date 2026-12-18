@@ -1,9 +1,9 @@
 # Model Hub budget foundation
 
-**Status: component-verified, not enabled by Gateway.** No new Gateway setting,
-API endpoint, Dashboard toggle, or provider call is enabled by these modules.
-The existing tool CostLedger and Token Intelligence routes keep their current
-behavior. Do not treat either telemetry or this local ledger as an upstream bill.
+**Status:** The durable Model Budget Store is component-verified, not wired to
+Gateway dispatch. The separate opt-in check below enforces only a single-attempt
+local quote on a restricted text path. Tool CostLedger and Token Intelligence
+keep their existing behavior. Do not treat a quote or telemetry as an upstream bill.
 
 ## Gateway preview boundary
 
@@ -15,10 +15,44 @@ Starting with tool costs configured makes Model Hub unavailable, not
 monetarily capped. Reloadable quota, billing and realtime-budget controls
 also block the preview while configured.
 
-SI keys currently limit request rate and concurrency, not spend. A successful
+SI keys currently limit request rate and concurrency, not cumulative spend. A successful
 SDK response returns the requested alias, not proof of the billed model.
 Unverified model identities and unavailable prices remain unknown in usage
 reports. See `test/model-budget-runtime-boundary.test.ts`.
+
+## Experimental single-attempt quote check
+
+Set `modelHub.openaiTextAttemptQuote` explicitly to reject requests before
+upstream dispatch when a conservative local USD quote is above a per-attempt
+maximum. Without the setting, the existing preview behavior is unchanged.
+When enabled, this Gateway accepts only an authorized SI Key's stateless
+single-input text request to `POST /v1/responses` for the
+[`gpt-5.4-mini-2026-03-17` snapshot](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+on the Model Hub. No streaming, instructions, conversation state, tools,
+ordinary Gateway credentials, native Model Hub calls, or Chat Completions
+can use that Hub's inference path. Configure only that model, SDK inference,
+and SI Key issuance. Model Hub configuration changes require a restart.
+
+The setting takes `version`, `validFrom` and `expiresAt` (UTC Unix
+milliseconds, at most seven days apart), `maximumUsd`, and
+`ratesUsdPerMillion` with `input`, `cachedInput`, `cacheWriteInput`, `output`,
+and `reasoningOutput`. All amounts are positive decimal strings. The
+operator must provision ceilings for **all** applicable account token rates,
+covering every billed class. No prices are built in or automatically verified.
+The quote uses the snapshot's entire documented input context window rather
+than an optimistic tokenizer estimate. The bounded output parameter, explicit
+standard tier and disabled truncation are sent to the
+[Responses endpoint](https://developers.openai.com/api/reference/resources/responses/methods/create).
+Unknown or expired terms fail closed. A trusted host clock is still required
+on restart; the running process will not revive an expired tariff based on an
+observed clock regression or stalled clock.
+
+The gateway enforces the local quote under the operator's contract, not the
+supplier's billed amount. A rate assumption can still be wrong. This check
+does **not** reserve or settle funds, prove a final provider charge, enforce
+TPM or daily/lifetime spend, or provide whole-store rollback resistance.
+Controlled loopback tests assert actual dispatch/no-dispatch behavior and
+request settings; they do not prove paid-account pricing or acceptance.
 
 ## Exact prices and quotation
 
