@@ -695,6 +695,7 @@ tbody tr:hover { background: var(--surface-2); }
           <button type="button" class="btn sm" id="mdContinue" data-i18n="mdContinue" aria-describedby="mdSummary" aria-controls="mdRows" disabled hidden>Continue sync</button>
         </div>
         <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
+        <p id="mdAuthzState" class="mh-state muted" role="status" aria-live="polite" tabindex="-1" hidden></p>
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
         <small id="mdBudgetHint" class="muted" hidden data-i18n="mdBudgetHint">Prices are unknown here; there is no spending cap.</small>
@@ -1327,6 +1328,11 @@ const I18N = {
     mdUnchecked: 'No current observation. Refresh from the provider to verify metadata access.',
     mdManual: 'Manual catalog for this connection. The provider was not contacted.',
     mdConfigured: 'Configured for the Gateway', mdDiscoveredOnly: 'Discovered only, not authorized by the Gateway',
+    mdAuthzReview: 'Review authorization', mdAuthzLabel: 'Review authorization for {model}',
+    mdAuthzChecking: 'Checking the current catalog for {model}…',
+    mdAuthzApproval: '{model} is listed. Deployment approval is still required. No permission was granted and provider access is unknown.',
+    mdAuthzStale: 'The catalog or connection changed. Verify the connection again before reviewing authorization.',
+    mdAuthzUnavailable: 'Could not review authorization for {model}. No permissions changed.',
     mdGrantHelp: 'Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.',
     mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
@@ -1626,6 +1632,11 @@ const I18N = {
     mdUnchecked: '没有当前目录记录，请刷新以验证供应商目录访问权限。',
     mdManual: '此连接使用手动配置的目录，未联系供应商。',
     mdConfigured: '已在网关配置', mdDiscoveredOnly: '仅发现，未获网关授权',
+    mdAuthzReview: '审查授权', mdAuthzLabel: '审查 {model} 的授权',
+    mdAuthzChecking: '正在检查 {model} 的当前目录…',
+    mdAuthzApproval: '目录列出了 {model}，仍需部署方明确批准。未授予权限，供应商调用权限未知。',
+    mdAuthzStale: '目录或连接已变化。请重新验证连接，再审查授权。',
+    mdAuthzUnavailable: '无法审查 {model} 的授权。未更改权限。',
     mdGrantHelp: '最多选择 16 个网关已配置的模型。签发时会再次校验当前权限。此处价格未知，未设置消费上限。',
     mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
@@ -3475,12 +3486,12 @@ window.addEventListener('pagehide', () => { mhLeaveStream(); mhClearCheck(); mhR
 window.addEventListener('pageshow', event => { if (event.persisted && state.view === 'models') { if (mh.dirty) mhLoad(); mcLoad(); } });
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
-const md = {op:null,timer:null,view:null,changed:false,interrupted:false,selected:new Set(),staged:new Map(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const md = {op:null,timer:null,view:null,authPreview:null,changed:false,interrupted:false,selected:new Set(),staged:new Map(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
 const mdPageSize = 12;
 const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function mdReset(clearStaged = true) {
   md.op?.abort(); clearTimeout(md.timer);
-  Object.assign(md,{op:null,timer:null,view:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
+  Object.assign(md,{op:null,timer:null,view:null,authPreview:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
   md.selected.clear(); md.interrupted = false;
   if (clearStaged) md.staged.clear();
   $('#mdSearch').value = '';
@@ -3567,6 +3578,10 @@ function mdRender() {
     (md.loaded && !md.rows.length && view.complete !== false ? ' ' + t('mdNoMatches') : '') +
     (md.interrupted ? ' ' + t('mdSyncFailed') : '') +
     (!blocked && md.loaded && !view?.id ? ' ' + t('mdUnpinned') : '');
+  const authPreview = md.authPreview;
+  const authState = $('#mdAuthzState');
+  authState.hidden = !authPreview || authPreview.view!==view || !mdCurrent(view,md.op);
+  authState.textContent = authState.hidden ? '' : t(authPreview.message,{model:authPreview.model});
   const rows = md.rows.map(row => {
     const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
     model.textContent = row.id;
@@ -3588,7 +3603,19 @@ function mdRender() {
       });
       const index = md.rows.filter(candidate => candidate.configuredForGateway).indexOf(row);
       label.append(choice,' ',model); item.append(label,metadata);
-    } else item.append(model,metadata);
+    } else {
+      item.append(model,metadata);
+      if (view?.canPreviewAuthorization) {
+        const review = document.createElement('button');
+        review.type = 'button'; review.className = 'btn sm';
+        review.textContent = t('mdAuthzReview');
+        review.setAttribute('aria-label',t('mdAuthzLabel',{model:view.slot.provider+'/'+row.id}));
+        review.setAttribute('aria-controls','mdAuthzState');
+        review.disabled = unavailable || !mdCurrent(view);
+        review.addEventListener('click',()=>{ if (review.isConnected && !review.disabled) mdPreviewAuthorization(view,row); });
+        item.append(review);
+      }
+    }
     const capabilities = document.createElement('small');
     capabilities.className = 'muted';
     capabilities.textContent = t(row.configuredForGateway?'mdTextOnly':'mdUnknownCapabilities');
@@ -3640,7 +3667,7 @@ async function mdLoad(refresh, offset, search, resume = null) {
   const timeout = setTimeout(()=>op.abort(),8000);
   clearTimeout(md.timer);
   if (refresh) md.selected.clear();
-  Object.assign(md,{op,timer:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search,interrupted:false});
+  Object.assign(md,{op,timer:null,authPreview:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search,interrupted:false});
   mdRender();
   const current = () => {
     if (md.op !== op) return false;
@@ -3699,14 +3726,15 @@ async function mdLoad(refresh, offset, search, resume = null) {
     const changed = md.selected.size && (!id || id !== md.view?.id || slot !== md.view?.slot ||
       (md.view.until !== null && performance.now() >= md.view.until));
     if (changed || out.status === 'unchecked') md.selected.clear();
-    const view = out.status === 'unchecked' ? null : {id,slot,until,continuation,complete:out.complete,total:out.total};
+    const view = out.status === 'unchecked' ? null : {id,slot,until,continuation,complete:out.complete,total:out.total,
+      canPreviewAuthorization:!!id && out.status==='listed' && out.complete===true && out.canPreviewAuthorization===true};
     const message = out.status === 'manual' ? 'mdManual' : out.status === 'unchecked' ? 'mdUnchecked'
       : out.complete === false ? 'mdPartial' : 'mdListed';
     Object.assign(md,{view,rows,message,offset,next:out.nextOffset,loaded:!!view,changed:!!changed});
     if(until !== null) md.timer=setTimeout(()=>{
       if (md.view !== view || md.op) return;
       md.selected.clear();
-      Object.assign(md,{view:null,rows:[],offset:0,next:null,loaded:false,message:'mdSyncExpired'}); mdRender();
+      Object.assign(md,{view:null,authPreview:null,rows:[],offset:0,next:null,loaded:false,message:'mdSyncExpired'}); mdRender();
     },Math.max(0,until-performance.now()));
   } catch (error) {
     if (!current()) return;
@@ -3744,6 +3772,40 @@ function mdFailure(error, resume = null) {
     md.interrupted = !!resume || error?.body?.complete === false;
   }
   mdRender();
+}
+async function mdPreviewAuthorization(view,row) {
+  const actor = getKey();
+  if (!actor || !mdCurrent(view) || !view.canPreviewAuthorization || row.configuredForGateway ||
+      !md.rows.includes(row) || !mdModelId.test(row.id)) return;
+  const {provider,revision} = view.slot;
+  const op = new AbortController();
+  const timeout = setTimeout(()=>op.abort(),8000);
+  const review = {view,model:provider+'/'+row.id,message:'mdAuthzChecking'};
+  md.op=op; md.authPreview=review; mdRender();
+  const stale = () => { mdReset(); md.message='mdAuthzStale'; mdRender(); };
+  try {
+    const out = await api('/ai/models/authorization-preview',{method:'POST',redirect:'error',signal:op.signal,
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({selections:[{provider,revision,viewId:view.id,models:[row.id]}]})});
+    if (md.op!==op) return;
+    if (actor!==getKey()) { mcReset(); return; }
+    if (!mdCurrent(view,op)) { stale(); return; }
+    const finding = Array.isArray(out?.models) && out.models.length===1 ? out.models[0] : null;
+    review.message = !op.signal.aborted && out?.mode==='preview-only' && out.authorizationChanged===false &&
+      finding?.provider===provider && finding.id===row.id && finding.deploymentPolicy==='approval-required' &&
+      finding.providerEntitlement==='unknown' ? 'mdAuthzApproval' : 'mdAuthzUnavailable';
+  } catch (error) {
+    if (md.op!==op) return;
+    if (actor!==getKey() || [401,403].includes(error?.status)) { mcReset(); return; }
+    if (!mdCurrent(view,op) || error?.status===409) { stale(); return; }
+    review.message='mdAuthzUnavailable';
+  } finally {
+    clearTimeout(timeout);
+    if (md.op===op) {
+      md.op=null; mdRender();
+      if (document.activeElement===document.body && !$('#mdAuthzState').hidden) $('#mdAuthzState').focus();
+    }
+  }
 }
 $('#mdStage').addEventListener('click',()=>{
   const view = md.view;

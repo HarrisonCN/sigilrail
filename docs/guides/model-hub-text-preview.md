@@ -496,6 +496,19 @@ issuer** checks the whole selection together before asking you to sign in as
 the issuer. A failed check clears the selection; no aliases from it are carried
 over. You can still use **Continue to SI Key** for a single provider.
 This local read cannot detect later changes or make issuance atomic with it.
+
+For a **discovered-only** model, **Review authorization** reads a separate,
+manager-only preview at `POST /api/v1/ai/models/authorization-preview` using
+the same input shape and limits. It requires a complete current provider list
+and a view pinned to the current manager credential, connection revision and
+Gateway generation. Unlike the SI Key selection check, the preview can
+describe a listed model that is not configured. It reports either `configured`
+or `approval-required`, with provider entitlement `unknown`; none of these
+states authorizes calls. Stale, partial, manual, or nonmatching views fail
+closed. The preview sends no provider request, does not update configuration
+or mint a key, and returns no approval or grant token. A separate deployment
+policy decision is still required.
+
 Discovered-only models cannot be granted here. Provider credential managers
 cannot call models under this Preview policy. Use **Sign in as key issuer** to
 authenticate with a separate Gateway identity permitted to issue keys and call
