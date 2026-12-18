@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added optional [independently pinned Provider Vault checkpoints](docs/guides/model-hub-text-preview.md#optional-external-pin-for-an-immutable-credential-checkpoint). In pinned mode, the Gateway serves only the exact operator-approved snapshot and refuses Vault writes; this is not online or SI Key rollback protection.
+
 - Added an optional [deployment-wide lifetime token reservation limit](docs/guides/model-budget-foundation.md#optional-durable-lifetime-allowance-for-local-quotes) to the pinned OpenAI SI Key text path. The limit reserves the request ceiling alongside the USD quote before dispatch; it is not observed usage or TPM.
 
 - Added a default-off [OpenAI Responses stream preview](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental) for authorized local single-turn text with bounded events, backpressure and per-attempt usage observations.

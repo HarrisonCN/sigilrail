@@ -2854,6 +2854,10 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 1000000
+                },
+                "checkpointPinEnv": {
+                  "type": "string",
+                  "pattern": "^SIGILRAIL_VAULT_PIN_[A-Z][A-Z0-9_]{0,63}$"
                 }
               },
               "required": [

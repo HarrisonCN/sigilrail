@@ -3,13 +3,13 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "c7ae52ca84ee72f10d88932de0ffc37927b1367de7a780d11aeb07d962f0bd76"
+    "sha256": "49a402bd16e93d149d6b4db6bbfab56aac817fd2800d78c89b4d2a62051fef94"
   },
   "summary": {
-    "schemaPropertyOccurrences": 417,
-    "uniqueSchemaPropertyPaths": 395,
+    "schemaPropertyOccurrences": 418,
+    "uniqueSchemaPropertyPaths": 396,
     "schemaReviewedPropertyPaths": 8,
-    "schemaUnreviewedPropertyPaths": 387,
+    "schemaUnreviewedPropertyPaths": 388,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
@@ -347,6 +347,7 @@
     {"path":"modelHub.credentialManagement.managerClientIds[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/0/properties/managerClientIds/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement.mode","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/0/properties/mode","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/1","role":"variant","requiredAtParent":null,"types":["object"],"default":"not-declared-here"},
+    {"path":"modelHub.credentialManagement.checkpointPinEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/1/properties/checkpointPinEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement.file","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/1/properties/file","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement.keyId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/1/properties/keyId","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.credentialManagement.keyVersion","module":"modelHub","schemaPointer":"/properties/modelHub/properties/credentialManagement/oneOf/1/properties/keyVersion","role":"property","requiredAtParent":true,"types":["integer"],"default":"not-declared-here"},

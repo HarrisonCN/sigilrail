@@ -121,6 +121,26 @@ program.command('init-model-hub-vault')
     }
   });
 
+program.command('inspect-model-hub-vault-pin')
+  .description('Read the exact pin for a verified private Model Hub credential snapshot; does not initialize or change credential records')
+  .requiredOption('-c, --config <path>', 'Path to the encrypted-local Model Hub configuration')
+  .action(async ({config}: {config:string}) => {
+    try {
+      const cfg = await loadConfig(config);
+      if (!cfg.modelHub) throw new Error();
+      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub.js');
+      assertModelHubSecretIsolation(cfg);
+      const { EncryptedModelHubCredentials } = await import('./secrets/model-hub-vault.js');
+      const store = await EncryptedModelHubCredentials.open(cfg.modelHub);
+      try { console.log(store.checkpointPin()); }
+      finally { store.clear(); }
+    } catch (error) {
+      if (error instanceof UnsupportedModelHubStoragePlatform) console.error(error.message);
+      else console.error('Could not inspect a verified Model Hub credential checkpoint; check the configuration and the private store.');
+      process.exitCode = 1;
+    }
+  });
+
 program.command('init-universal-model-keys')
   .description('Initialize a new private Universal Model Key database without overwriting an existing file')
   .requiredOption('-c, --config <path>', 'Path to the Universal Model Key configuration')

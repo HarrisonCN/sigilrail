@@ -301,6 +301,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       }
     }
     if (config.credentialManagement?.mode === 'encrypted-local') {
+      if (config.credentialManagement.checkpointPinEnv !== undefined) {
+        return void res.status(409).json({error:'credential-checkpoint-read-only'});
+      }
       const now = performance.now();
       while (vaultWriteAttempts[0] !== undefined && vaultWriteAttempts[0] <= now - 60_000) vaultWriteAttempts.shift();
       if (vaultWriteAttempts.length >= 12) return void res.set('Retry-After', '60').status(429).json({error:'credential-write-capacity'});

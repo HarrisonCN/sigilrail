@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual, type KeyObject } from 'node:crypto';
 import type { SqliteDatabase } from '../monitor/audit.js';
 import { modelProviderIds, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
@@ -10,6 +10,10 @@ import { EnvProvider } from './index.js';
 const ddl = 'CREATE TABLE vault (provider TEXT PRIMARY KEY, rev TEXT NOT NULL, version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 100000), nonce BLOB NOT NULL CHECK(length(nonce)=12), tag BLOB NOT NULL CHECK(length(tag)=16), body BLOB NOT NULL CHECK(length(body)<=512)) STRICT';
 const integrityDdl = 'CREATE TABLE vault_integrity (id INTEGER PRIMARY KEY CHECK(id=1), seal BLOB NOT NULL CHECK(length(seal)=32)) STRICT';
 const unavailable = () => new Error('Model Hub encrypted credential store unavailable');
+const checkpointPattern = /^[0-9a-f]{64}$/;
+function pinForSeal(seal: Uint8Array): string {
+  return createHash('sha256').update('sigilrail:model-hub:vault-checkpoint:v1\0').update(seal).digest('hex');
+}
 const revisionPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 type Row = { provider: ModelProviderId; rev: string; version: number; nonce: Uint8Array; tag: Uint8Array; body: Uint8Array };
 type Slot = { secret?: string; revision: string; version: number };
@@ -29,6 +33,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     key: KeyObject,
     integrityKey: KeyObject,
     private readonly check: () => void,
+    private readonly expectedPin: string | undefined,
   ) { this.#providers = providers; this.#key = key; this.#integrityKey = integrityKey; }
 
   static async open(hub: ModelHubConfig, initialize = false): Promise<EncryptedModelHubCredentials> {
@@ -39,12 +44,17 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     if (input?.mode !== 'encrypted-local' || !providers.length) throw unavailable();
     // Pin the file and authenticated identity before resolving the root. The
     // config is only a drift check, never the source of live AAD or authority.
-    const {file, storeId, keyId, keyVersion, masterKeyEnv} = input;
+    const {file, storeId, keyId, keyVersion, masterKeyEnv, checkpointPinEnv} = input;
+    if (initialize && checkpointPinEnv !== undefined) throw unavailable();
+    const expectedPin = checkpointPinEnv === undefined ? undefined : process.env[checkpointPinEnv];
+    if (checkpointPinEnv !== undefined && (expectedPin === undefined || !checkpointPattern.test(expectedPin))) throw unavailable();
     const options = Object.freeze({file, storeId, keyId, keyVersion});
     const requireBinding = () => {
       const current = hub.credentialManagement;
       if (current?.mode !== 'encrypted-local' || current.file !== file || current.storeId !== storeId ||
-          current.masterKeyEnv !== masterKeyEnv || current.keyId !== keyId || current.keyVersion !== keyVersion) {
+          current.masterKeyEnv !== masterKeyEnv || current.keyId !== keyId || current.keyVersion !== keyVersion ||
+          current.checkpointPinEnv !== checkpointPinEnv ||
+          (checkpointPinEnv !== undefined && process.env[checkpointPinEnv] !== expectedPin)) {
         throw unavailable();
       }
       let next = 0;
@@ -61,7 +71,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
         const store = new EncryptedModelHubCredentials(options, providers, db, key, integrityKey, () => {
           requireBinding();
           check();
-        });
+        }, expectedPin);
         store.#transaction(() => {
           if (initialize) {
             db.exec(ddl + '; ' + integrityDdl);
@@ -133,10 +143,13 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
     return mac.digest();
   }
 
-  #readAll(): Map<ModelProviderId, Slot> {
+  #readAll(): {slots: Map<ModelProviderId, Slot>; seal: Uint8Array} {
     const rows = this.#rows();
     const recorded = this.db.prepare('SELECT CASE WHEN length(seal)=32 THEN seal END AS seal FROM vault_integrity WHERE id=1').all()[0]?.seal;
     if (!(recorded instanceof Uint8Array) || !timingSafeEqual(recorded, this.#integrity(rows))) throw unavailable();
+    // Commit to the authenticated logical state, not incidental SQLite pages.
+    // The expected value must be provided outside the vault's rollback boundary.
+    if (this.expectedPin !== undefined && pinForSeal(recorded) !== this.expectedPin) throw unavailable();
     const slots = new Map<ModelProviderId, Slot>();
     for (const row of rows) {
       const decipher = createDecipheriv('aes-256-gcm', this.#key!, row.nonce);
@@ -150,7 +163,12 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
         slots.set(row.provider, {revision:row.rev, version:row.version, secret});
       } finally { value.fill(0); }
     }
-    return slots;
+    return {slots, seal:recorded};
+  }
+
+  /** For an offline operator inspection of a fully authenticated checkpoint. */
+  checkpointPin(): string {
+    return this.#transaction(() => pinForSeal(this.#readAll().seal));
   }
 
   #transaction<T>(run: () => T): T {
@@ -171,7 +189,7 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
 
   #slot(provider: ModelProviderId) {
     return this.#transaction(() => {
-      const slot = this.#readAll().get(provider);
+      const slot = this.#readAll().slots.get(provider);
       if (!slot) throw unavailable();
       return slot;
     });
@@ -188,9 +206,10 @@ export class EncryptedModelHubCredentials implements ProviderCredentialStore {
   }
 
   replace(provider: ModelProviderId, expected: string, secret?: string) {
-    if (secret !== undefined && !providerSecretPattern.test(secret)) throw unavailable();
+    // The Gateway cannot publish a replacement into independent pin custody.
+    if (this.expectedPin !== undefined || (secret !== undefined && !providerSecretPattern.test(secret))) throw unavailable();
     return this.#transaction(() => {
-      const old = this.#readAll().get(provider);
+      const old = this.#readAll().slots.get(provider);
       if (!old || old.revision !== expected) return undefined;
       // Retain a new authenticated, empty row on removal; a missing row is not an empty slot.
       if (old.version >= 100000) throw unavailable();
