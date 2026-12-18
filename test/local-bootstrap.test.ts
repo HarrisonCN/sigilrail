@@ -7,7 +7,9 @@ import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig } from '../src/config/loader.js';
 import { modelProviderIds } from '../src/providers/model-hub-config.js';
 import { Gateway } from '../src/gateway/index.js';
-import { beginLocalBootstrap, type LocalBootstrap } from '../src/setup/local-bootstrap.js';
+import { beginLocalBootstrap, beginLocalRelayBootstrap, type LocalBootstrap } from '../src/setup/local-bootstrap.js';
+
+import { relayRootNames } from '../src/setup/local-model-relay.js';
 
 describe.skipIf(process.platform==='win32')('one-time private browser bootstrap',()=>{
   let parent:string, dir:string, setup:LocalBootstrap|undefined, gateway:Gateway|undefined;
@@ -104,6 +106,43 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
     }
     expect((await choose(setup,{modelHubPreview:'skip'})).status).toBe(201);
     expect((await loadConfig(await setup.result)).modelHub).toBeUndefined();
+  });
+
+  it('initializes the exact relay once from two distinct local-owner verifiers without contacting a provider',async()=>{
+    for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,randomBytes(32).toString('base64url'));
+    const issuer=hashApiKey('sr-local-'+randomBytes(32).toString('base64url'));
+    await expect(beginLocalRelayBootstrap(dir,['openai/<bad>'])).rejects.toThrow('1–16 distinct');
+    setup=await beginLocalRelayBootstrap(dir,['gemini/model-one','openai/model-two']);
+    const body=(fields:Record<string,unknown>)=>JSON.stringify({code:setup!.code,managerVerifier:verifier,issuerVerifier:issuer,...fields});
+    const page=await (await fetch(setup.url)).text();
+    expect(page).toContain('<strong id="modelCount">2</strong>');
+    expect(page).not.toContain('openai/model-two');
+    expect(page).not.toContain('gemini/model-one');
+    expect((await post(setup,setup.code,setup.url,body({issuerVerifier:verifier}))).status).toBe(403);
+    expect((await post(setup,setup.code,setup.url,body({model:'other'}))).status).toBe(403);
+    expect(readdirSync(parent)).toEqual([]);
+    const replies=await Promise.allSettled([post(setup,setup.code,setup.url,body({})),post(setup,setup.code,setup.url,body({}))]);
+    expect(replies.filter(r=>r.status==='fulfilled'&&r.value.status===201)).toHaveLength(1);
+    const config=await loadConfig(await setup.result);
+    expect(config.auth?.apiKeys).toEqual([
+      {name:'provider-manager',key:verifier},{name:'model-issuer',key:issuer},
+    ]);
+    expect(config.modelHub?.gemini?.models).toEqual(['model-one']);
+    expect(config.modelHub?.openai?.models).toEqual(['model-two']);
+    expect(readdirSync(dir).sort()).toEqual(['gateway.json','provider-vault.sqlite','si-keys.sqlite']);
+  });
+
+  it('does not open a relay setup without both roots or modify a destination created after start',async()=>{
+    for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,undefined);
+    await expect(beginLocalRelayBootstrap(dir,['openai/model-two'])).rejects.toThrow('separate canonical');
+    for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,randomBytes(32).toString('base64url'));
+    setup=await beginLocalRelayBootstrap(dir,['openai/model-two']);
+    const outcome=setup.result.catch(err=>err as Error);
+    writeFileSync(dir,'retain original content',{mode:0o600});
+    const body=JSON.stringify({code:setup.code,managerVerifier:verifier,issuerVerifier:hashApiKey('other-generated-secret')});
+    expect((await post(setup,setup.code,setup.url,body)).status).toBe(409);
+    expect((await outcome)).toMatchObject({message:expect.stringMatching(/not confirm installation/)});
+    expect(readFileSync(dir,'utf8')).toBe('retain original content');
   });
 
   it.each(modelProviderIds)('accepts a single %s preview with a fixed environment reference, not its value',async provider=>{

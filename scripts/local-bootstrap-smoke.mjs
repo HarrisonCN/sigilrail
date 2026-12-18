@@ -1,7 +1,8 @@
 /** Real Linux PTY, setup CLI, Chromium/Firefox and a fresh Gateway; never print either test credential. */
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,8 +16,8 @@ const shellQuote=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
 const children=[];
 let exposed=false;
 const keyPattern=/sr-local-[A-Za-z0-9_-]{43}/;
-function launch(exe,args) {
-  const child=spawn(exe,args,{cwd:dir,env,stdio:['pipe','pipe','pipe']});
+function launch(exe,args,environment=env) {
+  const child=spawn(exe,args,{cwd:dir,env:environment,stdio:['pipe','pipe','pipe']});
   children.push(child);
   for(const stream of [child.stdout,child.stderr]){
     let tail='';
@@ -159,10 +160,88 @@ async function install(profile) {
   assert(!exposed);
   console.log('Fresh local installation: real CLI terminal proof, browser owner creation, verifier-only storage, Gateway start and Dashboard sign-in.');
 }
+async function installRelay() {
+  const name=process.env.DASHBOARD_SMOKE_BROWSER||'chromium';
+  const data=join(dir,'relay'), config=join(data,'gateway.json');
+  const models=['gemini/gemini-fixture','openai/text-fixture'];
+  const roots={
+    SIGILRAIL_MODEL_VAULT_LOCAL_RELAY:randomBytes(32).toString('base64url'),
+    SIGILRAIL_UNIVERSAL_KEYS_LOCAL_RELAY:randomBytes(32).toString('base64url'),
+  };
+  const relayEnv={...env,...roots};
+  const args=[process.execPath,cli,'setup-model-relay','--browser','--directory',data,'--model',...models];
+  const setup=launch('script',['-qefc',args.map(shellQuote).join(' '),'/dev/null'],relayEnv);
+  const closed=new Promise(resolve=>setup.once('exit',resolve));
+  const {url,code}=await transcript(setup,buffer=>{
+    const url=/Open the local setup page: (http:\/\/127\.0\.0\.1:\d+)/.exec(buffer)?.[1];
+    const code=/One-time terminal code: ([A-Za-z0-9_-]{43})/.exec(buffer)?.[1];
+    return url&&code ? {url,code}:null;
+  });
+  browser=await engine.launch({headless:true,...(executablePath?{executablePath}:{}),
+    ...(name==='chromium'?{args:['--no-sandbox','--disable-dev-shm-usage']}:{}),
+  });
+  const page=await browser.newPage({viewport:{width:393,height:873}});
+  let errors=0;
+  page.on('pageerror',()=>errors++);
+  const requests=[];
+  page.on('request',req=>requests.push(req.url()));
+  await page.goto(url);
+  assert.equal(await page.locator('#modelCount').textContent(),String(models.length));
+  const beforeApproval=await page.content();
+  assert(models.every(id=>!beforeApproval.includes(id)));
+  const secrets=[];
+  for(const role of ['manager','issuer']){
+    const field=page.locator('#'+role+'Key');
+    assert.equal(await field.getAttribute('type'),'password');
+    await page.locator('#'+role+'Reveal').click();
+    assert.equal(await field.getAttribute('type'),'text');
+    secrets.push(await field.inputValue());
+    await page.locator('#'+role+'Reveal').click();
+  }
+  assert(secrets.every(x=>keyPattern.test(x))&&secrets[0]!==secrets[1]);
+  await page.locator('#code').fill(code);
+  for(const check of ['#savedManager','#savedIssuer','#acceptedModels'])await page.locator(check).check();
+  const request=page.waitForRequest(r=>r.method()==='POST'&&r.url()===url+'/setup');
+  await page.locator('#commit').click();
+  const body=(await request).postDataJSON();
+  assert.deepEqual(Object.keys(body).sort(),['code','issuerVerifier','managerVerifier']);
+  assert(body.code===code&&!secrets.some(raw=>JSON.stringify(body).includes(raw)));
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Setup complete.'));
+  assert.equal(await closed,0);
+  assert.equal(await page.locator('#keyArea').count(),0);
+  assert(requests.every(input=>new URL(input).origin===url));
+  const saved=readInstalledConfig(config);
+  for(const marker of [...secrets,...Object.values(roots),code])assert(!saved.includes(marker));
+  assert.deepEqual(readdirSync(data).sort(),['gateway.json','provider-vault.sqlite','si-keys.sqlite']);
+  assert.deepEqual(JSON.parse(saved).auth.apiKeys,[
+    {name:'provider-manager',key:body.managerVerifier},{name:'model-issuer',key:body.issuerVerifier},
+  ]);
+  const gw=launch(process.execPath,[cli,'start','--config',config,'--port','0','--no-watch'],relayEnv);
+  const base=await transcript(gw,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
+  await page.goto(base+'/dashboard');
+  await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTH_REQUIRED');
+  await page.locator('#keyBtn').click();
+  await page.locator('#keyInput').fill(secrets[0]);
+  await Promise.all([page.waitForEvent('load'),page.locator('#keyInput').press('Enter')]);
+  await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTHENTICATED');
+  const api=(path,index)=>fetch(base+path,{headers:{Authorization:'Bearer '+secrets[index]}});
+  assert.equal((await api('/api/v1/ai/credentials',0)).status,200);
+  assert.equal((await api('/api/v1/ai/credentials',1)).status,403);
+  assert.equal((await api('/v1/models',0)).status,403);
+  const allowed=await (await api('/v1/models',1)).json();
+  assert.deepEqual(allowed.data.map(row=>row.id).sort(),[...models].sort());
+  assert.equal(errors,0);
+  await browser.close();browser=undefined;
+  await closeChild(gw);
+  assert(!exposed);
+  console.log('Private relay: real terminal and browser initialized two stores; no raw keys in POST, config or CLI; Gateway enforced manager/issuer role separation.');
+}
+
 try {
   await install('basic');
   await install('skip');
   await install('enable');
+  await installRelay();
 } finally {
   await browser?.close();
   for(const proc of children) await closeChild(proc);

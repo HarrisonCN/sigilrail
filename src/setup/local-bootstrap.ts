@@ -79,10 +79,11 @@ ${preview ? `<fieldset><legend>Model Hub preview / 模型中心预览</legend>
 <p><label><input type="checkbox" required> I saved my Gateway key / 我已保存网关密钥</label></p>
 <button type="submit">Create local administrator / 创建本机管理员</button></form>
 <p id="status" role="status" aria-live="polite"></p></main><script>${script}</script>`;
-const policy = "default-src 'none'; script-src 'sha256-"+digest(script).toString('base64')+
+const scriptPolicy = (source:string) => "default-src 'none'; script-src 'sha256-"+digest(source).toString('base64')+
   "'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const noScript=scriptPolicy('');
 
-function reply(res:ServerResponse,status:number,body:string,type='text/plain; charset=utf-8') {
+function reply(res:ServerResponse,status:number,body:string,type='text/plain; charset=utf-8',policy=noScript) {
   res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Content-Security-Policy':policy,
     'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
     'Cross-Origin-Opener-Policy':'same-origin','Connection':'close'});
@@ -136,7 +137,7 @@ function publishConfig(target:ReturnType<typeof privateDirectory>,verifier:strin
   }
 }
 
-async function parseRequest(req:IncomingMessage,offered:boolean) {
+async function readRequest(req:IncomingMessage) {
   const parts:Buffer[]=[];
   let size=0;
   try {
@@ -145,12 +146,9 @@ async function parseRequest(req:IncomingMessage,offered:boolean) {
       if(size>maxBody) return undefined;
       parts.push(part);
     }
-    const raw=parseSignedJson(Buffer.concat(parts));
-    const p=raw as Record<string,unknown>;
-    if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).length!==(offered?3:2)||
-      (offered && p.modelHubPreview!=='enable' && p.modelHubPreview!=='skip')||
-      typeof p.code!=='string'||!codePattern.test(p.code)||typeof p.verifier!=='string'||!verifierPattern.test(p.verifier)) return undefined;
-    return {code:p.code,verifier:p.verifier,enable:offered && p.modelHubPreview==='enable'};
+    const p=parseSignedJson(Buffer.concat(parts)) as Record<string,unknown>;
+    return p && typeof p==='object' && !Array.isArray(p) && typeof p.code==='string' && codePattern.test(p.code)
+      ? p as Record<string,unknown>&{code:string} : undefined;
   } catch {return undefined;}
 }
 
@@ -160,9 +158,102 @@ export type LocalBootstrap = {url:string; code:string; result:Promise<string>; c
 export async function beginLocalBootstrap(directory:string,modelHubPreview?:string):Promise<LocalBootstrap> {
   const preview=modelHubPreview===undefined ? undefined : previewFor(modelHubPreview);
   const target=privateDirectory(directory);
+  return startSetupSession(page(preview),script,p=>{
+    const {verifier,modelHubPreview}=p;
+    if(Object.keys(p).length!==(preview?3:2) ||
+       (preview && modelHubPreview!=='enable' && modelHubPreview!=='skip') ||
+       typeof verifier!=='string' || !verifierPattern.test(verifier)) return undefined;
+    return ()=>publishConfig(target,verifier,modelHubPreview==='enable'?preview?.config:undefined);
+  });
+}
+
+const relayScript = `
+const form=document.querySelector('form'),submit=document.querySelector('#commit');
+const code=document.querySelector('#code'),status=document.querySelector('#status'),area=document.querySelector('#keyArea');
+const issued=new Map();
+try {
+  for(const name of ['manager','issuer']){
+    const bytes=crypto.getRandomValues(new Uint8Array(32));
+    const key='sr-local-'+btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+    bytes.fill(0);issued.set(name,key);
+    const input=document.querySelector('#'+name+'Key'),reveal=document.querySelector('#'+name+'Reveal');
+    input.value=key;
+    reveal.addEventListener('click',()=>{
+      const visible=input.type==='password';input.type=visible?'text':'password';
+      reveal.textContent=visible?'Hide / 隐藏':'Reveal / 显示';
+      reveal.setAttribute('aria-pressed',String(visible));
+    });
+  }
+  submit.disabled=false;
+} catch {
+  status.textContent='Secure key generation unavailable. Use a current browser on the literal loopback URL. / 无法安全生成密钥，请用新版浏览器打开原始回环地址。';
+}
+const verifier=async key=>'sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key))),x=>x.toString(16).padStart(2,'0')).join('');
+form.addEventListener('submit',async e=>{
+  e.preventDefault();if(submit.disabled)return;
+  submit.disabled=true;
+  const text=code.value;code.value='';
+  status.textContent='Initializing private stores / 正在初始化私有存储';
+  try {
+    const [managerVerifier,issuerVerifier]=await Promise.all([...issued.values()].map(verifier));
+    const r=await fetch('/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code:text,managerVerifier,issuerVerifier}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(6000)});
+    if(r.status===201){
+      status.textContent='Setup complete. Start the Gateway with the same two storage roots. Sign in as manager to save your vendor key, then as issuer to create an SI Key. / 初始化完成。请用相同的两个存储根启动网关。先以管理者身份保存供应商密钥，再切换至签发者创建 SI Key。';
+      for(const field of area.querySelectorAll('input'))field.value='';
+      issued.clear();area.remove();form.remove();
+    } else if(r.status===403) {
+      status.textContent='Setup rejected. Check your one-time code and use the original local page. / 初始化被拒绝，请在原始页面核对一次性代码。';
+      submit.disabled=false;
+    } else status.textContent='Setup stopped. Keep both keys and inspect the original terminal before retrying. / 初始化已停止，请保留两把密钥并检查原终端，不要直接重试。';
+  } catch {
+    status.textContent='The response is unknown. Keep both keys and inspect the original terminal. / 结果未知，请保留两把密钥并检查原终端。';
+  }
+});
+`;
+function relayPage(modelCount:number) {
+  // Before the terminal code is verified, do not disclose the selected model IDs.
+  const roles=[['manager','Provider manager / 供应商凭据管理者'],['issuer','SI Key issuer / SI Key 签发者']];
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigilrail local text relay setup</title><main><h1>Local text relay / 本机模型转发</h1>
+<p>Save both Gateway keys separately. They do not appear in the terminal or configuration and cannot be recovered. / 请分开保存两把网关密钥。终端和配置均不显示原文，遗失后无法找回。</p>
+<div id="keyArea">${roles.map(([id,label])=>`<p><label for="${id}Key">${label}</label><br><input id="${id}Key" type="password" size="19" readonly autocomplete="off">
+<button id="${id}Reveal" type="button" aria-pressed="false">Reveal / 显示</button></p>`).join('')}</div>
+<p><strong id="modelCount">${modelCount}</strong> exact text models were selected in the terminal. Check the original list there. / 请在原终端核对已预选的精确文本模型。</p>
+<p>Setup only creates the local stores. No provider is called and there is no spending cap. Never paste storage roots or provider keys here. / 初始化只建立本机存储，不调用供应商，不设置消费上限。不要在此粘贴存储根或供应商密钥。</p>
+<form autocomplete="off"><p><label for="code">One-time code from the terminal / 终端一次性代码</label><br><input type="password" id="code" maxlength="43" required autocomplete="off"></p>
+<p><label><input id="savedManager" type="checkbox" required> I saved my manager key / 我已保存管理者密钥</label></p>
+<p><label><input id="savedIssuer" type="checkbox" required> I saved my issuer key / 我已保存签发者密钥</label></p>
+<p><label><input id="acceptedModels" type="checkbox" required> Confirm only the models selected in the terminal / 仅确认在终端选定的模型</label></p>
+<button type="submit" id="commit" disabled>Initialize private relay / 初始化私有转发</button></form>
+<p id="status" role="status" aria-live="polite"></p></main><script>${relayScript}</script>`;
+}
+
+export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[]):Promise<LocalBootstrap> {
+  const {prepareLocalModelRelay}=await import('./local-model-relay.js');
+  const aliases=[...exactAliases];
+  const install=prepareLocalModelRelay(directory,aliases);
+  return startSetupSession(relayPage(aliases.length),relayScript,p=>{
+    const {managerVerifier,issuerVerifier}=p;
+    if(Object.keys(p).length!==3 || typeof managerVerifier!=='string' || typeof issuerVerifier!=='string' ||
+       !verifierPattern.test(managerVerifier) || !verifierPattern.test(issuerVerifier) ||
+       managerVerifier===issuerVerifier) return undefined;
+    return ()=>install(managerVerifier,issuerVerifier);
+  });
+}
+
+function setupFailure(res:ServerResponse,error:Error,halt:(error:Error)=>void,status:number,body:string) {
+  if(res.destroyed) { halt(error); return; }
+  res.once('close',()=>halt(error));
+  reply(res,status,body);
+}
+
+async function startSetupSession(html:string,source:string,
+  publication:(input:Record<string,unknown>&{code:string})=>(()=>string|Promise<string>)|undefined):Promise<LocalBootstrap> {
+  const policy=scriptPolicy(source);
   const code=randomBytes(32).toString('base64url'), expected=digest(code);
   const deadline=performance.now()+5*60*seconds;
-  let remaining=5, closed=false, host='';
+  let remaining=5, closed=false, committing=false, host='';
   let finish!: (path:string)=>void, fail!: (error:Error)=>void;
   const result=new Promise<string>((resolve,reject)=>{finish=resolve;fail=reject;});
   let timer:NodeJS.Timeout;
@@ -179,34 +270,34 @@ export async function beginLocalBootstrap(directory:string,modelHubPreview?:stri
     if(req.socket.remoteAddress!=='127.0.0.1'||req.headers.host!==host||!one('host')||
       Object.keys(req.headers).some(key=>key==='forwarded'||key.startsWith('x-forwarded-'))||
       (site!==undefined&&site!=='same-origin'&&site!=='none')) return reply(res,403,'Local setup only.');
-    if(closed||remaining<=0||performance.now()>=deadline) return reply(res,410,'Setup expired.');
-    if(req.method==='GET'&&req.url==='/') return reply(res,200,page(preview),'text/html; charset=utf-8');
+    if(closed||committing||remaining<=0||performance.now()>=deadline) return reply(res,410,'Setup expired.');
+    if(req.method==='GET'&&req.url==='/') return reply(res,200,html,'text/html; charset=utf-8',policy);
     const length=req.headers['content-length'];
     if(req.method!=='POST'||req.url!=='/setup') return reply(res,404,'Not found.');
     if(!one('origin')||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json'||
       req.headers['transfer-encoding']!==undefined||!one('content-length')||typeof length!=='string'||
       !/^\d{1,3}$/.test(length)||Number(length)<1||Number(length)>maxBody)
       return reply(res,403,'Local setup request rejected.');
-    void parseRequest(req,!!preview).then(input=>{
-      if(closed||remaining<=0||performance.now()>=deadline||res.destroyed) return reply(res,410,'Setup expired.');
-      if(!input||!timingSafeEqual(digest(input.code),expected)){
-        if(--remaining>0) return reply(res,403,'Incorrect code.');
-        res.once('close',()=>halt(new Error('Setup code attempts exhausted. Restart setup from your local terminal.')));
-        return reply(res,429,'Setup locked.');
+    void readRequest(req).then(async input=>{
+      if(res.destroyed)return;
+      if(closed||committing||remaining<=0||performance.now()>=deadline) return reply(res,410,'Setup expired.');
+      const publish=input && timingSafeEqual(digest(input.code),expected) ? publication(input) : undefined;
+      if(!publish){
+        if(--remaining>0) return reply(res,403,'Incorrect code or invalid setup request.');
+        return setupFailure(res,new Error('Setup code attempts exhausted. Restart setup from your local terminal.'),halt,429,'Setup locked.');
       }
-      // No await from currentness check through exclusive publication. A racing
-      // request cannot cause duplicate provisioning or overwrite an administrator.
+      // Consume the one-time authorization before any asynchronous installation.
+      // No new request or timer can restart provisioning once publication begins.
+      committing=true;expected.fill(0);clearTimeout(timer);
       let path:string;
-      try {path=publishConfig(target,input.verifier,input.enable?preview?.config:undefined);}
+      try {path=await publish();}
       catch {
-        remaining=0;
-        res.once('close',()=>halt(new Error('Setup could not confirm installation. Inspect existing state; do not overwrite it.')));
-        reply(res,409,'Setup stopped.');
+        setupFailure(res,new Error('Setup could not confirm installation. Inspect existing state; do not overwrite it.'),halt,409,'Setup stopped.');
         return;
       }
-      // Commit precedes the response. Even if the client loses the response,
-      // the original browser owner already has the matching Gateway key.
-      reply(res,201,'Setup complete.');
+      // Disk commit precedes the response. The original owner already has the
+      // raw credentials if the browser disconnects during publication.
+      if(!res.destroyed)reply(res,201,'Setup complete.');
       halt(undefined,path);
     });
   });
@@ -224,5 +315,5 @@ export async function beginLocalBootstrap(directory:string,modelHubPreview?:stri
   });
   server.on('error',()=>halt(new Error('Local setup listener failed.')));
   timer=setTimeout(()=>halt(new Error('Local setup expired. Restart it from your local terminal.')),5*60*seconds);
-  return {url:'http://'+host,code,result,cancel:()=>halt(new Error('Local setup cancelled.'))};
+  return {url:'http://'+host,code,result,cancel:()=>{if(!committing)halt(new Error('Local setup cancelled.'));}};
 }

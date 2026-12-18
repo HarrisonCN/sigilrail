@@ -76,7 +76,8 @@ program.command('setup-model-relay')
   .description('Prepare a new private POSIX provider vault and SI Key relay for up to 16 exact local text aliases')
   .requiredOption('--directory <path>', 'New private setup directory; never overwrites existing data')
   .requiredOption('--model <provider/model...>', 'One or more exact text aliases; never put API keys in command arguments')
-  .action(async ({directory,model}: {directory:string;model:string[]})=>{
+  .option('--browser', 'Use the one-time local browser page to save two separate Gateway credentials instead of printing them')
+  .action(async ({directory,model,browser}: {directory:string;model:string[];browser?:boolean})=>{
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('Model relay setup requires an interactive, private terminal.');
       process.exitCode=1;return;
@@ -86,12 +87,20 @@ program.command('setup-model-relay')
       process.exitCode=1;return;
     }
     try {
-      const {provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
-      const result=await provisionLocalModelRelay(directory,model);
-      console.log('Private local relay configuration: '+JSON.stringify(result.configPath));
-      console.log('Save these two Gateway credentials separately now. They cannot be recovered from configuration.');
-      console.log('Provider manager: '+result.managerKey);
-      console.log('SI Key issuer: '+result.issuerKey);
+      if (browser) {
+        const {beginLocalRelayBootstrap}=await import('./setup/local-bootstrap.js');
+        const setup=await beginLocalRelayBootstrap(directory,model);
+        console.log('Open the local setup page: '+setup.url);
+        console.log('One-time terminal code: '+setup.code);
+        console.log('Private local relay configuration: '+JSON.stringify(await setup.result));
+      } else {
+        const {provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
+        const result=await provisionLocalModelRelay(directory,model);
+        console.log('Private local relay configuration: '+JSON.stringify(result.configPath));
+        console.log('Save these two Gateway credentials separately now. They cannot be recovered from configuration.');
+        console.log('Provider manager: '+result.managerKey);
+        console.log('SI Key issuer: '+result.issuerKey);
+      }
       console.log('Start with sigilrail start --config <configuration path above> and the same two store roots.');
       console.log('Open http://127.0.0.1:4000/dashboard. Sign in as provider manager to save your vendor key.');
       console.log('Then sign in as SI Key issuer to mint a scoped key and send an optional test; provider calls may be charged.');
