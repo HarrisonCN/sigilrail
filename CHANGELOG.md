@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a [manager-only authorization preview](docs/guides/model-hub-text-preview.md#provider-model-discovery) for discovered models. It explains when deployment approval is still required without changing the model allowlist or contacting the provider.
+
 - Added optional [deployment-held SI Key authorization epochs](docs/guides/universal-model-keys.md#optional-deployment-held-authorization-epoch). A stale database from a retired epoch cannot reactivate keys while the current external epoch is retained. Current-epoch pause and revocation remain available.
 
 - Added optional [independently pinned Provider Vault checkpoints](docs/guides/model-hub-text-preview.md#optional-external-pin-for-an-immutable-credential-checkpoint). In pinned mode, the Gateway serves only the exact operator-approved snapshot and refuses Vault writes; this is not online or SI Key rollback protection.

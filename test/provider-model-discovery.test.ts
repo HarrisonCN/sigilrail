@@ -573,6 +573,11 @@ describe('bounded provider sync', () => {
       expect(page).toMatchObject({status:'listed',complete:false,total:4,continuationId:expect.any(String)});
       expect(JSON.stringify(page)).not.toContain('opaque');
       expect(page.continuationId).not.toBe(page.catalogViewId);
+      const authorizationReview = (viewId:string,models:string[],actor?:string,path='authorization-preview') =>
+        realFetch(f.base+'/models/'+path,{method:'POST',headers:headers(actor),
+          body:JSON.stringify({selections:[{provider,models,revision:f.revision,viewId}]})});
+      expect(page).not.toHaveProperty('canPreviewAuthorization');
+      expect((await authorizationReview(page.catalogViewId,['item-1'])).status).toBe(409);
       const first = page.continuationId;
       expect((await f.request(first,secondManager)).status).toBe(409);
       expect((await f.request(first,'model-caller-fixture')).status).toBe(403);
@@ -595,7 +600,18 @@ describe('bounded provider sync', () => {
       // Advance the monotonic clock, not the production budget or cache configuration.
       vi.spyOn(performance,'now').mockImplementation(()=>now()+61_000);
       const done = await (await f.request(next.continuationId)).json();
-      expect(done).toMatchObject({status:'listed',complete:true,total:7});
+      expect(done).toMatchObject({status:'listed',complete:true,total:7,canPreviewAuthorization:true});
+      const review = await authorizationReview(done.catalogViewId,['item-1','item-7']);
+      expect(review.status).toBe(200);
+      expect(review.headers.get('cache-control')).toBe('no-store');
+      expect(await review.json()).toEqual({mode:'preview-only',authorizationChanged:false,models:[
+        {provider,id:'item-1',deploymentPolicy:'configured',providerEntitlement:'unknown'},
+        {provider,id:'item-7',deploymentPolicy:'approval-required',providerEntitlement:'unknown'},
+      ]});
+      expect((await authorizationReview(done.catalogViewId,['item-1','missing-from-catalog'])).status).toBe(409);
+      expect((await authorizationReview(done.catalogViewId,['item-7'],'model-caller-fixture')).status).toBe(403);
+      expect((await authorizationReview(done.catalogViewId,['item-7'],secondManager)).status).toBe(409);
+      expect((await authorizationReview(done.catalogViewId,['item-7'],undefined,'selection-check')).status).toBe(409);
       expect(done).not.toHaveProperty('continuationId');
       expect(done.expiresInMs).toBeLessThanOrEqual(59_000);
       const metadata = (id: string) => done.models.find((m:{id:string})=>m.id===id)?.providerMetadata;
@@ -618,6 +634,7 @@ describe('bounded provider sync', () => {
       const rechecked = await (await f.request(undefined,undefined,f.revision,'GET')).json();
       expect(rechecked).toMatchObject({status:'listed',complete:true,total:7});
       expect(rechecked.catalogViewId).not.toBe(done.catalogViewId);
+      expect((await authorizationReview(done.catalogViewId,['item-7'])).status).toBe(409);
       expect(f.count()).toBe(7);
     } finally { await f.close(); }
   });

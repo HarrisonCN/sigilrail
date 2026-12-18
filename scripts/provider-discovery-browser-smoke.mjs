@@ -86,8 +86,19 @@ try {
   assert(await page.getByRole('checkbox',{name:'registered-model',exact:true}).isDisabled());
   assert(await page.locator('#mdCallerSignIn').isVisible());
   assert.deepEqual(calls,[true]);
+  const review = page.getByRole('button',{name:'Review authorization for deepseek/discovered-model',exact:true});
+  const [preview] = await Promise.all([page.waitForResponse(r=>r.url()===base+'/api/v1/ai/models/authorization-preview'),
+    review.click()]);
+  assert.equal(preview.status(),200);
+  assert.deepEqual(await preview.json(),{mode:'preview-only',authorizationChanged:false,models:[
+    {provider:'deepseek',id:'discovered-model',deploymentPolicy:'approval-required',providerEntitlement:'unknown'},
+  ]});
+  await page.locator('#mdAuthzState').filter({hasText:'Deployment approval is still required. No permission was granted'}).waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:'discovered-model',exact:true}).count(),0);
+  assert.deepEqual(calls,[true]);
   await page.locator('#mdNext').click();
   await page.getByText('extra-model-14',{exact:true}).waitFor();
+  assert(await page.locator('#mdAuthzState').isHidden());
   await page.locator('#mdSearch').fill('discovered');
   await page.locator('#mdSearch').press('Enter');
   await page.waitForFunction(()=>document.querySelectorAll('#mdRows li').length===1 && document.querySelector('#mdRows')?.textContent?.includes('discovered-model'));

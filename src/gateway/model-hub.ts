@@ -489,12 +489,13 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   // Non-authorizing continuity hint for revision-pinned manager pages only.
   // settings() produces fresh parsed values, so key the weak cache by the
   // actual Gateway config and the retained snapshot (or raw manual slot).
-  type InventoryView = { provider:ModelProviderId; revision:string; generation:number; id:string };
+  type InventoryView = { provider:ModelProviderId; revision:string; generation:number; verifier:string; id:string };
   const inventoryViews = new WeakMap<GatewayConfig,Map<string,WeakMap<object,InventoryView>>>();
   const inventoryViewId = (req:Request, selected:DiscoverySelection, snapshot?:DiscoverySnapshot, create = true) => {
     const {provider, inventory, expected} = selected;
     const manager = (req as AuthedRequest).clientId;
-    if (!inventory || !manager || expected === undefined) return undefined;
+    const verifier = manager ? issuerVerifier(manager) : undefined;
+    if (!inventory || !manager || !verifier || expected === undefined) return undefined;
     const config = ctx.config();
     const source = hasModelDiscovery(provider) ? snapshot : config.modelHub?.[provider];
     if (!source) return undefined;
@@ -512,10 +513,11 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     // Catalog changes can publish a new generation without replacing the config object.
     const generation = ctx.generation();
     const current = views.get(source);
-    if (current?.provider === provider && current.revision === expected && current.generation === generation) return current.id;
+    if (current?.provider === provider && current.revision === expected && current.generation === generation &&
+        current.verifier === verifier) return current.id;
     if (!create) return undefined;
     const id = randomUUID();
-    views.set(source, {provider, revision:expected, generation, id});
+    views.set(source, {provider, revision:expected, generation, verifier, id});
     return id;
   };
   const renderDiscovery = (req: Request, res: Response, selected: DiscoverySelection, snapshot?: DiscoverySnapshot) => {
@@ -529,13 +531,15 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       ? ids.filter(id => id.toLowerCase().includes(page.search!.toLowerCase())) : ids;
     const visible = page ? matched.slice(page.offset, page.offset + page.limit) : matched;
     if (selected.expected !== undefined) res.vary(revisionHeader);
+    const viewId = selected.expected === undefined ? undefined : inventoryViewId(req, selected, snapshot);
     const step = snapshot?.continuation;
     const mayContinue = step && selected.expected !== undefined &&
       step.owner === (req as AuthedRequest).clientId && issuerVerifier(step.owner) === step.verifier;
     res.json({
       provider, status, checkedAt: snapshot?.checkedAt ?? null,
       ...(mayContinue ? {continuationId:step.id} : {}),
-      ...(selected.expected !== undefined ? { slotRevisionMatched: true, catalogViewId: inventoryViewId(req, selected, snapshot) } : {}),
+      ...(selected.expected !== undefined ? { slotRevisionMatched: true, catalogViewId:viewId } : {}),
+      ...(viewId && snapshot?.complete ? { canPreviewAuthorization:true } : {}),
       // Preserve the original OpenAI caller contract.
       ...((provider !== 'openai' || inventory) ? { complete: snapshot?.complete ?? null } : {}),
       models: visible.map(id => ({
@@ -558,8 +562,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     provider:z.enum(modelProviderIds), revision:expectedRevision, viewId:z.uuid(),
     models:z.array(ModelHubModelIdSchema).min(1).max(16),
   }).strict()).min(1).max(modelProviderIds.length) }).strict();
-  router.post('/models/selection-check', enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
-    ctx.authenticate, managerAccess, (req,res) => {
+  const reviewSelection = (kind:'existing-draft'|'authorization-preview'):RequestHandler => (req,res) => {
       const result = selectionCheck.safeParse(req.body);
       if (Object.keys(req.query).length || !result.success) {
         return void res.status(400).json({error:'invalid-model-selection'});
@@ -574,6 +577,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       if (!cfg) return void res.status(404).json({error:'model-hub-unavailable'});
       const now = performance.now();
       let until = Infinity;
+      const modelsToReview: Array<{provider:ModelProviderId; id:string; deploymentPolicy:'configured'|'approval-required';
+        providerEntitlement:'unknown'}> = [];
       // One synchronous observation of all views; no awaited I/O, refresh,
       // permission write, or inference. The issuer later checks current scope.
       try {
@@ -586,17 +591,31 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
           const dynamic = hasModelDiscovery(provider);
           const snapshot = dynamic ? currentDiscovery(provider,current.binding,now) : undefined;
           if (snapshot) until = Math.min(until,snapshot.expiresAt);
-          if ((dynamic && !snapshot) || inventoryViewId(req,selected,snapshot,false)!==viewId ||
-              models.some(id=>!connection.models.includes(id) || (snapshot && !snapshot.models.includes(id)))) {
-            return changedSlot(res);
+          if ((dynamic && !snapshot) || inventoryViewId(req,selected,snapshot,false)!==viewId) return changedSlot(res);
+          if (kind==='existing-draft') {
+            if (models.some(id=>!connection.models.includes(id) || (snapshot && !snapshot.models.includes(id)))) {
+              return changedSlot(res);
+            }
+          } else {
+            // A complete, pinned provider view is evidence of listing only.
+            // Never hand the caller a grant or reuse the pre-existing SI Key eligibility check.
+            if (!snapshot?.complete || models.some(id=>!snapshot.models.includes(id))) return changedSlot(res);
+            for (const id of models) modelsToReview.push({provider,id,
+              deploymentPolicy:connection.models.includes(id) ? 'configured' : 'approval-required',
+              providerEntitlement:'unknown'});
           }
         }
       } catch {
         return void res.status(503).json({error:'credential-store-unavailable'});
       }
       if (performance.now() >= until) return changedSlot(res);
-      res.json({current:true});
-    });
+      if (kind==='existing-draft') return void res.json({current:true});
+      res.set('Cache-Control','no-store').json({mode:'preview-only',authorizationChanged:false,models:modelsToReview});
+    };
+  const selectionReview = [enabled, ctx.authenticate, managerAccess, rate, ctx.admit, readManagement,
+    ctx.authenticate, managerAccess];
+  router.post('/models/selection-check', ...selectionReview, reviewSelection('existing-draft'));
+  router.post('/models/authorization-preview', ...selectionReview, reviewSelection('authorization-preview'));
   const failedDiscovery = (res:Response, reason:CatalogRejection, legacy=false, partial=false) => {
     res.status(reason === 'deadline-exceeded' ? 504 : 502)
       .json({ error:'provider-discovery-unavailable', ...(!legacy ? {reason} : {}), ...(partial ? {complete:false} : {}) });
