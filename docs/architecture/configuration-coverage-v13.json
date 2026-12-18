@@ -3,13 +3,13 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "49a402bd16e93d149d6b4db6bbfab56aac817fd2800d78c89b4d2a62051fef94"
+    "sha256": "9b2e4235a23fa03adaada4ba5f05d070d475c3b1b3854baec59a767e9309f030"
   },
   "summary": {
-    "schemaPropertyOccurrences": 418,
-    "uniqueSchemaPropertyPaths": 396,
+    "schemaPropertyOccurrences": 419,
+    "uniqueSchemaPropertyPaths": 397,
     "schemaReviewedPropertyPaths": 8,
-    "schemaUnreviewedPropertyPaths": 388,
+    "schemaUnreviewedPropertyPaths": 389,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
@@ -427,6 +427,7 @@
     {"path":"modelHub.qwen.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwen/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.qwen.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwen/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here","classification":"deployment-owned","reason":"Feature Control reports state; this setting provisions the issuer store. Key lifecycle is a distinct admin operation.","scopes":"This row describes enabling the issuer feature, not whether keys can be managed.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
+    {"path":"modelHub.universalKeys.authorizationEpochEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/authorizationEpochEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.file","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/file","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.integrityKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/integrityKeyEnv","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.issuerClientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/issuerClientIds","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},

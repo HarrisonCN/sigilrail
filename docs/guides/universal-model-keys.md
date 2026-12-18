@@ -178,7 +178,7 @@ provider.
 - SHA-256 verifiers are irreversible; the high entropy prevents offline search.
   A separately provisioned HMAC authenticates the bounded SQLite snapshot and
   parent binding. The file has a single private POSIX writer and durable local
-  transactions. The implementation detects alteration, not restoration of a
+  transactions. In default mode it detects alteration, not restoration of a
   whole previously valid snapshot with the same integrity key. Do not restore
   old SQLite snapshots into service; reinitialize under separate custody and
   reissue keys after an uncertain restore.
@@ -201,6 +201,31 @@ provider.
   that issuance count; rotating starts a separate history for the new ID.
   SQLite observations can survive a restart, in-memory ones cannot.
   Filtered counts can be incomplete or unavailable and are not an invoice.
+
+### Optional deployment-held authorization epoch
+
+Set `modelHub.universalKeys.authorizationEpochEnv` to an environment name such
+as `SIGILRAIL_MODEL_KEY_EPOCH_MAIN`. Supply a fresh lowercase UUIDv4 from a
+protected deployment channel that is **not** restored with the SQLite backup.
+This is a nonsecret authorization namespace; custody must protect its
+integrity, currentness and non-reuse. Missing or invalid values refuse startup.
+
+The first opt-in and each intentional epoch change retire all keys from
+previous epochs, including legacy keys. Use an approved maintenance window,
+set a fresh value and restart once to switch epochs. Keep that value stable
+across routine restarts; **never reuse a retired epoch**. The store does not
+re-adopt or display retired grants, and new keys must be issued under the
+current policy.
+Changes to the environment during a running process refuse new SI Key
+authorization rather than switching epoch silently. Normal pause, resume,
+rotation and emergency per-key revocation still work in the active epoch.
+
+If the database alone is restored to an earlier epoch, the independently
+retained current epoch refuses prior keys; a restore can still lose newer keys.
+Rollback within the **same** epoch or rollback of the database together with
+its deployment authority is not detected. Do not omit the setting or switch
+back to an older binary to recover an old grant. This is not a remote epoch
+service, continuous external revocation log, or multi-instance coordination.
 
 ### Integration evidence
 

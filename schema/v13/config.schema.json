@@ -2341,6 +2341,10 @@
               "type": "string",
               "pattern": "^SIGILRAIL_UNIVERSAL_KEYS_[A-Z][A-Z0-9_]{0,63}$"
             },
+            "authorizationEpochEnv": {
+              "type": "string",
+              "pattern": "^SIGILRAIL_MODEL_KEY_EPOCH_[A-Z][A-Z0-9_]{0,63}$"
+            },
             "issuerClientIds": {
               "minItems": 1,
               "maxItems": 8,

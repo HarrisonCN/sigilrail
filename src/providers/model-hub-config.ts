@@ -33,6 +33,7 @@ export const ModelHubSchema = z.object({
     file: z.string().max(512).regex(/^\/(?!\/)[^\u0000]+$/),
     storeId: z.uuid(),
     integrityKeyEnv: z.string().regex(/^SIGILRAIL_UNIVERSAL_KEYS_[A-Z][A-Z0-9_]{0,63}$/),
+    authorizationEpochEnv: z.string().regex(/^SIGILRAIL_MODEL_KEY_EPOCH_[A-Z][A-Z0-9_]{0,63}$/).optional(),
     issuerClientIds: z.array(clientId).min(1).max(8).refine(unique),
   }).strict().optional(),
   openai: providerSettings.optional(),
