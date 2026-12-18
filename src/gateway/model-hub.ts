@@ -6,7 +6,7 @@ import { setRateLimitHeaders, type RateLimitDecision } from '../auth/ratelimit.j
 import { isRestricted } from '../auth/scopes.js';
 import { modelProviderIds, ModelHubModelIdSchema, ModelHubSchema, ModelInferenceSchema, type ModelHubConfig, type ModelProviderId } from '../providers/model-hub-config.js';
 import { providerSecretPattern, type ProviderCredentialStore } from '../providers/memory-credentials.js';
-import { exportModelPolicyProposal, modelPolicyBaseDigest, type modelPolicyProposalGroup } from '../security/model-policy-proposal.js';
+import { exportModelPolicyProposal, modelPolicyBaseDigest, type modelPolicyProposalGroup } from '../security/model-policy-proposal-format.js';
 import { beginProviderDiscovery, type ProviderDiscoveryMetadata, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
 import { EnvProvider, SECRET_REF } from '../secrets/index.js';

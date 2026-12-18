@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hybridKeygen } from '../src/security/pq.js';
-import { exportModelPolicyProposal, modelPolicyBaseDigest, signModelPolicyProposal, verifyModelPolicyApproval } from '../src/security/model-policy-proposal.js';
+import { exportModelPolicyProposal, modelPolicyBaseDigest } from '../src/security/model-policy-proposal-format.js';
+import { signModelPolicyProposal, verifyModelPolicyApproval } from '../src/security/model-policy-proposal.js';
 
 function draft() {
   const now=Date.now(), deploymentId=randomUUID();
