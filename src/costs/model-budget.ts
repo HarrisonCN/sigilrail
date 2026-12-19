@@ -505,6 +505,23 @@ export class ModelBudgetStore {
     });
   }
 
+  /** Deployment-only aggregate from the same authenticated state used for admission. No ledger writes. */
+  summarizeLifetimeHolds():Readonly<{recordedHolds:number; reserved:bigint; reservedTokenUpper:number}> {
+    if(this.options.purpose!==MODEL_HUB_LIFETIME_HOLD_DOMAIN) throw unavailable();
+    const scope='hub-lifetime:'+this.options.storeId;
+    return this.#transaction(()=>{
+      const {rows}=this.#read();
+      let reserved=0n, reservedTokenUpper=0;
+      for(const row of rows) {
+        if(row.scopes.length!==1 || row.scopes[0]!==scope ||
+          (row.phase!=='reserved' && row.phase!=='dispatched')) throw unavailable();
+        reserved+=occupied(row);
+        reservedTokenUpper+=row.textTokensUpperV1 ?? lifetimeV1LegacyTokenUpper;
+      }
+      return Object.freeze({recordedHolds:rows.length,reserved,reservedTokenUpper});
+    });
+  }
+
   /** Internal audit lookup. Caller supplies an already-authorized tenant-qualified scope. */
   inspect(id:string, authorizedScope:string):Readonly<{
     phase:Row['phase']; at:number; amountHeld:bigint; maximum:bigint; actual:bigint|null; mismatch:ModelBudgetMismatch|null; reservedTokenUpper?:number;

@@ -17,6 +17,9 @@ const LifetimeReservation = z.object({
   maximumUsd: amount,
   maximumReservedTokens: z.number().int().min(1).max(1_000_000_000).optional(),
   maximumReservedTokensPerMinute: z.number().int().min(1).max(1_000_000_000).optional(),
+  // Opt-in deployment-level totals for existing trusted operators, not SI Keys.
+  observerClientIds: z.array(z.string().regex(/^key:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)).min(1).max(8)
+    .refine(ids=>new Set(ids).size===ids.length).optional(),
 }).strict();
 export type LifetimeReservationOptions = z.infer<typeof LifetimeReservation>;
 

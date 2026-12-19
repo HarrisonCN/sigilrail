@@ -92,6 +92,12 @@ const rules = {
     web:'not-exposed', adminApi:'read-only-preview', apply:'deployment-restart',
     evidence:['src/costs/model-lifetime-hold.ts','src/gateway/model-hub.ts','docs/guides/model-budget-foundation.md'],
   },
+  'modelHub.openaiTextAttemptQuote.lifetimeReservation.observerClientIds': {
+    classification:'deployment-owned',
+    reason:'Explicit trusted named operators only; deployment-level reservation totals, not bills or SI Key usage.',
+    web:'not-exposed', adminApi:'read-only-preview', apply:'deployment-restart',
+    evidence:['src/gateway/model-hub.ts','src/providers/model-hub-config.ts','docs/guides/model-budget-foundation.md'],
+  },
   'modelHub.universalKeys': {
     classification:'deployment-owned', reason:'Feature Control reports state; this setting provisions the issuer store. Key lifecycle is a distinct admin operation.',
     scopes:'This row describes enabling the issuer feature, not whether keys can be managed.',

@@ -3,14 +3,14 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "fd61d83725c7b8c6e4d320d77de3d3bcdea536069aaec097469ff96348c5b0d2"
+    "sha256": "91140b63a832ba5141d6371b42b4c48975999f07bcdfd72eafff7be011793bd8"
   },
   "summary": {
-    "schemaPropertyOccurrences": 477,
-    "uniqueSchemaPropertyPaths": 413,
-    "schemaReviewedPropertyPaths": 16,
+    "schemaPropertyOccurrences": 478,
+    "uniqueSchemaPropertyPaths": 414,
+    "schemaReviewedPropertyPaths": 17,
     "schemaUnreviewedPropertyPaths": 397,
-    "schemaOtherOccurrences": 121,
+    "schemaOtherOccurrences": 122,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
     "wholeRepositoryClassificationCoverage": null,
@@ -472,6 +472,8 @@
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumReservedTokens","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumReservedTokens","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumReservedTokensPerMinute","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumReservedTokensPerMinute","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.observerClientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/observerClientIds","role":"property","requiredAtParent":false,"types":["array"],"default":"not-declared-here","classification":"deployment-owned","reason":"Explicit trusted named operators only; deployment-level reservation totals, not bills or SI Key usage.","web":"not-exposed","adminApi":"read-only-preview","apply":"deployment-restart","evidence":["src/gateway/model-hub.ts","src/providers/model-hub-config.ts","docs/guides/model-budget-foundation.md"]},
+    {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.observerClientIds[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/observerClientIds/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.lifetimeReservation.storeId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/lifetimeReservation/properties/storeId","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.maximumUsd","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/maximumUsd","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openaiTextAttemptQuote.ratesUsdPerMillion","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openaiTextAttemptQuote/properties/ratesUsdPerMillion","role":"property","requiredAtParent":true,"types":["object"],"default":"not-declared-here"},

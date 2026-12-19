@@ -99,6 +99,30 @@ that row and refuse to open the store. A configuration change requires a
 restart, and neither an unknown result nor a successful request releases
 the reserved tokens.
 
+### Read the local lifetime reservation allowance
+
+To enable the loopback-only read at `GET /api/v1/ai/budget/lifetime`, add
+`observerClientIds: [key:budget-operator]` under `lifetimeReservation` and
+restart. Use an existing trusted deployment operator's unique named Gateway
+credential. Up to eight named operators may be configured. This grants no
+model-call permission; an observer must not be a model caller or SI Key
+issuer. The endpoint accepts the operator's regular Gateway authentication,
+not a delegated SI Key. Without this setting it is unavailable.
+
+The authenticated ledger returns exact USD decimal strings `maximumUsd`,
+`reservedUsd`, and `remainingUsd` plus the number of recorded holds. If a
+lifetime token cap is enabled, `lifetimeTokens` reports its maximum, occupied
+conservative upper bound, and remainder; otherwise it is null. The response
+does not contain credentials, store IDs, model requests, individual hold IDs,
+or amounts by caller. There are no provider calls, writes, releases, or
+settlements. Reads are limited to one per second per process. If the store
+cannot be read and authenticated, no totals are returned.
+
+An unknown provider outcome still occupies the entire quote, even after
+restart. This is a snapshot of deployment-wide local holds, not live provider
+spend, remaining provider balance, or a promise that another request will be
+allowed. It does not report rolling-minute capacity.
+
 ### Optional local rolling-minute token reservation
 
 Set `maximumReservedTokensPerMinute` under the same `lifetimeReservation` for
