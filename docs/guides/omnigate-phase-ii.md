@@ -111,8 +111,8 @@ usage ledger. This does not claim what a provider retains.
 An SI Key can use both Anthropic and OpenAI aliases if individually granted.
 This does not change model grants, the loopback boundary, or the strict
 quote profile, which still permits only its specified flat OpenAI
-Responses request. Anthropic Responses stays flat, and Anthropic
-streaming, tools, images and other non-text inputs are not enabled.
+Responses request. Anthropic Responses stays flat. Streamed dialogue, tools,
+images and other non-text inputs are not enabled.
 
 After building, run `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs`
 with the official JS and Python SDKs installed separately. It validates one real
@@ -248,6 +248,44 @@ observations are not bills or monetary budget enforcement. Append
 the exact same single turn and ordered parts, including non-ASCII text and
 whitespace, through the real streaming adapter.
 
+## Single-turn Anthropic Chat streaming (experimental)
+
+With SDK catalog and inference enabled and the Anthropic provider configured,
+explicitly add `anthropicChatStreaming: true` within `modelHub` and restart
+the local Gateway. This switch is separate from OpenAI Responses streaming
+and cannot be combined with the strict OpenAI quote profile. The deployment
+must already authorize the exact Anthropic alias for the calling identity and
+SI Key. This is a local preview; do not use it as a billing control.
+
+Call `POST /v1/chat/completions` with the alias, `stream:true`, and exactly
+one nonblank, plain string `user` message (8 KiB UTF-8 maximum).
+`stream_options:{"include_usage":true}` is optional. No history, system or
+tool messages, tools, media, resume or other provider is enabled by this flag.
+The fixed upstream uses the existing Anthropic Messages API version,
+credential, output cap and timeout.
+
+Sigilrail accepts one text block followed by a supported stop reason and
+`message_stop`, then confirms clean EOF. It uses the official
+[Anthropic streaming event sequence](https://platform.claude.com/docs/en/build-with-claude/streaming).
+A successful response has Chat chunks with `finish_reason:stop`; the
+`max_tokens` reason maps to `length`, not a complete answer. A valid
+terminal emits `[DONE]`; truncated or unsupported streams do not.
+After partial text, check for a terminal indication or a stream error;
+never auto-retry a request that might have reached the provider. Local
+cancellation closes the local upstream connection, not necessarily
+provider work.
+
+When requested, a separate final usage chunk reports normalized counts
+only once a valid terminal is confirmed. Missing counts remain null,
+not zero or the provider's preliminary start counts. The existing usage
+ledger records at most one observation per dispatched attempt and can
+drop observations under its bounded queue; it is not billing evidence.
+The preview does not qualify every Anthropic model, vendor account or
+non-text event shape.
+
+Reproduce with the official JS/Python SDKs using the Anthropic Chat smoke
+command above with `--stream`. It stays on a controlled loopback fixture.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -260,7 +298,8 @@ whitespace, through the real streaming adapter.
 | `sk-si-` issuance, rotation and scoped export | See the separately optional [local issuer](universal-model-keys.md); no remote Public Base URL |
 | OpenAI Responses stream | Single-turn text preview, controlled SDK and local Chromium fixtures only |
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
-| Chat streaming, other providers’ streams, budget settlement, strict execution and remote client qualification | Pending |
+| Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
+| Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed
 official OpenAI SDKs and

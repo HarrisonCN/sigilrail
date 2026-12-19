@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
+import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
 import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
 import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
@@ -9,7 +10,9 @@ import type { InferenceResult } from '../providers/text-transport.js';
 export type SdkInference = 'chat' | 'responses';
 
 export { streamOpenAiResponses } from './omnigate-responses-stream.js';
-export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | OpenAiStreamRequest;
+export { streamAnthropicChat } from './omnigate-chat-stream.js';
+export type SdkStream = OpenAiStreamRequest | AnthropicChatStream;
+export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | SdkStream;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
@@ -20,6 +23,11 @@ const streaming = z.object({model:base.model,stream:z.literal(true),store:z.lite
   // One user turn only. Never accept instructions, dialogue or media through this preview.
   input:z.union([text,z.tuple([z.object({role:z.literal('user'),type:z.literal('message').optional(),
     content:inputTextParts}).strict()])]),
+}).strict();
+const streamingChat = z.object({
+  model:base.model,stream:z.literal(true),
+  messages:z.tuple([z.object({role:z.literal('user'),content:text}).strict()]),
+  stream_options:z.object({include_usage:z.boolean()}).strict().optional(),
 }).strict();
 const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
 const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
@@ -48,6 +56,15 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       if (turn.content.reduce((bytes,part)=>bytes+Buffer.byteLength(part.text),0)>8192) return undefined;
       const frozen = Object.freeze([Object.freeze({...turn,content:freezeTextParts(turn.content)})] as const);
       return Object.freeze({provider, model, input:frozen, stream:true});
+    }
+  }
+  if(allowStream && kind==='chat'){
+    const candidate=streamingChat.safeParse(body);
+    if(candidate.success){
+      const [provider,model,...extra]=candidate.data.model.split('/');
+      if(extra.length||provider!=='anthropic'||!model||!ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+      return Object.freeze({provider,model,input:candidate.data.messages[0].content,stream:true,
+        includeUsage:candidate.data.stream_options?.include_usage===true});
     }
   }
   const request = (kind === 'chat' ? chat : responses).safeParse(body);

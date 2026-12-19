@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a default-off single-turn Anthropic Chat Completions streaming preview for authorized loopback callers. Terminal events and final usage are verified before completion; existing quote exclusions are unchanged.
+
 - Added bounded, role-preserving Anthropic text dialogue to non-streaming Chat Completions. Existing SI Key scope, loopback and strict quote exclusions are unchanged.
 
 - Added bounded, ordered user `input_text` parts to the existing single-turn OpenAI Responses streaming preview. The fixed upstream, stream protocol, scopes, cancellation, usage and strict quote exclusions are unchanged.

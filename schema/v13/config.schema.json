@@ -2230,6 +2230,10 @@
           "type": "boolean",
           "const": true
         },
+        "anthropicChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {
