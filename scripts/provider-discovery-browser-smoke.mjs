@@ -94,6 +94,7 @@ try {
     {provider:'deepseek',id:'discovered-model',deploymentPolicy:'approval-required',providerEntitlement:'unknown'},
   ]});
   await page.locator('#mdAuthzState').filter({hasText:'Deployment approval is still required. No permission was granted'}).waitFor();
+  assert(await page.locator('#mdOfflineReview').isHidden()); // A normal/memory slot has no discovery-only deployment template.
   assert.equal(await page.getByRole('checkbox',{name:'discovered-model',exact:true}).count(),0);
   assert.deepEqual(calls,[true]);
   await page.locator('#mdNext').click();
