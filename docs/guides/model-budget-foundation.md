@@ -128,7 +128,12 @@ cannot be read and authenticated, no totals are returned.
 An unknown provider outcome still occupies the entire quote, even after
 restart. This is a snapshot of deployment-wide local holds, not live provider
 spend, remaining provider balance, or a promise that another request will be
-allowed. It does not report rolling-minute capacity.
+allowed. When the local rolling-minute token cap is enabled,
+`rollingMinuteTokens` separately reports its maximum, occupied conservative
+upper bound, and remainder using the same clock, dispatch lease, and restart
+protection as admission. It is null when that cap is not enabled. The Dashboard
+only shows the rolling section when the Gateway reports it. This is not
+provider TPM; it does not calculate a reset time or permit a new dispatch.
 
 ### Optional local rolling-minute token reservation
 

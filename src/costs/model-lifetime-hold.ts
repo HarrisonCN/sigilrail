@@ -67,7 +67,7 @@ export class ModelHubLifetimeHold {
   }
 
   summary() {
-    const {recordedHolds,reserved,reservedTokenUpper}=this.ledger.summarizeLifetimeHolds();
+    const {recordedHolds,reserved,reservedTokenUpper,rollingMinuteTokens}=this.ledger.summarizeLifetimeHolds();
     const maximum=this.scopes[0]!.limits[0]!.maximum;
     const tokenCap=this.maximumReservedTokens;
     return {
@@ -79,6 +79,7 @@ export class ModelHubLifetimeHold {
         maximum:tokenCap,reservedUpperBound:reservedTokenUpper,
         remaining:Math.max(0,tokenCap-reservedTokenUpper),
       },
+      rollingMinuteTokens,
     } as const;
   }
 
