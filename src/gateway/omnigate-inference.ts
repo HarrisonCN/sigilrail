@@ -64,7 +64,7 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     const candidate=streamingChat.safeParse(body);
     if(candidate.success){
       const [provider,model,...extra]=candidate.data.model.split('/');
-      if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek'&&provider!=='moonshot')||!model||
+      if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek'&&provider!=='moonshot'&&provider!=='qwen')||!model||
         !(provider==='gemini'?geminiModelId.test(model):ModelInferenceSchema.shape.model.safeParse(model).success))return undefined;
       return Object.freeze({provider,model,input:candidate.data.messages[0].content,stream:true,
         includeUsage:candidate.data.stream_options?.include_usage===true});

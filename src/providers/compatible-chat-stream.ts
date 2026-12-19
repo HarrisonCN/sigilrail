@@ -1,9 +1,11 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { deepSeekChatEndpoint, moonshotChatEndpoint, moonshotUsage } from './compatible-chat-text.js';
+import { deepSeekChatEndpoint, moonshotChatEndpoint, moonshotUsage, qwenChatEndpoint } from './compatible-chat-text.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
-export type CompatibleChatStream=Readonly<{provider:'deepseek'|'moonshot';model:string;input:string;stream:true;includeUsage:boolean}>;
+export type CompatibleChatStream=Readonly<{provider:'deepseek'|'moonshot'|'qwen';model:string;input:string;stream:true;includeUsage:boolean}>;
+
+const endpoints={deepseek:deepSeekChatEndpoint,moonshot:moonshotChatEndpoint,qwen:qwenChatEndpoint} as const;
 
 function check(ok:unknown):asserts ok {
   if(!ok)throw new Error('Unsupported compatible Chat text frame');
@@ -12,10 +14,11 @@ function check(ok:unknown):asserts ok {
 /** Bounded text framing; each vendor retains its own terminal usage contract. */
 export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,options:TextOptions,
   send:(delta:string)=>Promise<void>):Promise<InferenceResult> {
-  const moonshot=req.provider==='moonshot';
+  const moonshot=req.provider==='moonshot',qwen=req.provider==='qwen';
+  const separateUsage=moonshot||qwen;
   const tokenLimit=moonshot?'max_completion_tokens':'max_tokens';
   return exchangeTextStream({
-    endpoint:moonshot?moonshotChatEndpoint:deepSeekChatEndpoint,
+    endpoint:endpoints[req.provider],
     headers:{authorization:'Bearer '+secret},
     payload:{model:req.model,messages:[{role:'user',content:req.input}],[tokenLimit]:options.maxOutputTokens,
       stream:true,stream_options:{include_usage:true}},
@@ -39,29 +42,33 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
       check(model&&(state.actual===null||state.actual===model));
       state.actual=model;
       if(state.final){
-        // Kimi puts authoritative totals in one separate, empty-choices frame.
+        // Kimi and Qwen put authoritative totals in one separate, empty-choices frame.
         // Never conflate this with DeepSeek's finish-frame accounting, or count choice-level usage twice.
-        check(moonshot&&!seenUsage&&event.choices.length===0&&object(event.usage));
+        check(separateUsage&&!seenUsage&&event.choices.length===0&&object(event.usage));
         seenUsage=true;
-        state.final.usage=moonshotUsage(event);
+        state.final.usage=moonshot?moonshotUsage(event):event.usage;
         return;
       }
       check(event.choices.length===1);
       const choice:unknown=event.choices[0];
       check(object(choice)&&choice.index===0&&object(choice.delta));
       const delta=choice.delta;
-      check(Object.keys(delta).every(key=>key==='role'||key==='content'||key==='reasoning_content')&&
+      // DashScope serializes some unused compatibility fields as null.
+      // No actual tool, refusal, audio, or opaque reasoning payload is a text frame.
+      check(Object.keys(delta).every(key=>key==='role'||key==='content'||key==='reasoning_content'||
+        (qwen&&delta[key]===null&&(key==='tool_calls'||key==='function_call'||key==='refusal')))&&
         (delta.reasoning_content==null||typeof delta.reasoning_content==='string')&&
         (delta.content==null||typeof delta.content==='string'));
-      if(delta.role!==undefined){
-        check(delta.role==='assistant'&&!seenRole&&!text);
+      const role=qwen&&delta.role===null?undefined:delta.role;
+      if(role!==undefined){
+        check(role==='assistant'&&(qwen||!seenRole&&!text));
         seenRole=true;
       }
       if(choice.finish_reason!==null){
         check((choice.finish_reason==='stop'||choice.finish_reason==='length')&&
-          (text.trim()||(moonshot&&choice.finish_reason==='length'))&&
-          !delta.content&&!delta.reasoning_content&&delta.role===undefined&&(event.usage==null||object(event.usage)));
-        state.final={finish:choice.finish_reason==='stop'?'completed':'incomplete',usage:moonshot?undefined:event.usage};
+          (text.trim()||(separateUsage&&choice.finish_reason==='length'))&&
+          !delta.content&&!delta.reasoning_content&&role===undefined&&(event.usage==null||(!qwen&&object(event.usage))));
+        state.final={finish:choice.finish_reason==='stop'?'completed':'incomplete',usage:separateUsage?undefined:event.usage};
         return;
       }
       check(event.usage==null);

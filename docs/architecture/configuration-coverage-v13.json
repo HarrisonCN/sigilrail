@@ -3,12 +3,12 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "027e78f0a1ea498a7d299842e6e5dcd40d5fbaaf3fd96de33ee0692a0cbdb9a7"
+    "sha256": "39da2cdef56146a7cf1059bf2deacf4bf7e5bb1a328990618521c213568786c9"
   },
   "summary": {
-    "schemaPropertyOccurrences": 426,
-    "uniqueSchemaPropertyPaths": 404,
-    "schemaReviewedPropertyPaths": 13,
+    "schemaPropertyOccurrences": 427,
+    "uniqueSchemaPropertyPaths": 405,
+    "schemaReviewedPropertyPaths": 14,
     "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
@@ -432,6 +432,7 @@
     {"path":"modelHub.qwen.models","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwen/properties/models","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.qwen.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwen/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.qwen.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwen/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.qwenChatStreaming","module":"modelHub","schemaPointer":"/properties/modelHub/properties/qwenChatStreaming","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Single-turn Chat text streaming requires Qwen and explicit SDK inference/streaming opt-ins.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modelHub.universalKeys","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here","classification":"deployment-owned","reason":"Feature Control reports state; this setting provisions the issuer store. Key lifecycle is a distinct admin operation.","scopes":"This row describes enabling the issuer feature, not whether keys can be managed.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modelHub.universalKeys.authorizationEpochEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/authorizationEpochEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.file","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/file","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},

@@ -34,6 +34,7 @@ function sdkStreamingEnabled(config:ModelHubConfig|undefined,kind:SdkInference|u
   if(kind==='chat'&&provider==='gemini')return config?.geminiChatStreaming===true;
   if(kind==='chat'&&provider==='deepseek')return config?.deepseekChatStreaming===true;
   if(kind==='chat'&&provider==='moonshot')return config?.moonshotChatStreaming===true;
+  if(kind==='chat'&&provider==='qwen')return config?.qwenChatStreaming===true;
   return false;
 }
 
