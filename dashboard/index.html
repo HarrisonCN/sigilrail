@@ -696,6 +696,14 @@ tbody tr:hover { background: var(--surface-2); }
         </div>
         <ul class="md-list" id="mdRows" aria-labelledby="mdTitle"></ul>
         <p id="mdAuthzState" class="mh-state muted" role="status" aria-live="polite" tabindex="-1" hidden></p>
+        <section id="mdOfflineReview" class="mh-form" aria-labelledby="mdOfflineReviewTitle" hidden>
+          <h4 id="mdOfflineReviewTitle" data-i18n="mdOfflineReviewTitle">Next step: offline deployment review</h4>
+          <p class="muted" data-i18n="mdOfflineReviewHelp">For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the command locally using the actual gateway.json path. This command only previews; nobody receives access from this page.</p>
+          <label><span data-i18n="mdOfflineCommand">Exact model review command</span><textarea id="mdOfflineCommand" class="input mono" rows="3" readonly autocomplete="off" spellcheck="false"></textarea></label>
+          <div class="row"><button id="mdOfflineCopy" type="button" class="btn sm" data-i18n="mdOfflineCopy" disabled>Copy review command</button>
+            <a href="https://github.com/HarrisonCN/sigilrail/blob/main/docs/guides/universal-model-keys.md#review-an-exact-authorization-without-editing-the-original-config" target="_blank" rel="noopener noreferrer" data-i18n="mdOfflineGuide">Review, stage, and restart guide</a></div>
+          <p id="mdOfflineState" class="muted" role="status" aria-live="polite"></p>
+        </section>
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
         <small id="mdBudgetHint" class="muted" hidden data-i18n="mdBudgetHint">Prices are unknown here; there is no spending cap.</small>
@@ -1334,6 +1342,11 @@ const I18N = {
     mdAuthzApproval: '{model} is listed. Deployment approval is still required. No permission was granted and provider access is unknown.',
     mdAuthzStale: 'The catalog or connection changed. Verify the connection again before reviewing authorization.',
     mdAuthzUnavailable: 'Could not review authorization for {model}. No permissions changed.',
+    mdOfflineReviewTitle: 'Next step: offline deployment review',
+    mdOfflineReviewHelp: 'For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the command locally using the actual gateway.json path. This command only previews; nobody receives access from this page.',
+    mdOfflineCommand: 'Exact model review command', mdOfflineCopy: 'Copy review command',
+    mdOfflineGuide: 'Review, stage, and restart guide',
+    mdOfflineCopying: 'Copying…', mdOfflineCopied: 'Review command copied.', mdOfflineCopyManual: 'Clipboard unavailable. The command is selected for manual copy.',
     mdGrantHelp: 'Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.',
     mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
@@ -1639,6 +1652,11 @@ const I18N = {
     mdAuthzApproval: '目录列出了 {model}，仍需部署方明确批准。未授予权限，供应商调用权限未知。',
     mdAuthzStale: '目录或连接已变化。请重新验证连接，再审查授权。',
     mdAuthzUnavailable: '无法审查 {model} 的授权。未更改权限。',
+    mdOfflineReviewTitle: '下一步：离线部署审阅',
+    mdOfflineReviewHelp: '适用于 setup-model-relay 创建且未修改的 POSIX 转发配置。部署管理员应在本机终端运行，并替换为实际 gateway.json 路径。此命令仅预览，网页不会授予权限。',
+    mdOfflineCommand: '精确模型审阅命令', mdOfflineCopy: '复制审阅命令',
+    mdOfflineGuide: '审阅、生成候选与重启指南',
+    mdOfflineCopying: '正在复制…', mdOfflineCopied: '已复制审阅命令。', mdOfflineCopyManual: '剪贴板不可用。命令已选中，可手动复制。',
     mdGrantHelp: '最多选择 16 个网关已配置的模型。签发时会再次校验当前权限。此处价格未知，未设置消费上限。',
     mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
@@ -3503,6 +3521,43 @@ function mdCurrent(view,op=null) {
     !$('#mcSecret').value && view.slot === mc.slots.get($('#mcProvider').value) &&
     view.slot.configured && (view.until === null || performance.now() < view.until);
 }
+function mdOfflineReviewCommand(review) {
+  const view = review?.view;
+  if (review?.message!=='mdAuthzApproval' || !view?.complete || !view.canPreviewAuthorization ||
+      !mdCurrent(view) || !mc.encrypted || window.__MCP_GATEWAY_DEMO__ || !getKey() ||
+      view.slot.onboarding?.siKey!=='deployment-approval-required') return '';
+  const [provider,model,...extra] = review.model.split('/');
+  if (!model || extra.length || provider!==view.slot.provider ||
+      !['openai','anthropic','gemini','xai','deepseek','moonshot'].includes(provider) || !mdModelId.test(model) ||
+      /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model) ||
+      (provider==='gemini'&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) ||
+      !md.rows.some(row=>row.id===model&&!row.configuredForGateway)) return '';
+  // Only an inert, POSIX preview template; never emit credentials, digests,
+  // a discovered deployment path, or flags that stage or activate permission.
+  return 'sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model '+review.model;
+}
+function mdRenderOfflineReview() {
+  const review = md.authPreview;
+  const command = mdOfflineReviewCommand(review);
+  const field = $('#mdOfflineCommand');
+  if (field.value!==command) field.value=command;
+  $('#mdOfflineReview').hidden = !command;
+  $('#mdOfflineCopy').disabled = !command || review.copyStatus==='mdOfflineCopying';
+  $('#mdOfflineState').textContent = command && review.copyStatus ? t(review.copyStatus) : '';
+}
+$('#mdOfflineCopy').addEventListener('click',async()=>{
+  const review = md.authPreview, actor = getKey(), command = mdOfflineReviewCommand(review);
+  if (!actor || !command || $('#mdOfflineCopy').disabled) return;
+  review.copyStatus='mdOfflineCopying'; mdRenderOfflineReview();
+  let copied = false;
+  try { await navigator.clipboard.writeText(command); copied=true; } catch { /* Offer selection instead. */ }
+  // A clipboard write already requested by the user cannot be undone. Do
+  // not show a stale success or restore command text after changing views.
+  if (md.authPreview!==review || getKey()!==actor || mdOfflineReviewCommand(review)!==command) return;
+  review.copyStatus=copied?'mdOfflineCopied':'mdOfflineCopyManual';
+  mdRenderOfflineReview();
+  if (!copied) { const field=$('#mdOfflineCommand'); field.focus(); field.select(); }
+});
 function mdReview(view, blocked) {
   const aliases = blocked || !mdCurrent(view) ? [] : Array.from(md.selected);
   $('#mdReview').hidden = !aliases.length;
@@ -3586,6 +3641,7 @@ function mdRender() {
   const authState = $('#mdAuthzState');
   authState.hidden = !authPreview || authPreview.view!==view || !mdCurrent(view,md.op);
   authState.textContent = authState.hidden ? '' : t(authPreview.message,{model:authPreview.model});
+  mdRenderOfflineReview();
   const rows = md.rows.map(row => {
     const item = document.createElement('li'), model = document.createElement('code'), metadata = document.createElement('small');
     model.textContent = row.id;

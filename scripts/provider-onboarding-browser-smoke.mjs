@@ -1,4 +1,4 @@
-/** Real Gateway, protected SQLite stores and browser; only a loopback Gemini protocol fixture is contacted. */
+/** Real Gateway, protected SQLite stores and browser; only a loopback provider protocol fixture is contacted. */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -14,9 +14,17 @@ const [entry, executablePath] = process.argv.slice(2);
 const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
-const manager = key(), issuer = key(), caller = key(), provider = key();
-const calls = [];
+const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key();
+const calls = [], directoryCalls=[];
 const fixture = createServer((req, res) => {
+  if(req.url==='/directory'){
+    const ok=req.method==='GET'&&req.headers.authorization==='Bearer '+directoryKey;
+    directoryCalls.push(ok);
+    if(!ok) return res.writeHead(400).end();
+    return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+      object:'list',data:['requires-review','other-unapproved'].map(id=>({id,object:'model'})),
+    }));
+  }
   const operation = req.method === 'GET' && req.url === '/models?pageSize=100' ? 'list'
     : req.method === 'POST' && req.url === '/models/gemini-fixture:generateContent' ? 'infer' : null;
   if (!operation || req.headers['x-goog-api-key'] !== provider) return res.writeHead(400).end();
@@ -35,7 +43,8 @@ const universalKeys = {file:join(dir,'keys.db'),storeId:randomUUID(),
 process.env[credentialManagement.masterKeyEnv] = key();
 process.env[universalKeys.integrityKeyEnv] = key();
 const modelHub = {credentialManagement,universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
-  gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller']}};
+  gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller']},
+  deepseek:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]}};
 const config = {
   host:'127.0.0.1', port:0, servers:[], logLevel:'error', dashboard:{enabled:true},
   security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
@@ -49,6 +58,9 @@ try {
   await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
   let outboundAttempts = 0;
   globalThis.fetch = (input, options) => {
+    if(String(input)==='https://api.deepseek.com/models'){
+      return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/directory',options);
+    }
     outboundAttempts++;
     const url = new URL(String(input));
     assert.equal(url.origin,'https://generativelanguage.googleapis.com','unexpected network target');
@@ -73,6 +85,65 @@ try {
   await page.locator('#keyBtn').click();
   await signIn(manager);
   await page.locator('#mcSecret').waitFor();
+  // The actual encrypted-vault discovery slot can give its operator an exact,
+  // read-only CLI next step without silently enabling grants or inference.
+  await page.locator('#mcProvider').selectOption('deepseek');
+  const offline=page.locator('#mdOfflineReview'), commandField=page.locator('#mdOfflineCommand');
+  const command='sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model deepseek/requires-review';
+  assert(await offline.isHidden());
+  await page.locator('#mcSecret').fill(directoryKey);
+  await page.locator('#mcSave').click();
+  await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
+  assert.deepEqual(directoryCalls,[]);
+  await page.locator('#mdRefresh').click();
+  const reviewExact=page.getByRole('button',{name:'Review authorization for deepseek/requires-review',exact:true});
+  await reviewExact.waitFor();
+  assert(await offline.isHidden());
+  assert(await page.locator('#mdGrant').isDisabled());
+  const paths=[];
+  const used=req=>{
+    const url=new URL(req.url());
+    if(url.pathname.startsWith('/api/v1/ai/')) paths.push(req.method()+' '+url.pathname);
+  };
+  page.on('request',used);
+  await reviewExact.press('Enter');
+  await offline.waitFor();
+  assert.equal(await commandField.inputValue(),command);
+  assert(await commandField.getAttribute('readonly')!==null);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  assert.deepEqual(paths,['POST /api/v1/ai/models/authorization-preview']);
+  const clipboard=page.getByRole('button',{name:'Copy review command',exact:true});
+  if(browserName==='chromium'){
+    await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
+    await clipboard.click();
+    await page.getByText('Review command copied.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),command);
+    await page.evaluate(()=>navigator.clipboard.writeText(''));
+  }
+  // Exercise an unavailable clipboard independently of platform permissions.
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('fixture refusal');}}}));
+  await clipboard.click();
+  await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
+  assert(await commandField.evaluate(field=>field===document.activeElement&&field.selectionStart===0&&field.selectionEnd===field.value.length));
+  assert.deepEqual(paths,['POST /api/v1/ai/models/authorization-preview']);
+  assert.deepEqual(directoryCalls,[true]);
+  // Roles and exact grants are still enforced by the real Gateway.
+  assert.equal((await nativeFetch(origin+'/api/v1/ai/keys',{method:'POST',
+    headers:{authorization:'Bearer '+issuer,'content-type':'application/json'},
+    body:JSON.stringify({models:['deepseek/requires-review'],ttlSeconds:60,rpm:1,concurrency:1})})).status,403);
+  await page.locator('#langBtn').click();
+  await page.getByRole('button',{name:'复制审阅命令',exact:true}).waitFor();
+  assert.equal(await commandField.inputValue(),command);
+  await page.locator('#langBtn').click();
+  await page.locator('#mcSecret').fill('unsaved-directory-fixture-draft');
+  assert(await offline.isHidden());
+  assert.equal(await commandField.inputValue(),'');
+  await page.locator('#mcProvider').selectOption('gemini');
+  assert(await offline.isHidden());
+  assert.deepEqual(directoryCalls,[true]);
+  page.off('request',used);
+  console.log('Offline review handoff: exact preview template, '+(browserName==='chromium'?'real clipboard, ':'')+
+    'manual selection fallback, draft cleared; no authorization or inference.');
   assert.match(await page.locator('#mdGrantHelp').textContent(),/key issuer checks your current permissions/);
   assert(await page.locator('#mdCallerSignIn').isHidden());
   await page.locator('#mcSecret').fill(provider);
