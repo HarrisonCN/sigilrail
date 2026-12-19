@@ -1,14 +1,17 @@
+import { execFileSync } from 'node:child_process';
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
+import { reviewLocalModelRelayAuthorization } from '../src/setup/local-model-authorization-review.js';
 import { provisionLocalModelRelay, relayRootNames } from '../src/setup/local-model-relay.js';
 
 describe.skipIf(process.platform==='win32')('opt-in local text relay configuration',()=>{
@@ -87,6 +90,51 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     }
     expect(readdirSync(parent)).toEqual([]);
   });
+  it('pins the exact source and selected models, refuses unsafe files and never replaces an existing candidate',async()=>{
+    const setup=await provisionLocalModelRelay(dir,['openai/existing-model'],undefined,['gemini','anthropic']);
+    const original=readFileSync(setup.configPath,'utf8');
+    const before=readdirSync(dir).sort();
+    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
+    expect(preview).toMatchObject({mode:'preview-only',authorizationApplied:false,
+      caller:'key:model-issuer',addedAliases:[alias],preservedAliases:['openai/existing-model']});
+    expect(readdirSync(dir).sort()).toEqual(before);
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,['openai/another-model'])).toThrow('discovery-only');
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,['gemini/sk-fixture'])).toThrow('Never enter a credential');
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,['gemini/different-model'],preview.reviewDigest))
+      .toThrow('does not match');
+    const changed=JSON.parse(original);
+    // Another valid installer-shaped source must trigger a new review even
+    // when the requested provider and model are unchanged.
+    changed.modelHub.openai.models=['other-existing-model'];
+    writeFileSync(setup.configPath,JSON.stringify(changed,null,2)+'\n');
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest)).toThrow('does not match');
+    writeFileSync(setup.configPath,original.replace('"port": 4000','"port": 4001'));
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias])).toThrow('unmodified private gateway.json');
+    writeFileSync(setup.configPath,original);
+    chmodSync(setup.configPath,0o644);
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias])).toThrow('unmodified private gateway.json');
+    chmodSync(setup.configPath,0o600);
+    symlinkSync(dir,join(parent,'untrusted-directory'));
+    expect(()=>reviewLocalModelRelayAuthorization(join(parent,'untrusted-directory','gateway.json'),[alias]))
+      .toThrow('unmodified private gateway.json');
+    expect(readdirSync(dir).sort()).toEqual(before);
+    writeFileSync(preview.candidatePath,'existing candidate',{mode:0o600});
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest)).toThrow('not overwritten');
+    expect(readFileSync(preview.candidatePath,'utf8')).toBe('existing candidate');
+    rmSync(preview.candidatePath);
+    expect(readdirSync(dir).sort()).toEqual(before);
+    const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest);
+    expect(candidate).toMatchObject({mode:'candidate-created',authorizationApplied:false,
+      candidateSha256:preview.candidateSha256,reviewDigest:preview.reviewDigest});
+    expect(lstatSync(candidate.candidatePath).mode&0o777).toBe(0o600);
+    expect(lstatSync(candidate.candidatePath).nlink).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual([...before,'gateway.authorized.json'].sort());
+    const out=await loadConfig(candidate.candidatePath), from=await loadConfig(setup.configPath);
+    expect(out.modelHub).toEqual({...from.modelHub,gemini:{credentialSource:'managed-encrypted',
+      models:[alias.split('/')[1]!],clientIds:['key:model-issuer']}});
+    expect(out.auth).toEqual(from.auth);
+    expect(readFileSync(setup.configPath,'utf8')).toBe(original);
+  });
   it('allows catalog discovery before authorization, then reuses that vault entry for an explicitly authorized SI Key after restart',async()=>{
     const secret='fixture-gemini-secret-'+root();
     const model='one-text-model';
@@ -128,8 +176,8 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(ModelHubSchema.safeParse({...hub,geminiChatStreaming:true}).success).toBe(false);
       expect(ModelHubSchema.safeParse({...hub,qwen:slot}).success).toBe(false);
       let base='';
-      async function start(){
-        gateway=new Gateway({...await loadConfig(setup.configPath),port:0,logLevel:'error'});
+      async function start(path=setup.configPath){
+        gateway=new Gateway({...await loadConfig(path),port:0,logLevel:'error'});
         await gateway.start();
         base='http://127.0.0.1:'+gateway.address()!.port;
       }
@@ -166,12 +214,27 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect((await request('/v1/responses',setup.issuerKey,'POST',{model:alias,input:'fixture prompt'})).status).toBe(403);
       expect(seen).toEqual(['GET /v1beta/models']);
       await gateway!.stop();gateway=undefined;
-      // Only a deployment operator can make this separate configuration
-      // change. Preserve both SQLite files and the issuing principal.
-      const operator=JSON.parse(readFileSync(setup.configPath,'utf8'));
-      operator.modelHub.gemini={credentialSource:'managed-encrypted',models:[model],clientIds:['key:model-issuer']};
-      writeFileSync(setup.configPath,JSON.stringify(operator)+'\n');
+      const before=readFileSync(setup.configPath,'utf8');
+      const privateFiles=['provider-vault.sqlite','si-keys.sqlite'].map(file=>join(dir,file));
+      const oldDatabases=privateFiles.map(file=>readFileSync(file));
+      const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+      const runReview=(options:string[]=[])=>JSON.parse(execFileSync(process.execPath,
+        ['--import','tsx',cli,'review-model-relay-authorization','--config',setup.configPath,'--model',alias,...options],
+        {encoding:'utf8',timeout:15_000,env:Object.fromEntries(Object.entries(process.env)
+          .filter(([name])=>name!==relayRootNames.vault&&name!==relayRootNames.issuance))}));
+      const preview=runReview();
+      expect(preview).toMatchObject({mode:'preview-only',authorizationApplied:false,addedAliases:[alias]});
+      const candidate=runReview(['--write-candidate',preview.reviewDigest]);
+      expect(candidate).toMatchObject({mode:'candidate-created',authorizationApplied:false,reviewDigest:preview.reviewDigest});
+      expect(readFileSync(setup.configPath,'utf8')).toBe(before);
+      expect(privateFiles.every((file,i)=>readFileSync(file).equals(oldDatabases[i]!))).toBe(true);
+      expect(seen).toEqual(['GET /v1beta/models']);
+      // The old configuration still denies access after both CLI commands.
       await start();
+      expect((await provision(alias)).status).toBe(403);
+      await gateway!.stop();gateway=undefined;
+      // Explicitly choosing the distinct candidate is the deployment action.
+      await start(candidate.candidatePath);
       const persisted=(await (await slots()).json()).credentials[0];
       expect(persisted).toMatchObject({configured:true,revision,onboarding:{siKey:'issuer-sign-in'}});
       expect((await provision('gemini/another-listed-model')).status).toBe(403);
@@ -186,12 +249,12 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(await inference.json()).toMatchObject({status:'completed',usage:{total_tokens:3},
         output:[{content:[{type:'output_text',text:'fixture answer'}]}]});
       expect(seen).toEqual(['GET /v1beta/models','POST /v1beta/models/one-text-model:generateContent']);
-      expect(readFileSync(setup.configPath,'utf8')).not.toContain(secret);
+      expect(readFileSync(candidate.candidatePath,'utf8')).not.toContain(secret);
     } finally {
       fixture.closeAllConnections();
       await new Promise<void>(resolve=>fixture.close(()=>resolve()));
     }
-  });
+  },30_000);
   it('keeps prompted native roots outside the environment and opens the same stores with independent environment custody',async()=>{
     for(const name of Object.values(relayRootNames))vi.stubEnv(name,undefined);
     const vault=randomBytes(32), issuance=randomBytes(32);

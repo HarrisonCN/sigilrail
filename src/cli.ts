@@ -124,6 +124,21 @@ program.command('setup-model-relay')
     }
   });
 
+program.command('review-model-relay-authorization')
+  .description('Review exact models for a private local relay; optionally write a separate configuration candidate')
+  .requiredOption('-c, --config <path>', 'Unmodified private gateway.json from setup-model-relay')
+  .requiredOption('--model <provider/model...>', 'Exact model aliases for discovery-only providers; never enter credentials')
+  .option('--write-candidate <review-sha256>', 'Write a separate, non-overwriting candidate matching the prior review digest')
+  .action(async ({config,model,writeCandidate}:{config:string;model:string[];writeCandidate?:string})=>{
+    try {
+      const {reviewLocalModelRelayAuthorization}=await import('./setup/local-model-authorization-review.js');
+      console.log(JSON.stringify(reviewLocalModelRelayAuthorization(config,model,writeCandidate),null,2));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Local model authorization review failed.');
+      process.exitCode=1;
+    }
+  });
+
 program.command('check-model-relay-https')
   .description('Check a planned HTTPS Base URL against one public leaf certificate; optionally verify one local TLS listener')
   .requiredOption('-c, --config <path>', 'Existing direct-loopback SI Key relay configuration')
