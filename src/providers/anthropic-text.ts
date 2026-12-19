@@ -2,11 +2,25 @@ import { normalizeTokenUsage } from '../observability/token-normalize.js';
 import type { ModelInference } from './model-hub-config.js';
 import { actualTextModel, bodySchema, exchangeText, type TextOptions } from './text-transport.js';
 
-export function runAnthropicText(args: ModelInference, secret: string, options: TextOptions) {
+export type AnthropicTextTurn = Readonly<{role:'user'|'assistant';content:string}>;
+export type AnthropicDialogue = Readonly<{
+  provider:'anthropic';
+  model:string;
+  input:readonly AnthropicTextTurn[];
+  // A leading Chat system message is caller text, not Gateway policy.
+  system?:string;
+}>;
+
+export function runAnthropicText(args: ModelInference | AnthropicDialogue, secret: string, options: TextOptions) {
   return exchangeText({
     endpoint: 'https://api.anthropic.com/v1/messages',
     headers: { 'x-api-key': secret, 'anthropic-version': '2023-06-01' },
-    payload: { model: args.model, max_tokens: options.maxOutputTokens, messages: [{ role: 'user', content: args.input }] },
+    payload: {
+      model: args.model,
+      max_tokens: options.maxOutputTokens,
+      messages: typeof args.input === 'string' ? [{ role: 'user', content: args.input }] : args.input,
+      ...('system' in args ? {system:args.system} : {}),
+    },
   }, options.signal, out => {
     if (!bodySchema(out) || out.type !== 'message' || out.role !== 'assistant' || !Array.isArray(out.content)
       || typeof out.stop_reason !== 'string') return { status: 'unknown', reason: 'malformed-response' };
