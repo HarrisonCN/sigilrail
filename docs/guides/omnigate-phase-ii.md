@@ -188,6 +188,18 @@ uses a local HTTP fixture, not a vendor. With JS 7.74.0 and Python 3.68.0
 on PATH it verifies first-delta delivery before upstream completion, the
 stream helper's final text and an explicit truncated-stream failure.
 
+Append `--si-key` to exercise the same streaming calls from **real scoped
+SI Keys** on supported private POSIX storage. The runner creates a fresh
+encrypted Provider Vault and a separate SI Key store. It saves a throwaway
+provider key via the manager's actual Gateway API, then issues distinct
+one-model keys for the JS and Python SDKs. It checks catalog filtering,
+ungranted-model refusal, concurrency and requests-per-minute refusal without
+provider dispatch, and one durable usage event per admitted attempt. Revoked
+keys remain unusable after restart. The run is a controlled fixture, not a
+claim of vendor, third-party GUI client, Windows or remote compatibility. The
+existing strict quote profile still refuses streaming; fixture Token
+observations are not bills or monetary budget enforcement.
+
 ## Evidence and limits
 
 | Capability | Status |

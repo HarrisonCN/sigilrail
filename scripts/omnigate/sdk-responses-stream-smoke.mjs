@@ -1,22 +1,33 @@
 /** No supplier traffic. Build first; pass the separately installed OpenAI JS entry point and put python3 on PATH. */
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { Gateway } from '../../dist/gateway/index.js';
+import { validateConfig } from '../../dist/config/loader.js';
+import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
+import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 
-const {default:OpenAI}=await import(pathToFileURL(process.argv[2]).href);
+const [entry,mode,...extra]=process.argv.slice(2);
+assert(entry && (mode===undefined||mode==='--si-key') && !extra.length,
+  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key]');
+const viaSI=mode==='--si-key';
+const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
-const secret='local-stream-credential-never-real';
-const token='local-stream-gateway-bearer';
+const fixtureSecret=()=>randomBytes(32).toString('base64url');
+const secret=fixtureSecret(), token=fixtureSecret();
 const requests=[];
 let release;
 const fixture=createServer(async(req,res)=>{
   let raw='';
   for await (const chunk of req) raw+=chunk;
   const body=JSON.parse(raw);
-  assert.equal(req.headers.authorization,'Bearer '+secret);
+  assert(req.headers.authorization==='Bearer '+secret,'Controlled provider received the wrong credential');
   assert.equal(req.headers.accept,'text/event-stream');
   assert.deepEqual(body,{model:'fixture',input:body.input,stream:true,store:false,max_output_tokens:128});
   requests.push(body.input);
@@ -51,21 +62,82 @@ globalThis.fetch=(url,options)=>{
   return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/responses',options);
 };
 const env='SIGILRAIL_PROVIDER_RESPONSES_FIXTURE';
-process.env[env]=secret;
-const model='openai/fixture';
-const gw=new Gateway({host:'127.0.0.1',port:0,servers:[],logLevel:'error',
-  auth:{strategy:'api-key',apiKeys:[{name:'sdk',key:token}]},tokenIntelligence:{enabled:true},
-  modelHub:{openaiCompatibleCatalog:true,openaiCompatibleInference:true,openaiResponsesStreaming:true,
-    openai:{apiKeyEnv:env,clientIds:['key:sdk'],models:['fixture'],maxOutputTokens:128,timeoutMs:5000}}});
+const model='openai/fixture', withheld='openai/not-granted';
+const savedEnv=Object.fromEntries([env,...Object.values(relayRootNames)].map(key=>[key,process.env[key]]));
 const proceed=()=>{assert.equal(typeof release,'function');release();release=undefined;};
+const clients = [];
+const ownerHeaders=key=>({authorization:'Bearer '+key});
+let dir, config, manager, gw, admin=token;
+const origin=()=>'http://127.0.0.1:'+gw.address().port;
+const clientAt=(key)=>new OpenAI({apiKey:key,baseURL:origin()+'/v1',maxRetries:0,fetch:nativeFetch});
+const request=(path,key=admin,init={})=>nativeFetch(origin()+path,{...init,headers:{...init.headers,...ownerHeaders(key)}});
+const ownerWrite=(path,body,key=admin,method='POST')=>request(path,key,
+  {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+const mint=async()=>{
+  const r=await ownerWrite('/api/v1/ai/keys',{models:[model],rpm:3,concurrency:1,ttlSeconds:120});
+  assert.equal(r.status,201);
+  const grant=await r.json();
+  assert(/^sk-si-[A-Za-z0-9_-]+$/.test(grant.apiKey));
+  assert.deepEqual(grant.key.models,[model]);
+  return grant;
+};
+const retrieveUsage=async()=>{
+  const response=await request('/api/v1/token-usage');
+  assert.equal(response.status,200);
+  return (await response.json()).events;
+};
 try {
+  if(viaSI){
+    dir=await mkdtemp(join(tmpdir(),'sigilrail-si-sdk-stream-'));
+    process.env[relayRootNames.vault]=fixtureSecret();
+    process.env[relayRootNames.issuance]=fixtureSecret();
+    const provisioned=await provisionLocalModelRelay(join(dir,'relay'),[model,withheld]);
+    admin=provisioned.issuerKey;manager=provisioned.managerKey;
+    // This runner must not inherit deployment bind, auth or state overrides.
+    config=validateConfig(JSON.parse(await readFile(provisioned.configPath,'utf8')));
+    const usageFile=join(dir,'usage.sqlite');
+    new TokenUsageLedger({enabled:true},usageFile).close();
+    config={...config,port:0,logLevel:'error',tokenIntelligence:{enabled:true,sqlitePath:usageFile},
+      modelHub:{...config.modelHub,openaiResponsesStreaming:true,
+        openai:{...config.modelHub.openai,maxOutputTokens:128,timeoutMs:10000}}};
+  } else {
+    process.env[env]=secret;
+    config={host:'127.0.0.1',port:0,servers:[],logLevel:'error',
+      auth:{strategy:'api-key',apiKeys:[{name:'sdk',key:token}]},tokenIntelligence:{enabled:true},
+      modelHub:{openaiCompatibleCatalog:true,openaiCompatibleInference:true,openaiResponsesStreaming:true,
+        openai:{apiKeyEnv:env,clientIds:['key:sdk'],models:['fixture'],maxOutputTokens:128,timeoutMs:10000}}};
+  }
+  gw=new Gateway(config);
   await gw.start();
-  const baseURL='http://127.0.0.1:'+gw.address().port+'/v1';
-  const client=new OpenAI({apiKey:token,baseURL,maxRetries:0,fetch:nativeFetch});
+  if(viaSI){
+    const status=await request('/api/v1/ai/credentials',manager);
+    assert.equal(status.status,200);
+    const {credentials}=await status.json();
+    const slot=credentials.find(x=>x.provider==='openai');
+    assert(slot?.revision,'The Gateway must report the current managed slot revision');
+    const body={expectedRevision:slot.revision,secret};
+    assert.equal((await ownerWrite('/api/v1/ai/credentials/openai',body,admin,'PUT')).status,403);
+    assert.equal((await ownerWrite('/api/v1/ai/credentials/openai',body,manager,'PUT')).status,200);
+    clients.push(await mint(),await mint());
+    assert(clients[0].apiKey!==clients[1].apiKey&&clients[0].key.id!==clients[1].key.id);
+    assert.equal((await request('/api/v1/token-usage',clients[0].apiKey)).status,401);
+    assert.equal(requests.length,0);
+  }
+  const baseURL=origin()+'/v1';
+  const client=clientAt(viaSI?clients[0].apiKey:token);
+  const define=alias=>({model:alias,input:'must-not-dispatch',stream:true,store:false});
+  if(viaSI) {
+    assert.deepEqual((await client.models.list()).data.map(x=>x.id),[model]);
+    await assert.rejects(()=>client.responses.create(define(withheld)),error=>error.status===404);
+  }
   const events=[];
   for await (const event of await client.responses.create({model,input:'barrier',stream:true,store:false})){
     events.push(event);
-    if(event.type==='response.output_text.delta'&&event.delta==='first ')proceed();
+    if(event.type==='response.output_text.delta'&&event.delta==='first '){
+      assert(!events.some(x=>x.type==='response.completed'));
+      if(viaSI)await assert.rejects(()=>client.responses.create(define(model)),error=>error.status===429);
+      proceed();
+    }
   }
   assert.equal(events.at(-1).type,'response.completed');
   assert.equal(events.at(-1).response.usage.total_tokens,6);
@@ -81,16 +153,31 @@ try {
     }
   } catch(e){error=e;}
   assert.equal(error?.code,'provider_outcome_unknown');
+  if(viaSI)await assert.rejects(()=>client.responses.create(define(model)),error=>error.status===429);
   assert.equal(requests.length,3);
   const py=spawn('python3',['-c',`
 import os, openai
 from openai import OpenAI
 c = OpenAI(api_key=os.environ["SDK_KEY"], base_url=os.environ["SDK_BASE"], max_retries=0)
 m = "openai/fixture"
+delegated = os.environ.get("SDK_SI_MODE") == "1"
+def refuse(model, status):
+    try:
+        c.responses.create(model=model, input="must-not-dispatch", stream=True, store=False)
+    except openai.APIStatusError as failure:
+        assert failure.status_code == status
+    else:
+        raise AssertionError("This request should not be dispatched")
+if delegated:
+    assert [row.id for row in c.models.list()] == [m]
+    refuse("openai/not-granted", 404)
 events = []
 for event in c.responses.create(model=m, input="barrier", stream=True, store=False):
     events.append(event)
     if event.type == "response.output_text.delta" and event.delta == "first ":
+        assert not any(e.type == "response.completed" for e in events)
+        if delegated:
+            refuse(m, 429)
         print("first-delta", flush=True)
 assert events[-1].type == "response.completed" and events[-1].response.usage.total_tokens == 6
 assert "".join(e.delta for e in events if e.type == "response.output_text.delta") == "first 中文"
@@ -99,8 +186,10 @@ with c.responses.stream(model=m, input="helper", store=False) as stream:
 truncated = list(c.responses.create(model=m, input="truncated", stream=True))
 assert truncated[-1].type == "error" and truncated[-1].code == "provider_outcome_unknown"
 assert not any(e.type == "response.completed" for e in truncated)
+if delegated:
+    refuse(m, 429)
 print("OpenAI Python SDK", openai.__version__)
-`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_KEY:token},
+`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0'},
     stdio:['ignore','pipe','inherit'],timeout:30000});
   createInterface({input:py.stdout}).on('line',line=>line==='first-delta'?proceed():console.log(line));
   await new Promise((resolve,reject)=>{
@@ -108,18 +197,48 @@ print("OpenAI Python SDK", openai.__version__)
   });
   const expected=['barrier','helper','truncated'];
   assert.deepEqual(requests,[...expected,...expected]);
-  const ledger=await nativeFetch(baseURL.replace('/v1','/api/v1/token-usage'),{headers:{authorization:'Bearer '+token}});
-  assert.equal(ledger.status,200);
-  const {events:observations}=await ledger.json();
-  assert.equal(observations.length,6);
-  assert.equal(new Set(observations.map(x=>x.attemptId)).size,6);
-  assert.equal(observations.filter(x=>x.status==='success'&&x.totalTokens===6&&x.cost===null).length,4);
-  assert.equal(observations.filter(x=>x.status==='unknown'&&x.totalTokens===null&&x.cost===null).length,2);
+  const observations=await retrieveUsage();
+  function verifyUsage(rows) {
+    assert.equal(rows.length,6);
+    assert.equal(new Set(rows.map(x=>x.attemptId)).size,6);
+    assert.equal(rows.filter(x=>x.status==='success'&&x.totalTokens===6&&x.cost===null).length,4);
+    assert.equal(rows.filter(x=>x.status==='unknown'&&x.totalTokens===null&&x.cost===null).length,2);
+    if(viaSI) {
+      for(const grant of clients) {
+        const owned=rows.filter(x=>x.invocationSurface==='si-key'&&x.siKeyId===grant.key.id);
+        assert.equal(owned.length,3);
+        assert.equal(owned.filter(x=>x.status==='success').length,2);
+        assert.equal(owned.filter(x=>x.status==='unknown').length,1);
+      }
+    }
+  }
+  verifyUsage(observations);
+  if(viaSI) {
+    for(const grant of clients){
+      const revoked=await request('/api/v1/ai/keys/'+grant.key.id,admin,{method:'DELETE'});
+      assert.equal(revoked.status,204);
+      await assert.rejects(()=>clientAt(grant.apiKey).responses.create(define(model)),error=>error.status===401);
+      if(grant===clients[0])assert.deepEqual((await clientAt(clients[1].apiKey).models.list()).data.map(x=>x.id),[model]);
+    }
+    await gw.stop();
+    gw=new Gateway(config);
+    await gw.start();
+    verifyUsage(await retrieveUsage());
+    for(const grant of clients)
+      await assert.rejects(()=>clientAt(grant.apiKey).responses.create(define(model)),error=>error.status===401);
+    assert.deepEqual(requests,[...expected,...expected]);
+    console.log('Delegated SDK lane: managed provider key, two real model-scoped SI Keys, hidden alias and capacity refusals, six durable attributed attempts, revocations survive restart.');
+  }
   console.log('Both official SDKs: first delta before upstream resumed, final text via helper, explicit incomplete stream error. Six controlled requests, no retries; four observed successes (6 tokens each), two unknown outcomes (null counts).');
 } finally {
   release?.();
   globalThis.fetch=nativeFetch;
   fixture.closeAllConnections();
-  await gw.stop();
+  await gw?.stop();
   await new Promise(resolve=>fixture.close(resolve));
+  if(dir)await rm(dir,{recursive:true,force:true});
+  for(const [key,value] of Object.entries(savedEnv)){
+    if(value===undefined)delete process.env[key];
+    else process.env[key]=value;
+  }
 }
