@@ -3,12 +3,12 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "39da2cdef56146a7cf1059bf2deacf4bf7e5bb1a328990618521c213568786c9"
+    "sha256": "30fca96a24cfd039b0378e17171e33666c0f4ec90124a82fd4ff41ad7ce55f24"
   },
   "summary": {
-    "schemaPropertyOccurrences": 427,
-    "uniqueSchemaPropertyPaths": 405,
-    "schemaReviewedPropertyPaths": 14,
+    "schemaPropertyOccurrences": 428,
+    "uniqueSchemaPropertyPaths": 406,
+    "schemaReviewedPropertyPaths": 15,
     "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
@@ -461,6 +461,7 @@
     {"path":"modelHub.zai.models","module":"modelHub","schemaPointer":"/properties/modelHub/properties/zai/properties/models","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.zai.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/zai/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.zai.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/zai/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.zaiChatStreaming","module":"modelHub","schemaPointer":"/properties/modelHub/properties/zaiChatStreaming","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Single-turn Chat text streaming requires Z.ai and explicit SDK inference/streaming opt-ins.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modules","module":"modules","schemaPointer":"/properties/modules","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
     {"path":"monitor","module":"monitor","schemaPointer":"/properties/monitor","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
     {"path":"mtls","module":"mtls","schemaPointer":"/properties/mtls","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},

@@ -65,6 +65,7 @@ function chat(dialect: Dialect) {
 export const deepSeekChatEndpoint='https://api.deepseek.com/chat/completions';
 export const moonshotChatEndpoint='https://api.moonshot.ai/v1/chat/completions';
 export const qwenChatEndpoint='https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
+export const zaiChatEndpoint='https://api.z.ai/api/paas/v4/chat/completions';
 export const compatibleChatAdapters = Object.freeze({
   deepseek: chat({
     endpoint: deepSeekChatEndpoint,
@@ -79,7 +80,7 @@ export const compatibleChatAdapters = Object.freeze({
     tokenLimit: 'max_tokens',
   }),
   zai: chat({
-    endpoint: 'https://api.z.ai/api/paas/v4/chat/completions',
+    endpoint: zaiChatEndpoint,
     tokenLimit: 'max_tokens', allowsMissingObject: true, refusals: ['sensitive'],
   }),
 });

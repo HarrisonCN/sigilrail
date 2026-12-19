@@ -396,6 +396,32 @@ boundary. It does not qualify every vendor model or imply live-provider
 billing. The controlled SDK script above with `--qwen-stream` uses Qwen and
 OpenAI on one local SI Key with no vendor calls.
 
+## Single-turn Z.ai Chat streaming (experimental)
+
+Enable `modelHub.zaiChatStreaming: true`, then restart the local Gateway.
+Send one plain-string `user` message with `stream:true` through
+`/v1/chat/completions` using an exact pre-authorized `zai/<model-id>` alias.
+
+The Gateway uses the existing [Z.ai general Chat API](https://docs.z.ai/api-reference/llm/chat-completion)
+with the existing credential and operator `max_tokens`. It does not use or
+configure a separate Coding Plan endpoint. As in the
+[official streaming format](https://docs.z.ai/guides/capabilities/streaming),
+the final choice frame carries both the finish reason and any reported usage.
+The stream must deliver `stop` or `length`, `[DONE]`, and clean EOF. Only
+answer text is relayed. No hidden reasoning, tool data, raw errors or private
+metadata are returned or persisted as usage.
+
+`length` is incomplete. Missing totals stay null; request
+`stream_options:{"include_usage":true}` for normalized downstream counts.
+This compatibility option is not sent to Z.ai. Cancellation and unknown
+outcomes are never automatically retried; stopping the local connection does
+not prove supplier work stopped. Existing loopback, authorization, rate and
+strict quote boundaries are unchanged.
+
+The controlled SDK script above with `--zai-stream` uses Z.ai and OpenAI
+fixtures on one real local SI Key. It does not qualify live accounts, all
+models, media, tooling, stored conversations or vendor billing.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -413,6 +439,7 @@ OpenAI on one local SI Key with no vendor calls.
 | DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |
+| Z.ai Chat stream | Opt-in single-turn general API preview; controlled SI Key, SDK, usage and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed
