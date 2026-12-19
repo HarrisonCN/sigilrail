@@ -36,6 +36,8 @@ export const ModelHubSchema = z.object({
   deepseekChatStreaming: z.literal(true).optional(),
   /** Independent, single-turn Kimi text preview on SDK-compatible Chat. */
   moonshotChatStreaming: z.literal(true).optional(),
+  /** Independent, single-turn Qwen text preview on SDK-compatible Chat. */
+  qwenChatStreaming: z.literal(true).optional(),
   /** Operator-supplied single-attempt USD quote gate; not the durable budget ledger. */
   openaiTextAttemptQuote: OpenAiTextAttemptQuoteV1.optional(),
   universalKeys: z.object({
@@ -87,13 +89,16 @@ export const ModelHubSchema = z.object({
   if(hub.moonshotChatStreaming&&(!hub.moonshot||!hub.openaiCompatibleInference)){
     ctx.addIssue({code:'custom',path:['moonshotChatStreaming'],message:'Requires Kimi and SDK-compatible inference'});
   }
+  if(hub.qwenChatStreaming&&(!hub.qwen||!hub.openaiCompatibleInference)){
+    ctx.addIssue({code:'custom',path:['qwenChatStreaming'],message:'Requires Qwen and SDK-compatible inference'});
+  }
   if (hub.universalKeys && !hub.openaiCompatibleInference) {
     ctx.addIssue({code:'custom', path:['universalKeys'], message:'Requires SDK-compatible inference'});
   }
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });
   if (hub.openaiTextAttemptQuote &&
-      (!hub.openaiCompatibleInference || !hub.universalKeys || hub.openaiResponsesStreaming || hub.anthropicChatStreaming || hub.geminiChatStreaming || hub.deepseekChatStreaming || hub.moonshotChatStreaming ||
+      (!hub.openaiCompatibleInference || !hub.universalKeys || hub.openaiResponsesStreaming || hub.anthropicChatStreaming || hub.geminiChatStreaming || hub.deepseekChatStreaming || hub.moonshotChatStreaming || hub.qwenChatStreaming ||
        providers.length !== 1 || hub.openai?.models.length !== 1 || hub.openai.models[0] !== QUOTED_OPENAI_TEXT_MODEL)) {
     ctx.addIssue({code:'custom', path:['openaiTextAttemptQuote'],
       message:'Requires the quoted OpenAI snapshot alone, non-streaming SDK inference and SI Key issuance'});

@@ -2246,6 +2246,10 @@
           "type": "boolean",
           "const": true
         },
+        "qwenChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {

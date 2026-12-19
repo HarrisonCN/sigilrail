@@ -369,6 +369,33 @@ boundaries. It does not enable remote use, tools, multimodal inputs, a
 session, or live-vendor billing. The SDK smoke above with `--moonshot-stream`
 uses Kimi and OpenAI fixtures on one real local SI Key, without vendor calls.
 
+## Single-turn Qwen Chat streaming (experimental)
+
+Enable `modelHub.qwenChatStreaming: true`, then restart the local Gateway.
+The request is one plain-string `user` message with `stream:true` on
+`/v1/chat/completions`, using an exact, pre-authorized `qwen/<model-id>` alias.
+
+The upstream remains the existing
+[Singapore DashScope endpoint](https://www.alibabacloud.com/help/en/model-studio/singapore-regional-access-information).
+This does not add other regions, workspace-specific credentials, or workspace
+discovery. The Gateway supplies the existing Qwen credential and operator
+`max_tokens`; neither endpoint nor cap is caller-controlled. Only the text
+subset of [Qwen Chat streaming](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions/)
+is handled. Documented null compatibility fields carry no tool action.
+Tool payloads, audio, non-text output, opaque reasoning or unsupported
+finish reasons are not translated into success. Only answer text is relayed.
+
+A supported `stop` or `length` finish, `[DONE]` and clean EOF are required.
+`length` is incomplete. Only the separate matching final usage frame supplies
+counts; missing totals stay null. Request `stream_options:{"include_usage":true}`
+to return normalized usage. The Gateway never retries an unknown outcome;
+local cancellation does not prove that provider-side work stopped.
+
+This opt-in retains loopback, model scope, rate limits and the strict quote
+boundary. It does not qualify every vendor model or imply live-provider
+billing. The controlled SDK script above with `--qwen-stream` uses Qwen and
+OpenAI on one local SI Key with no vendor calls.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -385,6 +412,7 @@ uses Kimi and OpenAI fixtures on one real local SI Key, without vendor calls.
 | Gemini Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
 | DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
+| Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed
