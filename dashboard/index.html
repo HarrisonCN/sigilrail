@@ -654,6 +654,23 @@ tbody tr:hover { background: var(--surface-2); }
         </div>
       </div>
     </div>
+    <section class="card mc-card mh-form" aria-labelledby="mbTitle" id="mbPanel" hidden>
+      <h2 id="mbTitle" data-i18n="mbTitle">Local budget reservations</h2>
+      <p class="muted" data-i18n="mbHelp">A read-only snapshot for an explicitly authorized Gateway observer. These are local reservations, not provider charges.</p>
+      <div class="row"><button id="mbRead" type="button" class="btn sm" aria-describedby="mbStatus" data-i18n="mbRead" disabled>Read local budget</button>
+        <span id="mbStatus" class="muted" role="status" aria-live="polite"></span></div>
+      <div id="mbAmounts" class="kv mh-facts" hidden>
+        <div><span data-i18n="mbMaximum">Lifetime limit (USD)</span><b id="mbUsdMaximum"></b></div>
+        <div><span data-i18n="mbReserved">Reserved locally (USD)</span><b id="mbUsdReserved"></b></div>
+        <div><span data-i18n="mbRemaining">Remaining local allowance (USD)</span><b id="mbUsdRemaining"></b></div>
+        <div><span data-i18n="mbRecords">Recorded holds</span><b id="mbHoldCount"></b></div>
+      </div>
+      <div id="mbTokens" class="kv mh-facts" hidden>
+        <div><span data-i18n="mbTokenMaximum">Lifetime token limit</span><b id="mbTokensMaximum"></b></div>
+        <div><span data-i18n="mbTokenReserved">Reserved token upper bound</span><b id="mbTokensReserved"></b></div>
+        <div><span data-i18n="mbTokenRemaining">Remaining token allowance</span><b id="mbTokensRemaining"></b></div>
+      </div>
+    </section>
     <aside id="mcAccess" class="card mc-card mh-form" hidden>
       <h2 data-i18n="mcTitle">Provider keys</h2>
       <p class="mh-state muted" id="mcAccessReason" role="status"></p>
@@ -745,7 +762,7 @@ tbody tr:hover { background: var(--surface-2); }
   <section class="view" id="view-universal-keys" aria-labelledby="ukTitle">
     <div class="page-head"><h1 id="ukTitle" tabindex="-1" data-i18n="ukTitle">Universal API Keys</h1>
       <button class="btn sm" id="ukBack" type="button" data-i18n="ukBack">Back to Model Hub</button></div>
-    <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. Limits below apply to this process; there is no spending cap.</p></aside>
+    <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. The process-local limits below are separate from any deployment budget.</p></aside>
     <div id="ukHandoff" class="row" hidden><p data-i18n="ukHandoffHelp">Provider managers cannot call models. Sign in as an authorized SI Key issuer to continue with the selected model aliases.</p>
       <button id="ukHandoffSignIn" class="btn sm" type="button" data-i18n="ukHandoffSignIn">Sign in as key issuer</button></div>
     <p id="ukStatus" class="mh-state muted" role="status" aria-live="polite"></p>
@@ -1321,7 +1338,16 @@ const I18N = {
     mcAccessDenied: 'Use a provider manager Gateway key on the direct local Dashboard. A model caller cannot manage provider keys.',
     mcNotEnabled: 'Provider key management is unavailable. Ask the operator to provision managed slots and a separate manager identity, then restart the Gateway.',
     mdCallerSignIn: 'Sign in as model caller',
-    mdBudgetHint: 'Prices are unknown here; there is no spending cap.',
+    mdBudgetHint: 'This catalog does not report prices or budget headroom.',
+    mbTitle: 'Local budget reservations', mbRead: 'Read local budget',
+    mbHelp: 'A read-only snapshot for an explicitly authorized Gateway observer. These are local reservations, not provider charges.',
+    mbMaximum: 'Lifetime limit (USD)', mbReserved: 'Reserved locally (USD)', mbRemaining: 'Remaining local allowance (USD)',
+    mbRecords: 'Recorded holds', mbTokenMaximum: 'Lifetime token limit',
+    mbTokenReserved: 'Reserved token upper bound', mbTokenRemaining: 'Remaining token allowance',
+    mbSignIn: 'Sign in with an authorized Gateway observer credential.', mbIdle: 'Reads only when you request it.',
+    mbLoading: 'Reading the local reservation ledger…', mbReadAt: 'Snapshot read at {at}. A remaining amount does not guarantee another dispatch.',
+    mbExpired: 'Snapshot cleared. Read again for current figures.', mbDenied: 'This Gateway credential cannot read the local budget.',
+    mbUnavailable: 'Local budget unavailable. No figures are shown.', mbRate: 'Read limit reached. Wait briefly before trying again.',
     mdWindows: 'This Gateway runs on native Windows. Provider keys are temporary and SI Key storage is not supported. Use an authorized Gateway caller for the text playground.',
     mdDisabled: 'SI Key issuance is not enabled on this Gateway. Use a separate Gateway caller for the text playground, or ask the operator to provision the issuer and restart.',
     mdNoIssuer: 'No active SI Key issuer matches this provider. Ask the operator to review the issuer and caller permissions, then refresh.',
@@ -1391,7 +1417,7 @@ const I18N = {
     mcTitle: 'Provider keys', mcEncryptedHelp: 'Keys are encrypted in this gateway’s local store and survive restart. Saving a key does not test its validity or discover models.', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
     ukTitle: "Universal API Keys",
     ukBack: "Back to Model Hub",
-    ukBoundary: "Local preview. Only explicitly allowed model aliases. These process-local limits are not spending caps.",
+    ukBoundary: "Local preview. Only explicitly allowed model aliases. These process-local limits are not spending caps; a separate deployment budget may apply.",
     ukGrant: "Model permissions",
     ukModels: "Configured model aliases (select up to 16)",
     ukSelectAll: "Select all available",
@@ -1648,7 +1674,16 @@ const I18N = {
     mcAccessDenied: '请在本机直接打开控制台，使用供应商密钥管理员的网关凭据登录。模型调用者不能管理供应商密钥。',
     mcNotEnabled: '当前无法管理供应商密钥。请联系管理员配置托管密钥槽和独立的管理身份，然后重启网关。',
     mdCallerSignIn: '以模型调用者身份登录',
-    mdBudgetHint: '此处价格未知，未设置消费上限。',
+    mdBudgetHint: '此目录不提供价格或剩余额度。',
+    mbTitle: '本地预算预留', mbRead: '读取本地预算',
+    mbHelp: '只向明确授权的网关观察者提供只读快照。这些数字是本地预留，不是供应商账单。',
+    mbMaximum: '累计上限（美元）', mbReserved: '本地已预留（美元）', mbRemaining: '本地剩余额度（美元）',
+    mbRecords: '预留记录数', mbTokenMaximum: '累计 Token 上限',
+    mbTokenReserved: '已预留 Token 上界', mbTokenRemaining: '剩余 Token 额度',
+    mbSignIn: '请使用已授权的网关观察者身份登录。', mbIdle: '只在你发起请求时读取。',
+    mbLoading: '正在读取本地预留账本…', mbReadAt: '已于 {at} 读取快照。剩余额度不保证下一次请求可以派发。',
+    mbExpired: '快照已清除，请重新读取当前额度。', mbDenied: '当前网关凭据无权读取本地预算。',
+    mbUnavailable: '本地预算不可用，未显示任何金额。', mbRate: '已触发读取限流，请稍后手动重试。',
     mdWindows: '当前网关运行在原生 Windows 上，供应商密钥仅临时保存，不支持 SI Key 存储。请使用获授权的网关调用者身份进入文本测试区。',
     mdDisabled: '此网关未启用 SI Key 签发。可切换至独立的网关调用者身份使用文本测试区，或请管理员配置签发服务并重启网关。',
     mdNoIssuer: '该供应商暂无匹配的有效 SI Key 签发者。请联系管理员核对签发者与模型调用权限，然后刷新。',
@@ -1718,7 +1753,7 @@ const I18N = {
     mcTitle: '供应商密钥', mcEncryptedHelp: '密钥加密保存在当前网关的本地存储中，重启后仍可使用。保存不代表通过供应商验证，也不会发现模型。', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
     ukTitle: "通用 API 密钥",
     ukBack: "返回 Model Hub",
-    ukBoundary: "仅限本机预览和显式授权的模型。此处限额按进程计量，不代表消费上限。",
+    ukBoundary: "仅限本机预览和显式授权的模型。此处按进程计量的限制不是消费上限；部署可以另设本地预算。",
     ukGrant: "模型权限",
     ukModels: "已配置模型别名（最多选 16 项）",
     ukSelectAll: "全选可用别名",
@@ -1927,7 +1962,7 @@ $('#themeBtn').addEventListener('click', () => transition(() => {
 const authCore = window.sigilrailDashboardAuth;
 function getKey() { return authCore.getKey(); }
 function setKey(key, remember) {
-  tiReset(); mhReset(); mcReset(); ukReset(); fcReset();
+  tiReset(); mhReset(); mcReset(); mbReset(); ukReset(); fcReset();
   const saved = authCore.remember(key, remember);
   cfResetIdentity();
   return saved;
@@ -2013,6 +2048,7 @@ function go(view, push = true, requestedModels = [], needsIssuer = false) {
   if (!VIEWS.includes(view) && !['tokens','universal-keys','feature-control'].includes(view)) view = 'overview';
   if (view === state.view && $(`#view-${view}`).classList.contains('active')) return;
   state.view = view;
+  mbReset();
   transition(() => {
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
     markNav();
@@ -2603,6 +2639,8 @@ function updateLive() {
   const m = state.auth === 'needed' ? ['bad', t('needKey')] : state.live === 'live' ? ['ok', t('live')] : state.live === 'polling' ? ['warn', t('polling')] : state.live === 'offline' ? ['bad', t('offline')] : ['', '…'];
   dot.className = 'dot ' + m[0];
   txt.textContent = m[1];
+  if (state.auth==='needed') mbReset();
+  else mbRender();
 }
 function startLive() {
   stopLive();
@@ -3029,9 +3067,88 @@ $('#tiBack').addEventListener('click', () => { tiFocusTarget = '#tiOpen'; go('ov
 window.addEventListener('storage', (event) => {
   if (event.key !== LS.key && event.key !== null) return;
   ukStorageChanged(event);
+  mbReset();
   tiReset(); tiLoad(); mhReset(); mcReset();
   if (state.view === 'models') { mhLoad(); mcLoad(); }
 });
+
+// ─── Local budget: manual observer snapshot, never authorization or billing ───
+const mb = {op:null, snapshot:null, timer:null, message:'mbIdle'};
+const mbEligibleOrigin = () => !window.__MCP_GATEWAY_DEMO__ && location.protocol==='http:' && location.hostname==='127.0.0.1';
+const mbCanRead = () => mbEligibleOrigin() && state.view==='models' && !document.hidden &&
+  state.auth==='ok' && !!getKey();
+function mbRender() {
+  const snapshot = mb.snapshot, tokens = snapshot?.lifetimeTokens;
+  $('#mbPanel').hidden = !mbEligibleOrigin();
+  $('#mbRead').disabled = !!mb.op || !mbCanRead();
+  $('#mbAmounts').hidden = !snapshot; $('#mbTokens').hidden = !tokens;
+  for (const [id,value] of [
+    ['mbUsdMaximum',snapshot?.maximumUsd],['mbUsdReserved',snapshot?.reservedUsd],
+    ['mbUsdRemaining',snapshot?.remainingUsd],['mbHoldCount',snapshot?.recordedHolds],
+    ['mbTokensMaximum',tokens?.maximum],['mbTokensReserved',tokens?.reservedUpperBound],
+    ['mbTokensRemaining',tokens?.remaining],
+  ]) $('#'+id).textContent = typeof value==='number' ? new Intl.NumberFormat(lang).format(value) : value ?? '';
+  $('#mbStatus').textContent = snapshot ? t('mbReadAt',{at:new Date(snapshot.at).toLocaleTimeString(lang)}) :
+    t(mb.message==='mbIdle' && !mbCanRead() ? 'mbSignIn' : mb.message);
+}
+function mbReset(message='mbIdle') {
+  mb.op?.abort(); mb.op=null;
+  clearTimeout(mb.timer); mb.timer=null;
+  mb.snapshot=null; mb.message=message; mbRender();
+}
+function mbDecode(data) {
+  const count = v => Number.isSafeInteger(v) && v>=0;
+  const atoms = v => {
+    if (typeof v!=='string' || !/^(?:0|[1-9]\d{0,9})\.\d{9}$/.test(v)) throw Error();
+    const n=BigInt(v.replace('.',''));
+    if (n>1_000_000_000_000_000_000n) throw Error();
+    return n;
+  };
+  if (data?.version!==1 || data.scope!=='deployment-lifetime' ||
+      data.basis!=='conservative-local-reservations' || data.currency!=='USD' || !count(data.recordedHolds)) throw Error();
+  const max=atoms(data.maximumUsd), reserved=atoms(data.reservedUsd);
+  if (max<=0n || atoms(data.remainingUsd)!==(reserved<max ? max-reserved : 0n)) throw Error();
+  const tokens=data.lifetimeTokens;
+  if (tokens!==null && (!tokens || !count(tokens.maximum) || tokens.maximum<1 || tokens.maximum>1_000_000_000 ||
+     !count(tokens.reservedUpperBound) || !count(tokens.remaining) ||
+     tokens.remaining!==Math.max(0,tokens.maximum-tokens.reservedUpperBound))) throw Error();
+  return {at:Date.now(),maximumUsd:data.maximumUsd,reservedUsd:data.reservedUsd,
+    remainingUsd:data.remainingUsd,recordedHolds:data.recordedHolds,lifetimeTokens:tokens};
+}
+$('#mbRead').addEventListener('click',async()=>{
+  if (!mbCanRead() || mb.op) return;
+  const actor = getKey(), op = new AbortController();
+  mbReset(); mb.op=op; mb.message='mbLoading'; mbRender();
+  const active = () => mb.op===op && mbCanRead() && getKey()===actor;
+  const timer = setTimeout(()=>op.abort(),5000);
+  try {
+    const response = await fetch('/api/v1/ai/budget/lifetime',{
+      headers:{Authorization:'Bearer '+actor},signal:op.signal,redirect:'error',cache:'no-store',credentials:'omit',
+    });
+    if (!active()) return;
+    if (op.signal.aborted) throw Error();
+    if (response.status!==200) {
+      // Do not surface response text, keys, or totals on any failure.
+      mb.message=[401,403].includes(response.status) ? 'mbDenied' : response.status===429 ? 'mbRate' : 'mbUnavailable';
+      await response.body?.cancel().catch(()=>{});
+      return;
+    }
+    const snapshot=mbDecode(await readModelHubJson(response,4096));
+    if (!active()) return;
+    if (op.signal.aborted) throw Error();
+    mb.snapshot=snapshot;
+    mb.timer=setTimeout(()=>{if(mb.snapshot===snapshot) mbReset('mbExpired');},30_000);
+  } catch { if(active()) mb.message='mbUnavailable'; }
+  finally {
+    clearTimeout(timer);
+    if(mb.op===op) {
+      if (!active()) mbReset();
+      else { mb.op=null; mbRender(); }
+    }
+  }
+});
+window.addEventListener('pagehide',()=>mbReset());
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) mbReset(); else mbRender(); });
 
 // ─── AI Model Hub (experimental, operator-configured text only) ───────────────
 const modelHubProviderNames = new Map([
@@ -4507,8 +4624,8 @@ $('#ukTest').addEventListener('click',async()=>{
   }
 });
 // Bound the small local response and never render a raw provider or proxy error.
-async function ukCallJson(response) {
-  const maxBytes = 256 * 1024, reader = response.body?.getReader();
+async function readModelHubJson(response, maxBytes = 256 * 1024) {
+  const reader = response.body?.getReader();
   if (!reader) throw Error();
   const decoder = new TextDecoder('utf-8',{fatal:true});
   let bytes = 0, text = '';
@@ -4569,7 +4686,7 @@ $('#ukCall').addEventListener('click',async()=>{
       headers:{authorization:'Bearer '+uk.secret,'content-type':'application/json'},
       body:JSON.stringify({model,input:'Reply with the word OK only.',store:false,stream:false}),signal:request.signal});
     if (!current()) return;
-    const body = await ukCallJson(response);
+    const body = await readModelHubJson(response);
     if (!current()) return;
     if (request.signal.aborted) throw Error();
     if (response.status!==200) {

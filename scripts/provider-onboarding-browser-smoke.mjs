@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { Gateway } from '../dist/gateway/index.js';
 import { QUOTED_OPENAI_TEXT_MODEL } from '../dist/costs/model-attempt-quote.js';
 import { initializeModelHubLifetimeHold } from '../dist/costs/model-lifetime-hold.js';
@@ -20,6 +21,7 @@ const key = () => randomBytes(32).toString('base64url');
 const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key(), secondDirectoryKey=key();
 const calls = [], directoryCalls=[], secondDirectoryCalls=[];
 const quoteProviderSecret = key(), quoteProviderEnv = 'SIGILRAIL_PROVIDER_QUOTE_BROWSER';
+const budgetObserver = key();
 const quoteBudgetEnv = 'SIGILRAIL_MODEL_BUDGET_QUOTE_BROWSER';
 const quotedCalls = [];
 const fixture = createServer((req, res) => {
@@ -657,10 +659,11 @@ try {
   process.env[quoteBudgetEnv] = key();
   const target = QUOTED_OPENAI_TEXT_MODEL, quote = '0.500160000';
   const lifetimeReservation = {file:join(dir,'quote.db'),storeId:randomUUID(),
-    integrityKeyEnv:quoteBudgetEnv,maximumUsd:quote};
+    integrityKeyEnv:quoteBudgetEnv,maximumUsd:quote,maximumReservedTokens:400_032,observerClientIds:['key:budget-observer']};
   initializeModelHubLifetimeHold(lifetimeReservation);
   const now = Date.now();
-  const quoteConfig = {...config,modelHub:{
+  const quoteConfig = {...config,auth:{...config.auth,
+    apiKeys:[...config.auth.apiKeys,{name:'budget-observer',key:budgetObserver}]},modelHub:{
     universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
     openai:{apiKeyEnv:quoteProviderEnv,models:[target],clientIds:['key:issuer'],maxOutputTokens:32},
     openaiTextAttemptQuote:{version:'fixture-v1',validFrom:now-30_000,expiresAt:now+300_000,maximumUsd:quote,
@@ -710,6 +713,87 @@ try {
   assert.deepEqual(quotedCalls,['dispatched']);
   assert.deepEqual(errors,[]);
   console.log('SI Key test diagnostics: a dispatched unknown outcome is not called free; the persisted lifetime quote then rejects before provider dispatch after restart, with no retry.');
+
+  // Budget UI is outside issuer management and uses the same server-enforced observer route.
+  const budgetPath=origin+'/api/v1/ai/budget/lifetime';
+  const readBudget=page.locator('#mbRead'), budgetAmounts=page.locator('#mbAmounts');
+  const budgetStatus=page.locator('#mbStatus'), budgetTokens=page.locator('#mbTokens');
+  const budgetReads=[];
+  page.on('request',req=>{if(req.url()===budgetPath) budgetReads.push(req.method());});
+  const readOnce=async status=>{
+    const [reply]=await Promise.all([page.waitForResponse(r=>r.url()===budgetPath),readBudget.click()]);
+    assert.equal(reply.status(),status);
+    assert.equal(reply.request().method(),'GET');
+    return reply;
+  };
+  await page.locator('#ukBack').click();
+  assert.deepEqual(budgetReads,[]);
+  await readOnce(403);
+  await budgetStatus.filter({hasText:'This Gateway credential cannot read the local budget.'}).waitFor();
+  assert(await budgetAmounts.isHidden());
+  assert.equal(await page.locator('#mbUsdReserved').textContent(),'');
+  await remember(page,budgetObserver);
+  assert.deepEqual(budgetReads,['GET']); // no page-load or identity-triggered reads
+  await readOnce(200);
+  await budgetAmounts.waitFor();
+  assert.equal(await page.locator('#mbUsdMaximum').textContent(),quote);
+  assert.equal(await page.locator('#mbUsdReserved').textContent(),quote);
+  assert.equal(await page.locator('#mbUsdRemaining').textContent(),'0.000000000');
+  assert.equal(await page.locator('#mbHoldCount').textContent(),'1');
+  assert(await budgetTokens.isVisible());
+  assert.equal(await page.locator('#mbTokensReserved').textContent(),'400,032');
+  assert.equal(await page.locator('#mbTokensRemaining').textContent(),'0');
+  await page.locator('#langBtn').click();
+  assert.equal(await page.locator('#mbTitle').textContent(),'本地预算预留');
+  assert.match(await page.locator('#mbPanel').textContent(),/不是供应商账单/);
+  assert.equal(await page.locator('#mbUsdReserved').textContent(),quote);
+  await page.locator('#langBtn').click();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+
+  // Polling is intentionally absent. Space explicit reads over the backend's one-second window.
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.deepEqual(budgetReads,['GET','GET']);
+  const busy=new DatabaseSync(lifetimeReservation.file);
+  try {
+    busy.exec('BEGIN IMMEDIATE');
+    await readOnce(503);
+    await budgetStatus.filter({hasText:'Local budget unavailable. No figures are shown.'}).waitFor();
+    assert(await budgetAmounts.isHidden());
+    assert(await budgetTokens.isHidden());
+    assert.equal(await page.locator('#mbUsdReserved').textContent(),'');
+  } finally { busy.close(); }
+  await new Promise(resolve=>setTimeout(resolve,1100));
+
+  // Delay only delivery of a genuine successful Response to the old page, not its auth or body.
+  const peerBudget=await context.newPage();
+  await peerBudget.goto(origin+'/dashboard#models');
+  try {
+    await page.evaluate(()=>{
+      const fetchOriginal=window.fetch;
+      window.fetch=async (input, options)=>{
+        const response=await fetchOriginal(input,options);
+        if(input==='/api/v1/ai/budget/lifetime'){
+          window.fetch=fetchOriginal;
+          await new Promise(resolve=>{window.releaseBudgetView=resolve;});
+        }
+        return response;
+      };
+    });
+    await readOnce(200);
+    await page.waitForFunction(()=>typeof window.releaseBudgetView==='function');
+    await remember(peerBudget,issuer);
+    await budgetStatus.filter({hasText:'Reads only when you request it.'}).waitFor();
+    await page.evaluate(async()=>{window.releaseBudgetView();await new Promise(r=>setTimeout(r,0));});
+    assert(await budgetAmounts.isHidden());
+    assert.equal(await page.locator('#mbUsdReserved').textContent(),'');
+    await readOnce(403);
+    await budgetStatus.filter({hasText:'This Gateway credential cannot read the local budget.'}).waitFor();
+    assert(await budgetAmounts.isHidden());
+  } finally { await peerBudget.close(); }
+  assert.deepEqual(budgetReads,['GET','GET','GET','GET','GET']);
+  assert.deepEqual(quotedCalls,['dispatched']);
+  assert.deepEqual(errors,[]);
+  console.log('Local budget observer: explicit reads, exact authenticated amount and token figures, EN/ZH, issuer refusal, SQLite busy state cleared, late observer reply discarded after account change, no additional dispatch.');
 
   console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; scoped templates, denied unselected alias, isolated stale reads on rotation and recovered both stores on Gateway reopen.`);
 } finally {

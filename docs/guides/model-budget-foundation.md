@@ -109,6 +109,13 @@ model-call permission; an observer must not be a model caller or SI Key
 issuer. The endpoint accepts the operator's regular Gateway authentication,
 not a delegated SI Key. Without this setting it is unavailable.
 
+In the local Dashboard, sign in with that observer and open **AI Model Hub →
+Local budget reservations → Read local budget**. This performs one read, not
+a provider request or background poll. Failed reads clear the old numbers.
+Switching accounts or leaving the panel clears the snapshot; after 30 seconds
+it also clears automatically. Select **Read local budget** again to get a new
+snapshot.
+
 The authenticated ledger returns exact USD decimal strings `maximumUsd`,
 `reservedUsd`, and `remainingUsd` plus the number of recorded holds. If a
 lifetime token cap is enabled, `lifetimeTokens` reports its maximum, occupied
