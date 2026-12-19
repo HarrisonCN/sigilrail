@@ -1,7 +1,8 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createSecretKey, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -129,8 +130,6 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest);
     expect(candidate).toMatchObject({mode:'candidate-created',authorizationApplied:false,
       candidateSha256:preview.candidateSha256,reviewDigest:preview.reviewDigest});
-    expect(lstatSync(candidate.candidatePath).mode&0o777).toBe(0o600);
-    expect(lstatSync(candidate.candidatePath).nlink).toBe(1);
     expect(readdirSync(dir).sort()).toEqual([...before,'gateway.authorized.json'].sort());
     const out=await loadConfig(candidate.candidatePath), from=await loadConfig(setup.configPath);
     expect(out.modelHub).toEqual({...from.modelHub,gemini:{credentialSource:'managed-encrypted',
@@ -138,19 +137,34 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     expect(out.auth).toEqual(from.auth);
     expect(readFileSync(setup.configPath,'utf8')).toBe(original);
     expect(loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest).modelHub).toEqual(out.modelHub);
-    const originalCandidate=readFileSync(candidate.candidatePath,'utf8');
-    chmodSync(candidate.candidatePath,0o644);
-    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('gateway.authorized.json is missing, nonprivate');
-    chmodSync(candidate.candidatePath,0o600);
-    const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
-    const altered=JSON.parse(originalCandidate);
-    altered.modelHub.universalKeys.storeId=randomUUID();
-    const wrongStore=JSON.stringify(altered,null,2)+'\n';
-    writeFileSync(candidate.candidatePath,wrongStore);
-    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('does not match');
-    const foreignReviewDigest=sha(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sha(original),sha(wrongStore)]));
-    expect(()=>loadReviewedLocalModelRelay(setup.configPath,foreignReviewDigest)).toThrow('does not match');
-    writeFileSync(candidate.candidatePath,originalCandidate);
+    // Keep permission checks, changes and bytes on the same owned fixture
+    // descriptor instead of checking a path and reopening it for writes.
+    const fd=openSync(candidate.candidatePath,constants.O_RDWR|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try {
+      const st=fstatSync(fd);
+      expect(st.isFile()).toBe(true);
+      expect(st.uid).toBe(process.getuid!());
+      expect(st.mode&0o777).toBe(0o600);
+      expect(st.nlink).toBe(1);
+      const originalCandidate=readFileSync(fd,'utf8');
+      const rewrite=(text:string)=>{
+        const bytes=Buffer.from(text,'utf8');
+        ftruncateSync(fd,0);
+        expect(writeSync(fd,bytes,0,bytes.length,0)).toBe(bytes.length);
+      };
+      fchmodSync(fd,0o644);
+      expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('gateway.authorized.json is missing, nonprivate');
+      fchmodSync(fd,0o600);
+      const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+      const altered=JSON.parse(originalCandidate);
+      altered.modelHub.universalKeys.storeId=randomUUID();
+      const wrongStore=JSON.stringify(altered,null,2)+'\n';
+      rewrite(wrongStore);
+      expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('does not match');
+      const foreignReviewDigest=sha(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sha(original),sha(wrongStore)]));
+      expect(()=>loadReviewedLocalModelRelay(setup.configPath,foreignReviewDigest)).toThrow('does not match');
+      rewrite(originalCandidate);
+    } finally { closeSync(fd); }
     writeFileSync(setup.configPath,JSON.stringify(changed,null,2)+'\n');
     expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('does not match');
     writeFileSync(setup.configPath,original);
