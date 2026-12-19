@@ -15,8 +15,9 @@ const sameRevision=(a:BigIntStats,b:BigIntStats)=>
   sameObject(a,b)&&a.ctimeNs===b.ctimeNs&&a.mtimeNs===b.mtimeNs&&a.size===b.size;
 const badConfig=()=>new Error('Use an unmodified private gateway.json from setup-model-relay. No active configuration was changed.');
 const reviewMismatch=()=>new Error('The review digest does not match the current configuration and exact models. Run the preview again.');
+const isDigest=(value:string)=>/^[0-9a-f]{64}$/.test(value);
 
-function readOriginal(path:string,uid:bigint){
+function readPrivateConfig(path:string,uid:bigint){
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const stat=fstatSync(fd,{bigint:true});
@@ -60,21 +61,36 @@ function interpret(source:string,dir:string){
     const build=(aliases:readonly string[],remaining:readonly string[])=>makeLocalRelayConfig(dir,
       explicitRelayModels(aliases,remaining),auth[0]!.key,auth[1]!.key,{vault:id,issuance});
     if(serializeLocalRelayConfig(build(approved,discovery))!==source) throw badConfig();
-    return {approved,discovery,build};
+    return {approved,discovery,build,config};
   } catch {throw badConfig();}
 }
 
-/** Offline deployment review only. Never starts or modifies a running Gateway or either store. */
-export function reviewLocalModelRelayAuthorization(configFile:string, aliases:readonly string[], approvedDigest?:string){
+function proposedConfig(source:ReturnType<typeof interpret>,aliases:readonly string[]){
+  const targets=new Set(aliases.map(alias=>alias.split('/')[0]!));
+  if(!aliases.length||[...targets].some(provider=>!source.discovery.includes(provider)))
+    throw new Error('Select only models whose provider is currently configured as discovery-only.');
+  const candidate=source.build([...source.approved,...aliases],source.discovery.filter(provider=>!targets.has(provider)));
+  assertLocalRelayPromptProfile(validateConfig(candidate));
+  return serializeLocalRelayConfig(candidate);
+}
+
+function reviewDigests(source:string,candidate:string) {
+  const sourceSha256=sha256(source), candidateSha256=sha256(candidate);
+  const reviewDigest=sha256(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sourceSha256,candidateSha256]));
+  return {sourceSha256,candidateSha256,reviewDigest};
+}
+
+type PrivateRelayFiles = {
+  uid:bigint; directory:number; dir:string; candidatePath:string; source:string;
+  checkDirectory:()=>void; checkSource:()=>void;
+};
+
+function withPrivateRelayFiles<T>(configFile:string, run:(files:PrivateRelayFiles)=>T):T {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   const processUid=process.getuid?.();
   if(processUid===undefined) throw badConfig();
   const sourcePath=resolve(configFile), dir=dirname(sourcePath), uid=BigInt(processUid);
   if(basename(sourcePath)!=='gateway.json') throw badConfig();
-  // Fail before reflecting invalid or credential-like command arguments in the review.
-  if(!aliases.length) throw new Error('Specify at least one exact provider/model alias to authorize.');
-  explicitRelayModels(aliases,[]);
-  if(approvedDigest!==undefined&&!/^[0-9a-f]{64}$/.test(approvedDigest)) throw reviewMismatch();
   let directory:number|undefined;
   try {
     directory=openSync(dir,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
@@ -85,27 +101,38 @@ export function reviewLocalModelRelayAuthorization(configFile:string, aliases:re
         (current.mode&0o7777n)!==0o700n||realpathSync(dir)!==dir) throw badConfig();
     };
     checkDirectory();
-    const {text:source,stat}=readOriginal(sourcePath,uid);
-    const {approved,discovery,build}=interpret(source,dir);
-    const targets=new Set(aliases.map(alias=>alias.split('/')[0]!));
-    if([...targets].some(provider=>!discovery.includes(provider)))
-      throw new Error('Select only models whose provider is currently configured as discovery-only.');
-    const candidate=build([...approved,...aliases],discovery.filter(provider=>!targets.has(provider)));
-    assertLocalRelayPromptProfile(validateConfig(candidate));
-    const bytes=serializeLocalRelayConfig(candidate);
-    const sourceSha256=sha256(source), candidateSha256=sha256(bytes);
-    const reviewDigest=sha256(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sourceSha256,candidateSha256]));
+    const {text:source,stat}=readPrivateConfig(sourcePath,uid);
     const candidatePath=join(dir,'gateway.authorized.json');
-    const status={authorizationApplied:false,sourceSha256,candidateSha256,reviewDigest,
-      addedAliases:[...aliases],preservedAliases:approved,caller:'key:model-issuer',candidatePath};
     const checkSource=()=>{
       checkDirectory();
-      const current=readOriginal(sourcePath,uid);
+      const current=readPrivateConfig(sourcePath,uid);
       if(!sameRevision(stat,current.stat)||current.text!==source) throw reviewMismatch();
     };
+    return run({uid,directory,dir,candidatePath,source,checkDirectory,checkSource});
+  } catch (error) {
+    // Never echo operating system details involving caller-controlled paths.
+    if((error as NodeJS.ErrnoException).code) throw badConfig();
+    throw error;
+  } finally {
+    if(directory!==undefined) closeSync(directory);
+  }
+}
+
+/** Offline deployment review only. Never starts or modifies a running Gateway or either store. */
+export function reviewLocalModelRelayAuthorization(configFile:string, aliases:readonly string[], approvedDigest?:string){
+  // Fail before reflecting invalid or credential-like command arguments in the review.
+  if(!aliases.length) throw new Error('Specify at least one exact provider/model alias to authorize.');
+  explicitRelayModels(aliases,[]);
+  if(approvedDigest!==undefined&&!isDigest(approvedDigest)) throw reviewMismatch();
+  return withPrivateRelayFiles(configFile,({uid,directory,dir,candidatePath,source,checkDirectory,checkSource})=>{
+    const active=interpret(source,dir);
+    const bytes=proposedConfig(active,aliases);
+    const digests=reviewDigests(source,bytes);
+    const status={authorizationApplied:false,...digests,addedAliases:[...aliases],
+      preservedAliases:active.approved,caller:'key:model-issuer',candidatePath};
     checkSource();
     if(approvedDigest===undefined) return {mode:'preview-only',...status};
-    if(approvedDigest!==reviewDigest) throw reviewMismatch();
+    if(approvedDigest!==digests.reviewDigest) throw reviewMismatch();
 
     // Separate file, create only. Never rename over a user's config or open an
     // existing output, and never write half a candidate under its public name.
@@ -139,11 +166,30 @@ export function reviewLocalModelRelayAuthorization(configFile:string, aliases:re
       } catch { /* Leave uncertain data untouched. */ }
     }
     return {mode:'candidate-created',...status};
-  } catch (error) {
-    // Never echo operating system details involving caller-controlled paths.
-    if((error as NodeJS.ErrnoException).code) throw badConfig();
-    throw error;
-  } finally {
-    if(directory!==undefined) closeSync(directory);
-  }
+  });
+}
+
+/** Return the exact reviewed snapshot for one local startup, not a path to load again. */
+export function loadReviewedLocalModelRelay(configFile:string,digest:string){
+  if(!isDigest(digest)) throw reviewMismatch();
+  return withPrivateRelayFiles(configFile,({uid,dir,candidatePath,source,checkSource})=>{
+    const original=interpret(source,dir);
+    const readCandidate=()=>{
+      try { return readPrivateConfig(candidatePath,uid); }
+      catch { throw new Error('The reviewed gateway.authorized.json is missing, nonprivate, or changed while reading. No listener was started.'); }
+    };
+    const candidate=readCandidate();
+    if(reviewDigests(source,candidate.text).reviewDigest!==digest) throw reviewMismatch();
+    const evaluated=interpret(candidate.text,dir);
+    const retained=new Set(original.approved);
+    const additions=evaluated.approved.filter(alias=>!retained.has(alias));
+    // Reconstruct rather than trusting a matching digest to approve arbitrary
+    // changes. This rejects removals, alternate principals/stores, and grants
+    // outside the discovery-only slots of the same original installation.
+    if(!additions.length||proposedConfig(original,additions)!==candidate.text) throw reviewMismatch();
+    checkSource();
+    const current=readCandidate();
+    if(!sameRevision(candidate.stat,current.stat)||candidate.text!==current.text) throw reviewMismatch();
+    return evaluated.config;
+  });
 }

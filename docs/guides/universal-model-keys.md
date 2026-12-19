@@ -124,16 +124,31 @@ model list between steps. It is not a signature, an entitlement check, an
 independently authenticated policy head, or a rollback mechanism. The command
 does not check the provider directory, need storage roots, open either store,
 contact providers, or hot-reload the Gateway. It refuses to modify a custom
-configuration or overwrite an existing candidate. Review the reported
-`candidateSha256`; if the source changes after staging, generate a fresh
-candidate rather than starting with the outdated one.
+configuration or overwrite an existing candidate.
 
-Validate the new file, stop the original Gateway, then explicitly select the
-reviewed candidate when starting with the same two storage roots. Only that
-deployment action can activate the proposed allowlist. Sign in as SI Key issuer
-and create a scoped key; the saved vendor credential need not be re-entered.
-Existing authorized aliases and principals and both stores are preserved. Other
-discovery providers remain discovery-only, and unselected models stay denied.
+Stop the original Gateway. Pass the original `gateway.json` and the same review
+digest to explicitly start the checked candidate with the same storage roots:
+
+```sh
+sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.json" --reviewed-model-relay "$REVIEW_DIGEST"
+```
+
+In this mode, startup finds the fixed sibling `gateway.authorized.json` and
+requires both files to match the digest and the exact allowed change. It
+refuses missing, changed, or nonprivate files rather than falling back to an
+unreviewed configuration. If either file changes, perform a fresh review
+and stage a new candidate before starting. The running process uses the
+verified snapshot; watchers, SIGHUP, and admin configuration reload cannot
+replace it. Normal Provider Key and SI Key operations still work. You can
+choose a different local port or log level with the corresponding CLI flag;
+unset `MCP_GATEWAY_*` configuration override variables in this mode.
+
+Sign in as SI Key issuer and create a scoped key. The saved vendor credential
+need not be re-entered. Existing authorized aliases, named principals, and
+both stores are preserved. Other discovery providers remain discovery-only,
+and unselected models stay denied. The manual option to start an operator
+configuration without a review digest is unchanged and does not provide
+these startup checks.
 
 For a customized relay, retain the manual deployment path: stop the Gateway,
 remove `discoveryOnly` only from the reviewed slot, set `models` to the exact

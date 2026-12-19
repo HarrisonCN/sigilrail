@@ -112,6 +112,8 @@ export interface GatewayOptions {
   plugins?: PluginSource[];
   /** Re-read the config from its source (enables `POST /api/v1/admin/reload`; set by the CLI). */
   reloadFromDisk?: () => Promise<GatewayConfig>;
+  /** Run a reviewed local configuration snapshot without authorization-changing reloads. */
+  pinConfigUntilRestart?: true;
   /** Private POSIX database, explicitly provisioned by the operator. Controls only delegated /metrics. */
   managedMetricsFile?: string;
 }
@@ -1417,6 +1419,7 @@ export class Gateway {
    * still require a restart.
    */
   async reload(next: GatewayConfig, ifCurrent?: {generation:number;error:Error}): Promise<void> {
+    if(this.options.pinConfigUntilRestart) throw new Error('Reviewed local relay configuration is fixed until restart');
     return runInScope(this.instanceScope, async () => {
       try {
         await this.reloadInScope(next,ifCurrent);

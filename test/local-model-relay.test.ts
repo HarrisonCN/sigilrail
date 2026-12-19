@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { createSecretKey, randomBytes } from 'node:crypto';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash, createSecretKey, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +12,7 @@ import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
-import { reviewLocalModelRelayAuthorization } from '../src/setup/local-model-authorization-review.js';
+import { loadReviewedLocalModelRelay, reviewLocalModelRelayAuthorization } from '../src/setup/local-model-authorization-review.js';
 import { provisionLocalModelRelay, relayRootNames } from '../src/setup/local-model-relay.js';
 
 describe.skipIf(process.platform==='win32')('opt-in local text relay configuration',()=>{
@@ -19,6 +20,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
   const nativeFetch = globalThis.fetch;
   const alias = 'gemini/one-text-model';
   const root = () => randomBytes(32).toString('base64url');
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   beforeEach(()=>{
     parent=mkdtempSync(join(realpathSync(tmpdir()),'local-model-relay-'));
     dir=join(parent,'new');
@@ -97,6 +99,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
     expect(preview).toMatchObject({mode:'preview-only',authorizationApplied:false,
       caller:'key:model-issuer',addedAliases:[alias],preservedAliases:['openai/existing-model']});
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('gateway.authorized.json is missing');
     expect(readdirSync(dir).sort()).toEqual(before);
     expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,['openai/another-model'])).toThrow('discovery-only');
     expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,['gemini/sk-fixture'])).toThrow('Never enter a credential');
@@ -134,7 +137,81 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       models:[alias.split('/')[1]!],clientIds:['key:model-issuer']}});
     expect(out.auth).toEqual(from.auth);
     expect(readFileSync(setup.configPath,'utf8')).toBe(original);
+    expect(loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest).modelHub).toEqual(out.modelHub);
+    const originalCandidate=readFileSync(candidate.candidatePath,'utf8');
+    chmodSync(candidate.candidatePath,0o644);
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('gateway.authorized.json is missing, nonprivate');
+    chmodSync(candidate.candidatePath,0o600);
+    const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+    const altered=JSON.parse(originalCandidate);
+    altered.modelHub.universalKeys.storeId=randomUUID();
+    const wrongStore=JSON.stringify(altered,null,2)+'\n';
+    writeFileSync(candidate.candidatePath,wrongStore);
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('does not match');
+    const foreignReviewDigest=sha(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sha(original),sha(wrongStore)]));
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,foreignReviewDigest)).toThrow('does not match');
+    writeFileSync(candidate.candidatePath,originalCandidate);
+    writeFileSync(setup.configPath,JSON.stringify(changed,null,2)+'\n');
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest)).toThrow('does not match');
+    writeFileSync(setup.configPath,original);
+    expect(loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest).modelHub).toEqual(out.modelHub);
   });
+  it('starts the real CLI with the reviewed snapshot and never reloads a different file into its scope',async()=>{
+    const setup=await provisionLocalModelRelay(dir,[],undefined,['gemini']);
+    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
+    const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest);
+    const args=(digest:string)=>['--import','tsx',cli,'start','--config',setup.configPath,
+      '--reviewed-model-relay',digest,'--port','0'];
+    const clean=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith('MCP_GATEWAY_')));
+    const wrong=spawnSync(process.execPath,args('0'.repeat(64)),{encoding:'utf8',timeout:15_000,env:clean});
+    expect(wrong.status).toBe(1);
+    expect(wrong.stderr+wrong.stdout).toMatch(/review digest does not match/);
+    expect(wrong.stderr+wrong.stdout).not.toContain('listening on');
+    const override=spawnSync(process.execPath,args(preview.reviewDigest),{encoding:'utf8',timeout:15_000,
+      env:{...clean,MCP_GATEWAY_HOST:'127.0.0.2'}});
+    expect(override.status).toBe(1);
+    expect(override.stderr+override.stdout).toMatch(/Unset the MCP_GATEWAY_\*/);
+    expect(override.stderr+override.stdout).not.toContain('listening on');
+    const child=spawn(process.execPath,args(preview.reviewDigest),{env:clean,stdio:['ignore','pipe','pipe']});
+    const closed=once(child,'close');
+    let transcript='';
+    for(const stream of [child.stdout,child.stderr])
+      stream.on('data',data=>{transcript=(transcript+data.toString()).slice(-8192);});
+    try {
+      const base=await vi.waitFor(()=>{
+        const address=/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(transcript)?.[1];
+        if(!address) throw new Error('Reviewed CLI did not bind the IPv4 loopback listener');
+        return address;
+      },{timeout:15_000,interval:25});
+      const headers={authorization:'Bearer '+setup.issuerKey};
+      const listed=async(token:string)=>{
+        const response=await nativeFetch(base+'/v1/models',{headers:{authorization:'Bearer '+token},
+          signal:AbortSignal.timeout(2000)});
+        expect(response.status).toBe(200);
+        return (await response.json()).data.map((row:{id:string})=>row.id);
+      };
+      expect(await listed(setup.issuerKey)).toEqual([alias]);
+      const minted=await nativeFetch(base+'/api/v1/ai/keys',{method:'POST',
+        headers:{...headers,'content-type':'application/json'},signal:AbortSignal.timeout(2000),
+        body:JSON.stringify({models:[alias],rpm:6,concurrency:1,ttlSeconds:300})});
+      expect(minted.status).toBe(201);
+      const {apiKey}=await minted.json();
+      expect(await listed(apiKey)).toEqual([alias]);
+      const replacement=JSON.parse(readFileSync(candidate.candidatePath,'utf8'));
+      replacement.modelHub.gemini.models=['not-reviewed'];
+      writeFileSync(candidate.candidatePath,JSON.stringify(replacement,null,2)+'\n');
+      expect(child.kill('SIGHUP')).toBe(true);
+      await vi.waitFor(()=>expect(transcript.includes('reviewed local relay authorization is fixed until restart')).toBe(true));
+      const reload=await nativeFetch(base+'/api/v1/admin/reload',{method:'POST',headers,signal:AbortSignal.timeout(2000)});
+      expect(reload.status).toBe(403);
+      expect(await listed(setup.issuerKey)).toEqual([alias]);
+      expect(await listed(apiKey)).toEqual([alias]);
+    } finally {
+      child.kill('SIGTERM');
+      const limit=setTimeout(()=>child.kill('SIGKILL'),3000).unref();
+      try { await closed; } finally {clearTimeout(limit);}
+    }
+  },60_000);
   it('allows catalog discovery before authorization, then reuses that vault entry for an explicitly authorized SI Key after restart',async()=>{
     const secret='fixture-gemini-secret-'+root();
     const model='one-text-model';
@@ -176,8 +253,9 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(ModelHubSchema.safeParse({...hub,geminiChatStreaming:true}).success).toBe(false);
       expect(ModelHubSchema.safeParse({...hub,qwen:slot}).success).toBe(false);
       let base='';
-      async function start(path=setup.configPath){
-        gateway=new Gateway({...await loadConfig(path),port:0,logLevel:'error'});
+      async function start(reviewDigest?:string){
+        const config=reviewDigest ? loadReviewedLocalModelRelay(setup.configPath,reviewDigest) : await loadConfig(setup.configPath);
+        gateway=new Gateway({...config,port:0,logLevel:'error'},reviewDigest?{pinConfigUntilRestart:true}:{});
         await gateway.start();
         base='http://127.0.0.1:'+gateway.address()!.port;
       }
@@ -217,7 +295,6 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       const before=readFileSync(setup.configPath,'utf8');
       const privateFiles=['provider-vault.sqlite','si-keys.sqlite'].map(file=>join(dir,file));
       const oldDatabases=privateFiles.map(file=>readFileSync(file));
-      const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
       const runReview=(options:string[]=[])=>JSON.parse(execFileSync(process.execPath,
         ['--import','tsx',cli,'review-model-relay-authorization','--config',setup.configPath,'--model',alias,...options],
         {encoding:'utf8',timeout:15_000,env:Object.fromEntries(Object.entries(process.env)
@@ -233,8 +310,9 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       await start();
       expect((await provision(alias)).status).toBe(403);
       await gateway!.stop();gateway=undefined;
-      // Explicitly choosing the distinct candidate is the deployment action.
-      await start(candidate.candidatePath);
+      // Explicitly starting the verified snapshot is the deployment action.
+      await start(preview.reviewDigest);
+      await expect(gateway!.reload(await loadConfig(setup.configPath))).rejects.toThrow('fixed until restart');
       const persisted=(await (await slots()).json()).credentials[0];
       expect(persisted).toMatchObject({configured:true,revision,onboarding:{siKey:'issuer-sign-in'}});
       expect((await provision('gemini/another-listed-model')).status).toBe(403);
