@@ -79,10 +79,21 @@ That flag does not attest to provider retention. No role grants permissions,
 tool execution or additional aliases. Existing SI Key scope, model checks
 and shared dispatch limits apply to the entire request.
 
-The native preview and other providers still require single-turn text.
-Other roles, content arrays, previous-response references, unknown fields,
-query parameters, tools, sampling options and streamed dialogue return errors
-rather than being silently dropped.
+For non-streaming OpenAI Responses only, a `user` item may use one to
+eight ordered text parts, e.g.
+```json
+{"role":"user","type":"message","content":[{"type":"input_text","text":"Offer two colours."},{"type":"input_text","text":"Include their hex values."}]}
+```
+The adapter preserves these parts in order; their text shares the same total
+UTF-8 budget with all other messages and instructions. Historical assistant
+and system items remain string-only. This shape remains distinct from flat
+input even if it is the only item, so it is refused by the strict
+flat-text quote profile. Chat, streaming, the native preview, and other
+providers do not accept this typed form.
+
+Other roles, images, files, tools, storage, previous-response references,
+unknown fields, query parameters, sampling options and streamed dialogue
+return errors rather than being silently dropped.
 
 The HTTP adapters do not redirect, retry, or forward caller credentials to the
 provider. The POST routes share the native Model Hub dispatch budget (six
@@ -217,7 +228,8 @@ observations are not bills or monetary budget enforcement.
 After `npm run build`, reproduce the SDK check with separately installed
 official OpenAI SDKs and
 `node scripts/omnigate/sdk-inference-smoke.mjs /path/to/openai/index.mjs`.
-Run it twice: first as shown, then append `--dialogue`. The Python SDK must
+Run it as shown, with `--dialogue`, or with `--text-parts` for the
+ordered `input_text` form. The Python SDK must
 be importable by `python3`. Each mode starts a fresh Gateway and uses an actual
 local HTTP fixture reached through the compiled adapter and never contacts a
 vendor. It verifies role-preserving request bodies, successful responses and one outbound attempt each for

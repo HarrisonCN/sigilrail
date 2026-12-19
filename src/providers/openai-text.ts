@@ -5,10 +5,16 @@ import { bodySchema, exchangeText, type InferenceResult } from './text-transport
 export const openAiResponsesEndpoint = 'https://api.openai.com/v1/responses';
 // Only the checked OpenAI SDK projection can send these additional fields.
 // Instructions and historical messages are client text, not Gateway policy.
+type OpenAiInputTextPart = Readonly<{type:'input_text';text:string}>;
+type OpenAiTextMessage = Readonly<{
+  role:'user'|'assistant'|'system';
+  content:string|readonly OpenAiInputTextPart[];
+  type?:'message';
+}>;
 export type OpenAiDialogue = Readonly<{
   provider: 'openai';
   model: string;
-  input: string | readonly Readonly<{role:'user' | 'assistant' | 'system'; content:string; type?:'message'}>[];
+  input: string | readonly OpenAiTextMessage[];
   instructions?: string;
 }>;
 

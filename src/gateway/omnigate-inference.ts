@@ -15,9 +15,17 @@ const text = ModelInferenceSchema.shape.input;
 const streaming = z.object({model:base.model,stream:z.literal(true),store:z.literal(false).optional(),input:text}).strict();
 const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
 const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
+// Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
+const inputTextPart=z.object({type:z.literal('input_text'),text}).strict();
+const responsesMessage=z.discriminatedUnion('role',[
+  z.object({role:z.literal('user'),type:z.literal('message').optional(),
+    content:z.union([text,z.array(inputTextPart).min(1).max(8)])}).strict(),
+  z.object({role:z.literal('assistant'),type:z.literal('message').optional(),content:text}).strict(),
+  z.object({role:z.literal('system'),type:z.literal('message').optional(),content:text}).strict(),
+]);
 const responses = z.object({
   ...base, store:z.literal(false).optional(), instructions:text.optional(),
-  input:z.union([text, z.array(message.extend({type:z.literal('message').optional()})).min(1).max(16)]),
+  input:z.union([text, z.array(responsesMessage).min(1).max(16)]),
 }).strict();
 
 /** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
@@ -55,12 +63,19 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     if ((first && instructions !== undefined) || (input.length - first) % 2 !== 1) return undefined;
     for (const [i, item] of input.entries()) {
       if (i >= first && item.role !== ((i - first) % 2 === 0 ? 'user' : 'assistant')) return undefined;
-      bytes += Buffer.byteLength(item.content);
+      if (typeof item.content==='string') bytes+=Buffer.byteLength(item.content);
+      else for(const part of item.content) bytes+=Buffer.byteLength(part.text);
     }
   }
   if (bytes > 8192) return undefined;
   return Object.freeze({
-    provider, model, input:typeof input === 'string' ? input : Object.freeze(input.map(item => Object.freeze(item))),
+    provider, model, input:typeof input === 'string' ? input : Object.freeze(input.map(item => {
+      // Preserve the array (including a single user item) so the strict quoted
+      // flat-input grant cannot be reached by changing the client's encoding.
+      if(item.role==='user'&&Array.isArray(item.content))
+        return Object.freeze({...item,content:Object.freeze(item.content.map(part=>Object.freeze(part)))});
+      return Object.freeze(item);
+    })),
     ...(instructions === undefined ? {} : {instructions}),
   });
 }

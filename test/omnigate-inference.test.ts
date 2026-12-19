@@ -1,7 +1,14 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sdkInput } from '../src/gateway/omnigate-inference.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
+import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
 import type { GatewayConfig } from '../src/utils/types.js';
 
 const local = globalThis.fetch;
@@ -141,6 +148,77 @@ it('preserves ordered OpenAI text roles and instructions, without implicitly ena
     {...limits,input:messages}, {...limits,input:items,instructions:system.content},
     {...limits,input:'Hello',instructions:system.content}, {...limits,input:messages},
   ]);
+});
+
+const parts = [{type:'input_text',text:'Keep order. '},{type:'input_text',text:'颜色'}];
+const typedUser = {role:'user',type:'message',content:parts};
+
+it.skipIf(process.platform==='win32')('forwards exact typed user parts on an authorized SI Key through a real HTTP fixture',async()=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),'responses-typed-si-'));
+  const keys={file:join(dir,'keys.sqlite'),storeId:randomUUID(),
+    integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_TYPED_FIXTURE',issuerClientIds:['key:inference']};
+  const calls:Array<{auth:string|undefined;payload:unknown}>=[];
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];
+    for await(const part of req)chunks.push(part);
+    calls.push({auth:req.headers.authorization,payload:JSON.parse(Buffer.concat(chunks).toString('utf8'))});
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({object:'response',status:'completed',output,usage}));
+  });
+  try {
+    vi.stubEnv(keys.integrityKeyEnv,randomBytes(32).toString('base64url'));
+    UniversalModelKeys.open(keys,true).clear();
+    await new Promise<void>((ready,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',()=>ready());});
+    vi.spyOn(globalThis,'fetch').mockImplementation((endpoint, options)=>{
+      if(endpoint!=='https://api.openai.com/v1/responses'||options?.redirect!=='manual')throw new Error('Unexpected fixture destination');
+      return local('http://127.0.0.1:'+(server.address() as AddressInfo).port,options);
+    });
+    const base=await start({modelHub:{...hub,universalKeys:keys,openai:{...hub.openai!,models:['fixture-model','withheld']}}});
+    const minted=await post(base,'/api/v1/ai/keys',{models:[chat.model],rpm:3,concurrency:1,ttlSeconds:60});
+    expect(minted.status).toBe(201);
+    const auth={authorization:'Bearer '+(await minted.json()).apiKey};
+    const input=[typedUser,...turns.slice(1)];
+    const body={model:chat.model,input,instructions:'Only text.',store:false};
+    expect((await post(base,'/v1/responses',{...body,model:'openai/withheld'},auth)).status).toBe(404);
+    expect((await post(base,'/v1/responses',body,{authorization:'Bearer incorrect'})).status).toBe(401);
+    expect(calls).toHaveLength(0);
+    const delivered=await post(base,'/v1/responses',body,auth);
+    expect(delivered.status).toBe(200);
+    expect(await delivered.json()).toMatchObject({model:chat.model,status:'completed',usage,
+      output:[{content:[{text:'Hi [REDACTED]'}]}]});
+    expect(calls).toEqual([{auth:'Bearer '+credential,payload:{
+      model:'fixture-model',input,instructions:'Only text.',store:false,max_output_tokens:64,
+    }}]);
+  } finally {
+    await gateway?.stop();gateway=undefined;
+    if(server.listening){server.closeAllConnections();await new Promise<void>(ready=>server.close(()=>ready()));}
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+it('bounds and deeply freezes text parts without changing role, flat-input or streaming boundaries',()=>{
+  const model=chat.model;
+  const submitted={model,input:[{...typedUser,content:parts.map(x=>({...x}))}]};
+  const request=sdkInput('responses',submitted,true);
+  expect(request?.input).toEqual([typedUser]);
+  const input=(request!.input as ReadonlyArray<typeof typedUser>);
+  expect([Object.isFrozen(request),Object.isFrozen(input),Object.isFrozen(input[0]),
+    Object.isFrozen(input[0]!.content),Object.isFrozen(input[0]!.content[0])]).toEqual([true,true,true,true,true]);
+  submitted.input[0]!.content[0]!.text='changed';
+  expect(input[0]!.content[0]!.text).toBe(parts[0]!.text);
+  const twoChunks=[{...typedUser,content:parts.map(p=>({...p,text:'界'.repeat(1365)}))}];
+  expect(sdkInput('responses',{model,input:twoChunks,instructions:'ok'})).toBeDefined();
+  expect(sdkInput('responses',{model,input:twoChunks,instructions:'bad'})).toBeUndefined();
+  for(const candidate of [[],[{type:'input_text',text:' '}],
+    Array.from({length:9},()=>parts[0]),[{type:'input_text',text:'hi',file_id:'unexpected'}],
+    [{type:'input_image',image_url:'fixture'}],[{type:'output_text',text:'unsupported'}]]){
+    expect(sdkInput('responses',{model,input:[{...typedUser,content:candidate}]})).toBeUndefined();
+  }
+  for(const body of [{model,input:[typedUser],stream:true},{model:'gemini/fixture',input:[typedUser]},
+    {model,input:[{...typedUser,role:'system'},...turns]},
+    {model,input:[turns[0],{...typedUser,role:'assistant'},turns[2]]}]){
+    expect(sdkInput('responses',body,true)).toBeUndefined();
+  }
+  expect(sdkInput('chat',{model,messages:[typedUser]})).toBeUndefined();
 });
 
 it('bounds all text in UTF-8 bytes together, including prior answers and instructions', async () => {
