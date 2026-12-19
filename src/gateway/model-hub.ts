@@ -30,6 +30,7 @@ function wantsStream(request:SdkInput):request is SdkStream {
 
 function sdkStreamingEnabled(config:ModelHubConfig|undefined,kind:SdkInference|undefined,provider:string|undefined):boolean {
   if(kind==='responses'&&provider==='openai')return config?.openaiResponsesStreaming===true;
+  if(kind==='responses'&&provider==='xai')return config?.xaiResponsesStreaming===true;
   if(kind==='chat'&&provider==='anthropic')return config?.anthropicChatStreaming===true;
   if(kind==='chat'&&provider==='gemini')return config?.geminiChatStreaming===true;
   if(kind==='chat'&&provider==='deepseek')return config?.deepseekChatStreaming===true;
@@ -892,8 +893,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const began = ctx.tokenUsage ? performance.now() : 0;
     const options = { maxOutputTokens, signal };
     const outcome = await (streaming
-      ? request.provider==='openai'
-        ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
+      ? request.provider==='openai' || request.provider==='xai'
+        ? sdkHandlers!.streamResponsesText(res, request, secret, options, attemptId)
         : sdkHandlers!.streamTextChat(res, request, secret, options, attemptId)
       : request.provider === 'openai'
         ? textAdapters.openai.run(request, secret, terms ? {...options,quotedStandardText:true} : options)

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import type { Response } from 'express';
-import { runResponsesStream } from '../providers/openai-responses-stream.js';
+import { runResponsesStream } from '../providers/responses-text-stream.js';
 import type { InferenceResult, TextOptions } from '../providers/text-transport.js';
 
 // Unlike droppable tool progress, a missing delta corrupts the final answer.
@@ -14,12 +14,12 @@ export async function writeResponseEvent(res: Response, frame: string, signal: A
 }
 
 /** The first safe delta starts SSE. Until then use the existing sanitized HTTP error path. */
-export async function streamOpenAiResponses(res: Response, request: Parameters<typeof runResponsesStream>[0],
+export async function streamResponsesText(res: Response, request: Parameters<typeof runResponsesStream>[0],
   secret: string, options: TextOptions, attemptId: string): Promise<InferenceResult> {
   const {signal} = options;
   const id = 'msg_'+attemptId;
   const created = {
-    id:'resp_'+attemptId, object:'response', created_at:Math.floor(Date.now()/1000), model:'openai/'+request.model,
+    id:'resp_'+attemptId, object:'response', created_at:Math.floor(Date.now()/1000), model:request.provider+'/'+request.model,
     error:null, incomplete_details:null, instructions:null, parallel_tool_calls:false, tools:[], tool_choice:'none', store:false,
   };
   const message = {id, type:'message',role:'assistant'};

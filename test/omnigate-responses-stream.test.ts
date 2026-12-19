@@ -12,7 +12,7 @@ import { writeResponseEvent } from '../src/gateway/omnigate-responses-stream.js'
 import { loadSqlite } from '../src/monitor/audit.js';
 import { TokenUsageLedger } from '../src/observability/token-usage.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
-import { runResponsesStream } from '../src/providers/openai-responses-stream.js';
+import { runResponsesStream } from '../src/providers/responses-text-stream.js';
 import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
 
 const local = globalThis.fetch;

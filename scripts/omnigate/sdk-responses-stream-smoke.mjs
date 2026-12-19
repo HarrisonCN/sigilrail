@@ -14,9 +14,11 @@ import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local
 import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 
 const [entry,...flags]=process.argv.slice(2);
-assert(entry && flags.every(x=>x==='--si-key'||x==='--text-parts') && flags.length===new Set(flags).size,
-  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key] [--text-parts]');
-const viaSI=flags.includes('--si-key'), viaParts=flags.includes('--text-parts');
+assert(entry && flags.every(x=>x==='--si-key'||x==='--text-parts'||x==='--xai') && flags.length===new Set(flags).size,
+  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key] [--text-parts|--xai]');
+const viaSI=flags.includes('--si-key'), viaParts=flags.includes('--text-parts'), xai=flags.includes('--xai');
+assert(!xai||!viaParts,'Grok Responses stream accepts a single flat text input');
+const provider=xai?'xai':'openai', optIn=xai?'xaiResponsesStreaming':'openaiResponsesStreaming';
 const modes=['barrier','helper','truncated'];
 const prompt=mode=>viaParts ? [{role:'user',type:'message',content:[
   {type:'input_text',text:mode},{type:'input_text',text:' preserved 中文 '},
@@ -24,7 +26,7 @@ const prompt=mode=>viaParts ? [{role:'user',type:'message',content:[
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const fixtureSecret=()=>randomBytes(32).toString('base64url');
-const secret=fixtureSecret(), token=fixtureSecret();
+const secret=fixtureSecret(), token=fixtureSecret(), hidden='fixture private reasoning, never relay';
 const requests=[];
 let release;
 const fixture=createServer(async(req,res)=>{
@@ -40,12 +42,23 @@ const fixture=createServer(async(req,res)=>{
   res.writeHead(200,{'content-type':'text/event-stream'});
   let n=0;
   const write=(type,data)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,sequence_number:n++,...data})+'\n\n');
-  const response={id:'resp_internal',object:'response',model:'fixture',instructions:secret};
+  const response={id:'resp_internal',object:'response',model:'fixture',instructions:secret,store:false};
+  const reason={id:'rs_internal',type:'reasoning',summary:[{type:'summary_text',text:hidden}],encrypted_content:hidden};
+  const offset=xai?1:0;
   const item={id:'msg_internal',type:'message',role:'assistant'};
   const part={type:'output_text',annotations:[],logprobs:[]};
-  const at={output_index:0,content_index:0,item_id:item.id};
+  const at={output_index:offset,content_index:0,item_id:item.id};
   write('response.created',{response:{...response,status:'in_progress',output:[]}});
-  write('response.output_item.added',{output_index:0,item:{...item,status:'in_progress',content:[]}});
+  if(xai){
+    write('response.output_item.added',{output_index:0,item:{id:reason.id,type:'reasoning',summary:[]}});
+    const summary={output_index:0,item_id:reason.id,summary_index:0};
+    write('response.reasoning_summary_part.added',{...summary,part:{type:'summary_text',text:''}});
+    write('response.reasoning_summary_text.delta',{...summary,delta:hidden});
+    write('response.reasoning_summary_text.done',{...summary,text:hidden});
+    write('response.reasoning_summary_part.done',{...summary,part:reason.summary[0]});
+    write('response.output_item.done',{output_index:0,item:reason});
+  }
+  write('response.output_item.added',{output_index:offset,item:{...item,status:'in_progress',content:[]}});
   write('response.content_part.added',{...at,part:{...part,text:''}});
   write('response.output_text.delta',{...at,delta:'first ',logprobs:[],obfuscation:secret});
   if(mode==='truncated'){res.end();return;}
@@ -56,19 +69,19 @@ const fixture=createServer(async(req,res)=>{
   write('response.output_text.done',{...at,text:final.text,logprobs:[]});
   write('response.content_part.done',{...at,part:final});
   const done={...item,status:'completed',content:[final]};
-  write('response.output_item.done',{output_index:0,item:done});
-  write('response.completed',{response:{...response,status:'completed',output:[done],
+  write('response.output_item.done',{output_index:offset,item:done});
+  write('response.completed',{response:{...response,status:'completed',output:xai?[reason,done]:[done],
     usage:{input_tokens:4,output_tokens:2,total_tokens:6,input_tokens_details:{cached_tokens:1},output_tokens_details:{reasoning_tokens:1}}}});
   res.end();
 });
 await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
 globalThis.fetch=(url,options)=>{
-  assert.equal(url,'https://api.openai.com/v1/responses');
+  assert.equal(url,xai?'https://api.x.ai/v1/responses':'https://api.openai.com/v1/responses');
   assert.equal(options.redirect,'manual');
   return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/responses',options);
 };
 const env='SIGILRAIL_PROVIDER_RESPONSES_FIXTURE';
-const model='openai/fixture', withheld='openai/not-granted';
+const model=provider+'/fixture', withheld=provider+'/not-granted';
 const savedEnv=Object.fromEntries([env,...Object.values(relayRootNames)].map(key=>[key,process.env[key]]));
 const proceed=()=>{assert.equal(typeof release,'function');release();release=undefined;};
 const clients = [];
@@ -104,14 +117,14 @@ try {
     const usageFile=join(dir,'usage.sqlite');
     new TokenUsageLedger({enabled:true},usageFile).close();
     config={...config,port:0,logLevel:'error',tokenIntelligence:{enabled:true,sqlitePath:usageFile},
-      modelHub:{...config.modelHub,openaiResponsesStreaming:true,
-        openai:{...config.modelHub.openai,maxOutputTokens:128,timeoutMs:10000}}};
+      modelHub:{...config.modelHub,[optIn]:true,
+        [provider]:{...config.modelHub[provider],maxOutputTokens:128,timeoutMs:10000}}};
   } else {
     process.env[env]=secret;
     config={host:'127.0.0.1',port:0,servers:[],logLevel:'error',
       auth:{strategy:'api-key',apiKeys:[{name:'sdk',key:token}]},tokenIntelligence:{enabled:true},
-      modelHub:{openaiCompatibleCatalog:true,openaiCompatibleInference:true,openaiResponsesStreaming:true,
-        openai:{apiKeyEnv:env,clientIds:['key:sdk'],models:['fixture'],maxOutputTokens:128,timeoutMs:10000}}};
+      modelHub:{openaiCompatibleCatalog:true,openaiCompatibleInference:true,[optIn]:true,
+        [provider]:{apiKeyEnv:env,clientIds:['key:sdk'],models:['fixture'],maxOutputTokens:128,timeoutMs:10000}}};
   }
   gw=new Gateway(config);
   await gw.start();
@@ -119,11 +132,11 @@ try {
     const status=await request('/api/v1/ai/credentials',manager);
     assert.equal(status.status,200);
     const {credentials}=await status.json();
-    const slot=credentials.find(x=>x.provider==='openai');
+    const slot=credentials.find(x=>x.provider===provider);
     assert(slot?.revision,'The Gateway must report the current managed slot revision');
     const body={expectedRevision:slot.revision,secret};
-    assert.equal((await ownerWrite('/api/v1/ai/credentials/openai',body,admin,'PUT')).status,403);
-    assert.equal((await ownerWrite('/api/v1/ai/credentials/openai',body,manager,'PUT')).status,200);
+    assert.equal((await ownerWrite('/api/v1/ai/credentials/'+provider,body,admin,'PUT')).status,403);
+    assert.equal((await ownerWrite('/api/v1/ai/credentials/'+provider,body,manager,'PUT')).status,200);
     clients.push(await mint(),await mint());
     assert(clients[0].apiKey!==clients[1].apiKey&&clients[0].key.id!==clients[1].key.id);
     assert.equal((await request('/api/v1/token-usage',clients[0].apiKey)).status,401);
@@ -149,6 +162,7 @@ try {
   assert.equal(events.at(-1).response.usage.total_tokens,6);
   assert.equal(events.filter(x=>x.type==='response.output_text.delta').map(x=>x.delta).join(''),'first 中文');
   assert(!JSON.stringify(events).includes(secret));
+  assert(!JSON.stringify(events).includes(hidden));
   const result=await client.responses.stream({model,input:prompt('helper'),store:false}).finalResponse();
   assert.equal(result.output_text,'first 中文');
   let error;
@@ -165,7 +179,7 @@ try {
 import os, openai
 from openai import OpenAI
 c = OpenAI(api_key=os.environ["SDK_KEY"], base_url=os.environ["SDK_BASE"], max_retries=0)
-m = "openai/fixture"
+m = os.environ["SDK_MODEL"]
 delegated = os.environ.get("SDK_SI_MODE") == "1"
 parts = os.environ.get("SDK_PARTS_MODE") == "1"
 def prompt(mode):
@@ -184,7 +198,7 @@ def refuse(model, status):
         raise AssertionError("This request should not be dispatched")
 if delegated:
     assert [row.id for row in c.models.list()] == [m]
-    refuse("openai/not-granted", 404)
+    refuse(os.environ["SDK_WITHHELD"], 404)
 events = []
 for event in c.responses.create(model=m, input=prompt("barrier"), stream=True, store=False):
     events.append(event)
@@ -203,7 +217,7 @@ assert not any(e.type == "response.completed" for e in truncated)
 if delegated:
     refuse(m, 429)
 print("OpenAI Python SDK", openai.__version__)
-`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0',SDK_PARTS_MODE:viaParts?'1':'0'},
+`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_MODEL:model,SDK_WITHHELD:withheld,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0',SDK_PARTS_MODE:viaParts?'1':'0'},
     stdio:['ignore','pipe','inherit'],timeout:30000});
   createInterface({input:py.stdout}).on('line',line=>line==='first-delta'?proceed():console.log(line));
   await new Promise((resolve,reject)=>{
@@ -214,6 +228,8 @@ print("OpenAI Python SDK", openai.__version__)
   const observations=await retrieveUsage();
   function verifyUsage(rows) {
     assert.equal(rows.length,6);
+    assert(rows.every(x=>x.provider===provider));
+    assert(!JSON.stringify(rows).includes(hidden));
     assert.equal(new Set(rows.map(x=>x.attemptId)).size,6);
     assert.equal(rows.filter(x=>x.status==='success'&&x.totalTokens===6&&x.cost===null).length,4);
     assert.equal(rows.filter(x=>x.status==='unknown'&&x.totalTokens===null&&x.cost===null).length,2);
