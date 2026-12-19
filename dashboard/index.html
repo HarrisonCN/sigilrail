@@ -701,8 +701,17 @@ tbody tr:hover { background: var(--surface-2); }
           <p class="muted" data-i18n="mdOfflineReviewHelp">For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the command locally using the actual gateway.json path. This command only previews; nobody receives access from this page.</p>
           <label><span data-i18n="mdOfflineCommand">Exact model review command</span><textarea id="mdOfflineCommand" class="input mono" rows="3" readonly autocomplete="off" spellcheck="false"></textarea></label>
           <div class="row"><button id="mdOfflineCopy" type="button" class="btn sm" data-i18n="mdOfflineCopy" disabled>Copy review command</button>
+            <button id="mdOfflineKeep" type="button" class="btn sm" data-i18n="mdOfflineKeep" disabled hidden>Keep model for joint review</button>
             <a href="https://github.com/HarrisonCN/sigilrail/blob/main/docs/guides/universal-model-keys.md#review-an-exact-authorization-without-editing-the-original-config" target="_blank" rel="noopener noreferrer" data-i18n="mdOfflineGuide">Review, stage, and restart guide</a></div>
           <p id="mdOfflineState" class="muted" role="status" aria-live="polite"></p>
+        </section>
+        <section id="mdOfflineBatch" class="mh-form" aria-labelledby="mdOfflineBatchTitle" hidden>
+          <h4 id="mdOfflineBatchTitle" data-i18n="mdOfflineBatchTitle">Collected models for offline review</h4>
+          <p class="muted" data-i18n="mdOfflineBatchHelp">Collect up to 16 models from complete catalogs. Recheck all of them before copying one command. This is separate from SI Key selection.</p>
+          <ul id="mdOfflineBatchList" class="md-list" aria-labelledby="mdOfflineBatchTitle"></ul>
+          <div class="row"><button id="mdOfflineBatchCheck" type="button" class="btn sm" data-i18n="mdOfflineBatchCheck" disabled>Recheck all collected models</button>
+            <button id="mdOfflineBatchClear" type="button" class="btn sm" data-i18n="mdOfflineBatchClear" disabled>Clear collected models</button></div>
+          <p id="mdOfflineBatchState" class="muted" role="status" aria-live="polite" tabindex="-1"></p>
         </section>
         <p id="mdGeminiPricing" class="muted" hidden><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer" data-i18n="mdGeminiPricing">Google Gemini public pricing (not an account quote)</a></p>
         <p id="mdGrantHelp" class="muted" data-i18n="mdGrantHelp">Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.</p>
@@ -1347,6 +1356,13 @@ const I18N = {
     mdOfflineCommand: 'Exact model review command', mdOfflineCopy: 'Copy review command',
     mdOfflineGuide: 'Review, stage, and restart guide',
     mdOfflineCopying: 'Copying…', mdOfflineCopied: 'Review command copied.', mdOfflineCopyManual: 'Clipboard unavailable. The command is selected for manual copy.',
+    mdOfflineKeep: 'Keep model for joint review', mdOfflineBatchTitle: 'Collected models for offline review',
+    mdOfflineBatchHelp: 'Collect up to 16 models from complete catalogs. Recheck all of them before copying one command. This is separate from SI Key selection.',
+    mdOfflineBatchCheck: 'Recheck all collected models', mdOfflineBatchClear: 'Clear collected models',
+    mdOfflineBatchChecking: 'Checking every collected model against its current catalog…',
+    mdOfflineBatchReady: 'All collected models were rechecked. This is still a preview; no access was granted.',
+    mdOfflineBatchStale: 'A catalog or credential changed or expired. All collected models were cleared; verify and collect them again.',
+    mdOfflineBatchFailed: 'The full selection could not be verified. No access was granted. Collect the models again.',
     mdGrantHelp: 'Choose up to 16 Gateway-configured models. The key issuer checks your current permissions again. Prices are unknown here; there is no spending cap.',
     mdGeminiPricing: 'Google Gemini public pricing (not an account quote)',
     mdTextOnly: 'Gateway adapter: text only. Inference and price not verified.',
@@ -1657,6 +1673,13 @@ const I18N = {
     mdOfflineCommand: '精确模型审阅命令', mdOfflineCopy: '复制审阅命令',
     mdOfflineGuide: '审阅、生成候选与重启指南',
     mdOfflineCopying: '正在复制…', mdOfflineCopied: '已复制审阅命令。', mdOfflineCopyManual: '剪贴板不可用。命令已选中，可手动复制。',
+    mdOfflineKeep: '保留模型以便联合审阅', mdOfflineBatchTitle: '已收集的离线审阅模型',
+    mdOfflineBatchHelp: '可从完整目录收集最多 16 个模型，重新核对全组后复制一条命令。此操作与 SI Key 授权选择分开。',
+    mdOfflineBatchCheck: '重新核对全部已收集模型', mdOfflineBatchClear: '清空已收集模型',
+    mdOfflineBatchChecking: '正在按当前目录逐项核对已收集模型…',
+    mdOfflineBatchReady: '已核对全部模型。这仍是预览，未授予访问权限。',
+    mdOfflineBatchStale: '目录或凭据已更改或过期，已清空整组。请重新验证并收集模型。',
+    mdOfflineBatchFailed: '未能核实整组模型，未授予访问权限。请重新收集。',
     mdGrantHelp: '最多选择 16 个网关已配置的模型。签发时会再次校验当前权限。此处价格未知，未设置消费上限。',
     mdGeminiPricing: 'Google Gemini 公开定价（不是账户报价）',
     mdTextOnly: '网关适配器仅支持文本。推理和价格未经验证。',
@@ -3507,6 +3530,7 @@ window.addEventListener('pageshow', event => { if (event.persisted && state.view
 
 // ─── Provider metadata discovery ────────────────────────────────────────────
 const md = {op:null,timer:null,view:null,authPreview:null,changed:false,interrupted:false,selected:new Set(),staged:new Map(),rows:[],message:null,loaded:false,offset:0,next:null,search:''};
+const mdOffline = {picks:new Map(), reviewed:null, timer:null, status:null};
 const mdPageSize = 12;
 const mdModelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function mdReset(clearStaged = true) {
@@ -3514,6 +3538,8 @@ function mdReset(clearStaged = true) {
   Object.assign(md,{op:null,timer:null,view:null,authPreview:null,changed:false,rows:[],message:null,loaded:false,offset:0,next:null,search:''});
   md.selected.clear(); md.interrupted = false;
   if (clearStaged) md.staged.clear();
+  if (clearStaged) mdOfflineDrop();
+  else { mdOffline.reviewed=null; mdOffline.status=null; }
   $('#mdSearch').value = '';
 }
 function mdCurrent(view,op=null) {
@@ -3521,42 +3547,134 @@ function mdCurrent(view,op=null) {
     !$('#mcSecret').value && view.slot === mc.slots.get($('#mcProvider').value) &&
     view.slot.configured && (view.until === null || performance.now() < view.until);
 }
-function mdOfflineReviewCommand(review) {
+function mdOfflineAlias(provider,model) {
+  if (!model || !['openai','anthropic','gemini','xai','deepseek','moonshot'].includes(provider) || !mdModelId.test(model) ||
+      /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model) ||
+      (provider==='gemini'&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model))) return '';
+  return provider+'/'+model;
+}
+function mdOfflineDrop(status=null) {
+  clearTimeout(mdOffline.timer);
+  mdOffline.picks.clear(); mdOffline.reviewed=null; mdOffline.timer=null; mdOffline.status=status;
+}
+function mdOfflineFresh(picks,op=null) {
+  const now=performance.now();
+  return mc.visible && mc.encrypted && !window.__MCP_GATEWAY_DEMO__ && !!getKey() &&
+    !mc.status && !mc.op && md.op===op && !$('#mcSecret').value &&
+    picks.length>0 && picks.length===mdOffline.picks.size && picks.every(pick=>
+      mdOffline.picks.get(pick.slot.provider)===pick && mc.slots.get(pick.slot.provider)===pick.slot &&
+      pick.slot.configured && pick.slot.onboarding?.siKey==='deployment-approval-required' && now<pick.until);
+}
+function mdOfflineEntries(picks) {
+  return picks.flatMap(({slot,models})=>models.map(id=>({provider:slot.provider,id})));
+}
+function mdOfflineMatching(out,entries) {
+  return out?.mode==='preview-only' && out.authorizationChanged===false &&
+    Array.isArray(out.models) && out.models.length===entries.length && entries.every(({provider,id},i)=>
+      out.models[i]?.provider===provider && out.models[i]?.id===id &&
+      out.models[i]?.deploymentPolicy==='approval-required' && out.models[i]?.providerEntitlement==='unknown');
+}
+function mdOfflineSingle(review) {
   const view = review?.view;
   if (review?.message!=='mdAuthzApproval' || !view?.complete || !view.canPreviewAuthorization ||
       !mdCurrent(view) || !mc.encrypted || window.__MCP_GATEWAY_DEMO__ || !getKey() ||
       view.slot.onboarding?.siKey!=='deployment-approval-required') return '';
   const [provider,model,...extra] = review.model.split('/');
-  if (!model || extra.length || provider!==view.slot.provider ||
-      !['openai','anthropic','gemini','xai','deepseek','moonshot'].includes(provider) || !mdModelId.test(model) ||
-      /^(?:sk-|sr-local-|AIza|sha256:|[A-Za-z0-9_-]{43}$)/i.test(model) ||
-      (provider==='gemini'&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) ||
+  if (extra.length || provider!==view.slot.provider ||
       !md.rows.some(row=>row.id===model&&!row.configuredForGateway)) return '';
+  return mdOfflineAlias(provider,model);
+}
+function mdOfflineReviewCommand(review) {
+  const aliases = review && review===mdOffline.reviewed
+    ? mdOfflineFresh(review.picks) ? mdOfflineEntries(review.picks).map(({provider,id})=>mdOfflineAlias(provider,id)) : []
+    : [mdOfflineSingle(review)];
+  if (!aliases.length || aliases.length>16 || aliases.some(alias=>!alias)) return '';
   // Only an inert, POSIX preview template; never emit credentials, digests,
   // a discovered deployment path, or flags that stage or activate permission.
-  return 'sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model '+review.model;
+  return 'sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model '+aliases.join(' ');
 }
 function mdRenderOfflineReview() {
-  const review = md.authPreview;
+  const review = mdOffline.reviewed ?? md.authPreview;
   const command = mdOfflineReviewCommand(review);
   const field = $('#mdOfflineCommand');
   if (field.value!==command) field.value=command;
   $('#mdOfflineReview').hidden = !command;
   $('#mdOfflineCopy').disabled = !command || review.copyStatus==='mdOfflineCopying';
+  const single=mdOfflineSingle(review), picks=[...mdOffline.picks.values()], entries=mdOfflineEntries(picks);
+  $('#mdOfflineKeep').hidden = !single;
+  $('#mdOfflineKeep').disabled = !single || entries.length>=16 ||
+    entries.some(({provider,id})=>provider+'/'+id===single);
   $('#mdOfflineState').textContent = command && review.copyStatus ? t(review.copyStatus) : '';
+  $('#mdOfflineBatch').hidden = !entries.length && !mdOffline.status;
+  $('#mdOfflineBatchCheck').disabled = entries.length<2 || !mdOfflineFresh(picks);
+  $('#mdOfflineBatchClear').disabled = !entries.length || !!md.op;
+  $('#mdOfflineBatchState').textContent = mdOffline.status ? t(mdOffline.status) : '';
+  $('#mdOfflineBatchList').replaceChildren(...entries.map(({provider,id})=>{
+    const row=document.createElement('li'), alias=document.createElement('code');
+    alias.textContent=provider+'/'+id; row.append(alias); return row;
+  }));
 }
 $('#mdOfflineCopy').addEventListener('click',async()=>{
-  const review = md.authPreview, actor = getKey(), command = mdOfflineReviewCommand(review);
+  const review = mdOffline.reviewed ?? md.authPreview, actor = getKey(), command = mdOfflineReviewCommand(review);
   if (!actor || !command || $('#mdOfflineCopy').disabled) return;
   review.copyStatus='mdOfflineCopying'; mdRenderOfflineReview();
   let copied = false;
   try { await navigator.clipboard.writeText(command); copied=true; } catch { /* Offer selection instead. */ }
   // A clipboard write already requested by the user cannot be undone. Do
   // not show a stale success or restore command text after changing views.
-  if (md.authPreview!==review || getKey()!==actor || mdOfflineReviewCommand(review)!==command) return;
+  if ((mdOffline.reviewed ?? md.authPreview)!==review || getKey()!==actor || mdOfflineReviewCommand(review)!==command) return;
   review.copyStatus=copied?'mdOfflineCopied':'mdOfflineCopyManual';
   mdRenderOfflineReview();
   if (!copied) { const field=$('#mdOfflineCommand'); field.focus(); field.select(); }
+});
+$('#mdOfflineKeep').addEventListener('click',()=>{
+  const review=md.authPreview, alias=mdOfflineSingle(review);
+  if (!alias || $('#mdOfflineKeep').disabled) return;
+  const {slot,id,until}=review.view, model=alias.slice(slot.provider.length+1);
+  const prior=mdOffline.picks.get(slot.provider);
+  if (!id || !Number.isFinite(until) || (prior && (prior.slot!==slot || prior.id!==id))) {
+    mdOfflineDrop('mdOfflineBatchStale'); mdRenderOfflineReview(); return;
+  }
+  mdOffline.picks.set(slot.provider,{slot,id,until:Math.min(prior?.until ?? Infinity,until),models:[...(prior?.models ?? []),model]});
+  mdOffline.reviewed=null; mdOffline.status=null;
+  clearTimeout(mdOffline.timer);
+  const expires=Math.min(...[...mdOffline.picks.values()].map(pick=>pick.until));
+  mdOffline.timer=setTimeout(()=>{
+    mdOfflineDrop('mdOfflineBatchStale'); mdRenderOfflineReview();
+  },Math.max(0,expires-performance.now()));
+  mdRenderOfflineReview();
+});
+$('#mdOfflineBatchClear').addEventListener('click',()=>{
+  if ($('#mdOfflineBatchClear').disabled) return;
+  mdOfflineDrop(); mdRenderOfflineReview();
+});
+$('#mdOfflineBatchCheck').addEventListener('click',async()=>{
+  const picks=[...mdOffline.picks.values()], entries=mdOfflineEntries(picks), actor=getKey();
+  if ($('#mdOfflineBatchCheck').disabled || !actor || !mdOfflineFresh(picks) ||
+      entries.length<2 || entries.length>16 || entries.some(({provider,id})=>!mdOfflineAlias(provider,id))) return;
+  const op=new AbortController();
+  const timeout=setTimeout(()=>op.abort(),8000);
+  md.op=op; md.authPreview=null; mdOffline.reviewed=null; mdOffline.status='mdOfflineBatchChecking'; mdRender();
+  try {
+    const selections=picks.map(({slot,id,models})=>({provider:slot.provider,revision:slot.revision,viewId:id,models}));
+    const out=await api('/ai/models/authorization-preview',{method:'POST',redirect:'error',signal:op.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({selections})});
+    if (md.op!==op) return;
+    if (actor!==getKey()) { mcReset(); return; }
+    if (!mdOfflineFresh(picks,op)) { mdOfflineDrop('mdOfflineBatchStale'); return; }
+    if (op.signal.aborted || !mdOfflineMatching(out,entries)) { mdOfflineDrop('mdOfflineBatchFailed'); return; }
+    mdOffline.reviewed={picks}; mdOffline.status='mdOfflineBatchReady';
+  } catch (error) {
+    if (md.op!==op) return;
+    if (actor!==getKey() || [401,403].includes(error?.status)) { mcReset(); return; }
+    mdOfflineDrop(error?.status===409 || !mdOfflineFresh(picks,op)?'mdOfflineBatchStale':'mdOfflineBatchFailed');
+  } finally {
+    clearTimeout(timeout);
+    if (md.op===op) {
+      md.op=null; mdRender();
+      if (document.activeElement===document.body && !$('#mdOfflineBatch').hidden) $('#mdOfflineBatchState').focus();
+    }
+  }
 });
 function mdReview(view, blocked) {
   const aliases = blocked || !mdCurrent(view) ? [] : Array.from(md.selected);
@@ -3727,6 +3845,9 @@ async function mdLoad(refresh, offset, search, resume = null) {
   const timeout = setTimeout(()=>op.abort(),8000);
   clearTimeout(md.timer);
   if (refresh) md.selected.clear();
+  if (refresh && mdOffline.picks.has(slot.provider)) mdOfflineDrop('mdOfflineBatchStale');
+  mdOffline.reviewed=null;
+  if (mdOffline.status==='mdOfflineBatchReady') mdOffline.status=null;
   Object.assign(md,{op,timer:null,authPreview:null,rows:[],loaded:false,message:'mdLoading',offset:0,next:null,search,interrupted:false});
   mdRender();
   const current = () => {
@@ -3788,6 +3909,8 @@ async function mdLoad(refresh, offset, search, resume = null) {
     if (changed || out.status === 'unchecked') md.selected.clear();
     const view = out.status === 'unchecked' ? null : {id,slot,until,continuation,complete:out.complete,total:out.total,
       canPreviewAuthorization:!!id && out.status==='listed' && out.complete===true && out.canPreviewAuthorization===true};
+    const collected=mdOffline.picks.get(slot.provider);
+    if (collected && (!view?.canPreviewAuthorization || collected.id!==view.id)) mdOfflineDrop('mdOfflineBatchStale');
     const message = out.status === 'manual' ? 'mdManual' : out.status === 'unchecked' ? 'mdUnchecked'
       : out.complete === false ? 'mdPartial' : 'mdListed';
     Object.assign(md,{view,rows,message,offset,next:out.nextOffset,loaded:!!view,changed:!!changed});
@@ -3841,7 +3964,9 @@ async function mdPreviewAuthorization(view,row) {
   const op = new AbortController();
   const timeout = setTimeout(()=>op.abort(),8000);
   const review = {view,model:provider+'/'+row.id,message:'mdAuthzChecking'};
-  md.op=op; md.authPreview=review; mdRender();
+  md.op=op; md.authPreview=review; mdOffline.reviewed=null;
+  if (mdOffline.status==='mdOfflineBatchReady') mdOffline.status=null;
+  mdRender();
   const stale = () => { mdReset(); md.message='mdAuthzStale'; mdRender(); };
   try {
     const out = await api('/ai/models/authorization-preview',{method:'POST',redirect:'error',signal:op.signal,
@@ -3850,10 +3975,7 @@ async function mdPreviewAuthorization(view,row) {
     if (md.op!==op) return;
     if (actor!==getKey()) { mcReset(); return; }
     if (!mdCurrent(view,op)) { stale(); return; }
-    const finding = Array.isArray(out?.models) && out.models.length===1 ? out.models[0] : null;
-    review.message = !op.signal.aborted && out?.mode==='preview-only' && out.authorizationChanged===false &&
-      finding?.provider===provider && finding.id===row.id && finding.deploymentPolicy==='approval-required' &&
-      finding.providerEntitlement==='unknown' ? 'mdAuthzApproval' : 'mdAuthzUnavailable';
+    review.message = !op.signal.aborted && mdOfflineMatching(out,[{provider,id:row.id}]) ? 'mdAuthzApproval' : 'mdAuthzUnavailable';
   } catch (error) {
     if (md.op!==op) return;
     if (actor!==getKey() || [401,403].includes(error?.status)) { mcReset(); return; }

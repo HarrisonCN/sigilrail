@@ -110,6 +110,14 @@ the exact preview command for the reviewed model. Copy it for the deployment
 operator and use the actual path to `gateway.json`; nothing runs from the
 Dashboard and the template contains no credential or staging flag.
 
+To review several models together, use **Keep model for joint review** on each
+preview, even across discovery-only providers, and then **Recheck all collected
+models**. The Dashboard holds at most 16 aliases in the current page and
+requires every catalog view and credential revision to match before displaying
+one preview command. Expiry or a conflicting credential/catalog clears the
+whole collection. The deployment CLI separately validates the resulting total
+allowlist, including existing aliases.
+
 ```sh
 sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model gemini/your-reviewed-exact-id
 ```
