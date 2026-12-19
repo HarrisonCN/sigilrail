@@ -139,6 +139,11 @@ export const ModelHubSchema = z.object({
     ctx.addIssue({code:'custom',path:['openaiTextAttemptQuote','lifetimeReservation'],
       message:'Requires the environment-backed provider and a distinct budget store file and identity'});
   }
+  if (reservation?.observerClientIds?.some(id=>hub.universalKeys?.issuerClientIds.includes(id) ||
+      providers.some(([, provider])=>provider.clientIds.includes(id)))) {
+    ctx.addIssue({code:'custom',path:['openaiTextAttemptQuote','lifetimeReservation','observerClientIds'],
+      message:'Budget observers must be separate from model callers and SI Key issuers'});
+  }
   const refs = providers.flatMap(([, c]) => c.apiKeyEnv ? [c.apiKeyEnv] : []);
   if (!unique(refs)) ctx.addIssue({ code: 'custom', message: 'Use a distinct credential reference for each provider' });
   const managed = providers.flatMap(([, c]) => c.credentialSource ? [c.credentialSource] : []);

@@ -228,6 +228,24 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       next();
     } catch { res.status(503).json({ error: 'rate-limit-unavailable', status: 'not-dispatched' }); }
   };
+  const budgetObserver: RequestHandler = (req,res,next) => {
+    const observers=settings()?.openaiTextAttemptQuote?.lifetimeReservation?.observerClientIds;
+    if(!observers || !ctx.lifetimeBudget) return void res.status(404).json({error:'model-budget-view-unavailable'});
+    if(!canUse(req,observers)) return void res.status(403).json({error:'model-budget-view-denied'});
+    next();
+  };
+  let nextBudgetRead=0;
+  router.get('/budget/lifetime',enabled,ctx.authenticate,budgetObserver,rate,ctx.authenticate,budgetObserver,(req,res)=>{
+    if (Object.keys(req.query).length || req.headers['transfer-encoding'] ||
+        (req.headers['content-length'] && req.headers['content-length']!=='0')) {
+      return void res.status(400).json({error:'invalid-model-budget-view-request'});
+    }
+    const now=performance.now();
+    if(now<nextBudgetRead) return void res.set('Retry-After','1').status(429).json({error:'model-budget-view-rate'});
+    nextBudgetRead=now+1000;
+    try { res.json(ctx.lifetimeBudget!.summary()); }
+    catch { res.status(503).json({error:'model-budget-view-unavailable'}); }
+  });
   const readInput: RequestHandler = (req, res, next) => {
     if (!req.is('application/json')) return void res.status(415).json({ error: 'json-required', status: 'not-dispatched' });
     const limit = Math.min(16 * 1024, ctx.config().security?.maxBodyBytes ?? 16 * 1024);

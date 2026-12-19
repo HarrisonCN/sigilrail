@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,11 +13,13 @@ import { ModelBudgetStore } from '../src/costs/model-budget.js';
 import { initializeModelHubLifetimeHold, lifetimeStoreOptions } from '../src/costs/model-lifetime-hold.js';
 import { Gateway } from '../src/gateway/index.js';
 import { openAiResponsesEndpoint } from '../src/providers/openai-text.js';
+import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
 import type { GatewayConfig } from '../src/utils/types.js';
 
 const local = globalThis.fetch;
 const owner = 'lifetime-hold-owner-fixture';
+const observer = randomBytes(32).toString('base64url');
 const target = QUOTED_OPENAI_TEXT_MODEL;
 const alias = 'openai/'+target;
 const vaultEnv = 'SIGILRAIL_PROVIDER_LIFETIME_FIXTURE';
@@ -39,12 +41,12 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
   let releaseProvider:(() => void) | undefined;
   const budget = () => config.modelHub!.openaiTextAttemptQuote!.lifetimeReservation!;
 
-  async function prepare(override:{end?:number;cap?:string;tokens?:number;minute?:number;initialize?:boolean;restartHold?:boolean}={}) {
+  async function prepare(override:{end?:number;cap?:string;tokens?:number;minute?:number;initialize?:boolean;restartHold?:boolean;observer?:boolean}={}) {
     const now = Date.now();
     dir = mkdtempSync(join(realpathSync(tmpdir()),'si-lifetime-hold-'));
     const settings = validateConfig({
       version:13,host:'127.0.0.1',servers:[],logLevel:'error',
-      auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner}]},
+      auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner},{name:'budget-operator',key:observer}]},
       modelHub:{
         openaiCompatibleCatalog:true,openaiCompatibleInference:true,
         openai:{apiKeyEnv:vaultEnv,models:[target],clientIds:['key:owner'],maxOutputTokens:32},
@@ -55,7 +57,8 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
           ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
           lifetimeReservation:{file:join(dir,'budget.db'),storeId:randomUUID(),integrityKeyEnv:budgetEnv,maximumUsd:override.cap??oneQuote,
             ...(override.tokens===undefined ? {} : {maximumReservedTokens:override.tokens}),
-            ...(override.minute===undefined ? {} : {maximumReservedTokensPerMinute:override.minute})},
+            ...(override.minute===undefined ? {} : {maximumReservedTokensPerMinute:override.minute}),
+            ...(override.observer ? {observerClientIds:['key:budget-operator']} : {})},
         },
       },
     });
@@ -119,6 +122,64 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     }
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     if(dir) rmSync(dir,{recursive:true,force:true});
+  });
+
+  const viewPath='/api/v1/ai/budget/lifetime';
+  const inspectBudget=(credential:string, suffix='')=>local(base+viewPath+suffix,{
+    headers:{authorization:'Bearer '+credential},redirect:'error',signal:AbortSignal.timeout(10_000),
+  });
+  const expectedView=(recordedHolds:number)=>({
+    version:1,scope:'deployment-lifetime',basis:'conservative-local-reservations',currency:'USD',
+    maximumUsd:oneQuote,reservedUsd:recordedHolds ? oneQuote : '0.000000000',
+    remainingUsd:recordedHolds ? '0.000000000' : oneQuote,recordedHolds,
+    lifetimeTokens:{maximum:oneTokenUpper,reservedUpperBound:recordedHolds ? oneTokenUpper : 0,
+      remaining:recordedHolds ? 0 : oneTokenUpper},
+  });
+
+  it('keeps the deployment view opt-in and separates it from caller and issuer permission',async()=>{
+    await prepare(); await start();
+    expect((await inspectBudget(observer)).status).toBe(404);
+    expect(upstreams).toBe(0);
+    await stop();
+    const modelHub=config.modelHub!;
+    const quote=modelHub.openaiTextAttemptQuote!;
+    expect(()=>ModelHubSchema.parse({...modelHub,openaiTextAttemptQuote:{
+      ...quote,lifetimeReservation:{...quote.lifetimeReservation,observerClientIds:['key:owner']},
+    }})).toThrow(/Budget observers must be separate/);
+  });
+
+  it('reports the exact authenticated hold to the named observer without writes, even after unknown dispatch and restart',async()=>{
+    await prepare({observer:true,tokens:oneTokenUpper}); await start();
+    const issued=await mint();
+    expect((await inspectBudget(owner)).status).toBe(403);
+    expect((await inspectBudget(issued)).status).toBe(401);
+    expect((await inspectBudget(observer,'?model=unneeded')).status).toBe(400);
+    const originalFile=readFileSync(budget().file);
+    const initial=await inspectBudget(observer);
+    expect(initial.status).toBe(200);
+    expect(initial.headers.get('cache-control')).toBe('no-store');
+    expect(await initial.json()).toEqual(expectedView(0));
+    expect(readFileSync(budget().file)).toEqual(originalFile);
+    expect((await inspectBudget(observer)).status).toBe(429);
+    expect(upstreams).toBe(0);
+
+    const arrived=new Promise<void>(resolve=>{onProvider=resolve;});
+    const waiting=invoke(issued);
+    await arrived; releaseProvider!();
+    await check(await waiting,502,'provider_outcome_unknown');
+    expect(upstreams).toBe(1);
+    await stop(); onProvider=undefined;
+    await start();
+    const heldFile=readFileSync(budget().file);
+    const retained=await inspectBudget(observer);
+    expect(retained.status).toBe(200);
+    expect(await retained.json()).toEqual(expectedView(1));
+    expect(readFileSync(budget().file)).toEqual(heldFile);
+    await check(await invoke(await mint()),402,'model_lifetime_hold_exhausted');
+    // The observation grant does not authorize creation of delegated keys.
+    const rejected=await call('/api/v1/ai/keys',observer,{models:[alias],rpm:1,concurrency:1,ttlSeconds:60});
+    expect(rejected.status).toBe(403);
+    expect(upstreams).toBe(1);
   });
 
   it('does not convert typed user content or a stream into the quoted flat-input path or consume a hold',async()=>{
@@ -241,12 +302,15 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
   });
 
   it('refuses a busy or unavailable store before provider I/O and does not refund a completed attempt',async()=>{
-    await prepare({tokens:2*oneTokenUpper}); await start();
+    await prepare({tokens:2*oneTokenUpper,observer:true}); await start();
     const key=await mint();
     const externallyBusy=new DatabaseSync(budget().file);
     try {
       externallyBusy.exec('BEGIN IMMEDIATE');
       await check(await invoke(key),503,'model_lifetime_hold_unavailable');
+      const summary=await inspectBudget(observer);
+      expect(summary.status).toBe(503);
+      expect(await summary.json()).toEqual({error:'model-budget-view-unavailable'});
       expect(upstreams).toBe(0);
     } finally { externallyBusy.close(); }
     const saved=budget().file+'.kept';

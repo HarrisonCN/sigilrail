@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import { MODEL_HUB_LIFETIME_HOLD_DOMAIN, MODEL_HUB_MINUTE_DISPATCH_LEASE_MS, ModelBudgetStore, type ModelBudgetScope, type ReadTextBudgetPolicy } from './model-budget.js';
-import { parseModelMoney } from './model-pricing.js';
+import { formatModelMoney, parseModelMoney } from './model-pricing.js';
 import { openAiTextBudgetTerms, type LifetimeReservationOptions, type OpenAiTextAttemptQuoteTerms } from './model-attempt-quote.js';
 
 export function lifetimeStoreOptions({file,storeId,integrityKeyEnv,maximumReservedTokens,maximumReservedTokensPerMinute}:LifetimeReservationOptions) {
@@ -24,7 +24,8 @@ type Attempt = {
 /** One local Gateway. Holds are never released or settled by this integration. */
 export class ModelHubLifetimeHold {
   private constructor(private readonly ledger:ModelBudgetStore,private readonly scopes:readonly ModelBudgetScope[],
-    private readonly rootDigest:string,private readonly state:{ active?:Active }) {}
+    private readonly rootDigest:string,private readonly state:{ active?:Active },
+    private readonly maximumReservedTokens:number|undefined) {}
 
   static open(options:LifetimeReservationOptions):ModelHubLifetimeHold {
     requireModelHubStoragePlatform('Model Hub lifetime budget store');
@@ -36,7 +37,7 @@ export class ModelHubLifetimeHold {
     const state:{active?:Active} = {};
     try {
       return new ModelHubLifetimeHold(ModelBudgetStore.open(lifetimeStoreOptions(options),false,Date.now,
-        id=>state.active?.id===id ? state.active.read() : null), scopes, rootDigest,state);
+        id=>state.active?.id===id ? state.active.read() : null), scopes, rootDigest,state,options.maximumReservedTokens);
     } catch { throw new Error('Model Budget store unavailable'); }
   }
 
@@ -63,6 +64,22 @@ export class ModelHubLifetimeHold {
       return result.kind==='admitted' && result.permit.markDispatch() && active() ? 'admitted' : 'unavailable';
     } catch { return 'unavailable'; }
     finally { this.state.active=undefined; }
+  }
+
+  summary() {
+    const {recordedHolds,reserved,reservedTokenUpper}=this.ledger.summarizeLifetimeHolds();
+    const maximum=this.scopes[0]!.limits[0]!.maximum;
+    const tokenCap=this.maximumReservedTokens;
+    return {
+      version:1,scope:'deployment-lifetime',basis:'conservative-local-reservations',currency:'USD',
+      maximumUsd:formatModelMoney(maximum),reservedUsd:formatModelMoney(reserved),
+      remainingUsd:formatModelMoney(reserved<maximum ? maximum-reserved : 0n),
+      recordedHolds,
+      lifetimeTokens:tokenCap===undefined ? null : {
+        maximum:tokenCap,reservedUpperBound:reservedTokenUpper,
+        remaining:Math.max(0,tokenCap-reservedTokenUpper),
+      },
+    } as const;
   }
 
   close():void { this.ledger.close(); }
