@@ -301,12 +301,23 @@ program
   .option('--managed-metrics-store <absolute-path>', 'Delegate protected /metrics to an initialized private database when monitor is absent')
   .option('--no-watch', 'Disable config hot reload')
   .option('--prompt-roots', 'Read the two independently held roots for a dedicated local model relay in a private terminal')
+  .option('--reviewed-model-relay <review-sha256>', 'Start a local relay from an exact reviewed candidate beside the original gateway.json; disables config reload')
   .option('--insecure', 'Allow starting without auth on a non-loopback address (trusted networks only)')
   .action(async (options) => {
     let gateway: Gateway | undefined;
     let watcher: ConfigWatcher | undefined;
     try {
-      const config = await loadConfig(options.config);
+      let readReviewed: (()=>Awaited<ReturnType<typeof loadConfig>>)|undefined;
+      if(options.reviewedModelRelay!==undefined){
+        if(!options.config||options.insecure||options.managedMetricsStore!==undefined)
+          throw new Error('Reviewed local relay startup requires --config for the original gateway.json and disallows --insecure and --managed-metrics-store.');
+        if(['MCP_GATEWAY_HOST','MCP_GATEWAY_PORT','MCP_GATEWAY_LOG_LEVEL','MCP_GATEWAY_REDIS_URL','MCP_GATEWAY_API_KEYS']
+          .some(key=>!!process.env[key]))
+          throw new Error('Unset the MCP_GATEWAY_* configuration overrides before reviewed local relay startup.');
+        const {loadReviewedLocalModelRelay}=await import('./setup/local-model-authorization-review.js');
+        readReviewed=()=>loadReviewedLocalModelRelay(options.config,options.reviewedModelRelay);
+      }
+      const config = readReviewed ? readReviewed() : await loadConfig(options.config);
 
       if (options.port !== undefined) {
         const port = Number(options.port);
@@ -330,10 +341,14 @@ program
         assertLocalRelayPromptProfile(config);
         const {promptLocalRelayRoots}=await import('./setup/relay-root-prompt.js');
         roots=await promptLocalRelayRoots();
+        // The exact source and candidate must still match after the operator
+        // input wait. A live instance uses the checked snapshot, not disk.
+        readReviewed?.();
       }
 
-      const fromDisk = resolveConfigPath(options.config) ? () => loadConfig(options.config) : undefined;
-      const gw = new Gateway(config, { reloadFromDisk: fromDisk, managedMetricsFile: options.managedMetricsStore });
+      const fromDisk = !readReviewed && resolveConfigPath(options.config) ? () => loadConfig(options.config) : undefined;
+      const gw = new Gateway(config, { reloadFromDisk: fromDisk, managedMetricsFile: options.managedMetricsStore,
+        ...(readReviewed ? {pinConfigUntilRestart:true} : {}) });
       gateway = gw;
 
       // Graceful shutdown (idempotent; a second signal forces exit)
@@ -361,7 +376,7 @@ program
       await gw.start(roots);
       roots=undefined;
 
-      const configPath = resolveConfigPath(options.config);
+      const configPath = readReviewed ? undefined : resolveConfigPath(options.config);
       if (configPath) {
         const w = new ConfigWatcher(configPath, logger);
         watcher = w;
@@ -382,6 +397,8 @@ program
             void w.reloadNow();
           });
         }
+      } else if (readReviewed && process.platform !== 'win32') {
+        process.on('SIGHUP',()=>logger.info('Ignoring SIGHUP: reviewed local relay authorization is fixed until restart'));
       }
     } catch (err) {
       logger.error(`Failed to start gateway: ${err instanceof Error ? err.message : String(err)}`);
