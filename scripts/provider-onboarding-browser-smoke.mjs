@@ -14,9 +14,17 @@ const [entry, executablePath] = process.argv.slice(2);
 const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
-const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key();
-const calls = [], directoryCalls=[];
+const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key(), secondDirectoryKey=key();
+const calls = [], directoryCalls=[], secondDirectoryCalls=[];
 const fixture = createServer((req, res) => {
+  if(req.url==='/second-directory'){
+    const ok=req.method==='GET'&&req.headers['x-api-key']===secondDirectoryKey&&req.headers['anthropic-version']==='2023-06-01';
+    secondDirectoryCalls.push(ok);
+    if(!ok) return res.writeHead(400).end();
+    return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+      data:[{id:'review-anthropic',type:'model'}],has_more:false,last_id:'review-anthropic',
+    }));
+  }
   if(req.url==='/directory'){
     const ok=req.method==='GET'&&req.headers.authorization==='Bearer '+directoryKey;
     directoryCalls.push(ok);
@@ -44,7 +52,8 @@ process.env[credentialManagement.masterKeyEnv] = key();
 process.env[universalKeys.integrityKeyEnv] = key();
 const modelHub = {credentialManagement,universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
   gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller']},
-  deepseek:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]}};
+  deepseek:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]},
+  anthropic:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]}};
 const config = {
   host:'127.0.0.1', port:0, servers:[], logLevel:'error', dashboard:{enabled:true},
   security:{dnsRebindingProtection:true,authLockout:{maxFailures:8,windowSeconds:30,lockoutSeconds:30}},
@@ -60,6 +69,9 @@ try {
   globalThis.fetch = (input, options) => {
     if(String(input)==='https://api.deepseek.com/models'){
       return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/directory',options);
+    }
+    if(String(input)==='https://api.anthropic.com/v1/models?limit=100'){
+      return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/second-directory',options);
     }
     outboundAttempts++;
     const url = new URL(String(input));
@@ -135,15 +147,85 @@ try {
   await page.getByRole('button',{name:'复制审阅命令',exact:true}).waitFor();
   assert.equal(await commandField.inputValue(),command);
   await page.locator('#langBtn').click();
-  await page.locator('#mcSecret').fill('unsaved-directory-fixture-draft');
+  const kept=()=>page.locator('#mdOfflineBatchList code').allTextContents();
+  const keep=page.getByRole('button',{name:'Keep model for joint review',exact:true});
+  const joint=page.getByRole('button',{name:'Recheck all collected models',exact:true});
+  await keep.click();
+  assert(await keep.isDisabled());
+  assert(await joint.isDisabled());
+  assert.deepEqual(await kept(),['deepseek/requires-review']);
+  await page.getByRole('button',{name:'Review authorization for deepseek/other-unapproved',exact:true}).click();
+  await keep.click();
+  // Save the second slot before preparing the final batch; changing credential
+  // state must clear the old draft, including the first provider.
+  await page.locator('#mcProvider').selectOption('anthropic');
+  assert(await offline.isHidden());
+  assert.equal(await commandField.inputValue(),'');
+  assert.deepEqual(await kept(),['deepseek/requires-review','deepseek/other-unapproved']);
+  await page.locator('#mcSecret').fill(secondDirectoryKey);
+  assert.deepEqual(await kept(),[]);
+  await page.locator('#mcSave').click();
+  await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
+  await page.locator('#mdRefresh').click();
+  const reviewOther=page.getByRole('button',{name:'Review authorization for anthropic/review-anthropic',exact:true});
+  await reviewOther.click();
+  await keep.click();
+  await page.locator('#mcProvider').selectOption('deepseek');
+  // Load the existing local snapshot without another vendor request.
+  await page.locator('#mdSearchBtn').click();
+  await reviewExact.click();
+  await keep.click();
+  await page.getByRole('button',{name:'Review authorization for deepseek/other-unapproved',exact:true}).click();
+  await keep.click();
+  const expected=['anthropic/review-anthropic','deepseek/requires-review','deepseek/other-unapproved'];
+  assert.deepEqual(await kept(),expected);
+  await page.locator('#mcProvider').selectOption('anthropic');
+  assert(await offline.isHidden());
+  assert.equal(await commandField.inputValue(),'');
+  const previewPath=origin+'/api/v1/ai/models/authorization-preview';
+  const jointRequest=page.waitForRequest(req=>req.method()==='POST'&&req.url()===previewPath);
+  const jointResponse=page.waitForResponse(resp=>resp.url()===previewPath);
+  await joint.click();
+  const jointSelection=(await jointRequest).postDataJSON().selections;
+  assert.deepEqual(jointSelection.map(({provider,models})=>({provider,models})),[
+    {provider:'anthropic',models:['review-anthropic']},{provider:'deepseek',models:['requires-review','other-unapproved']},
+  ]);
+  assert(jointSelection.every(item=>/^[a-f0-9-]{36}$/.test(item.revision)&&/^[a-f0-9-]{36}$/.test(item.viewId)));
+  assert.equal((await jointResponse).status(),200);
+  await page.getByText('All collected models were rechecked. This is still a preview; no access was granted.',{exact:true}).waitFor();
+  const batchCommand=command.slice(0,command.indexOf('--model ')+8)+expected.join(' ');
+  assert.equal(await commandField.inputValue(),batchCommand);
+  await clipboard.click();
+  await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
+  assert(await commandField.evaluate(field=>field.selectionEnd===field.value.length));
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  assert.deepEqual(directoryCalls,[true]);
+  assert.deepEqual(secondDirectoryCalls,[true]);
+  assert.equal((await nativeFetch(origin+'/api/v1/ai/keys',{method:'POST',
+    headers:{authorization:'Bearer '+issuer,'content-type':'application/json'},
+    body:JSON.stringify({models:expected,ttlSeconds:60,rpm:1,concurrency:1})})).status,403);
+  // Replace one slot from another client. The next joint review must discard
+  // both providers, and must not try to repair them by contacting the vendor.
+  const managerAuth={authorization:'Bearer '+manager};
+  const {credentials}=await (await nativeFetch(origin+'/api/v1/ai/credentials',{headers:managerAuth})).json();
+  const staleSlot=credentials.find(row=>row.provider==='deepseek');
+  const replace=await nativeFetch(origin+'/api/v1/ai/credentials/deepseek',{method:'PUT',
+    headers:{...managerAuth,'content-type':'application/json'},body:JSON.stringify({secret:key(),expectedRevision:staleSlot.revision})});
+  assert.equal(replace.status,200);
+  const staleResponse=page.waitForResponse(resp=>resp.url()===previewPath);
+  await joint.click();
+  assert.equal((await staleResponse).status(),409);
+  await page.getByText('A catalog or credential changed or expired. All collected models were cleared; verify and collect them again.',{exact:true}).waitFor();
+  assert.deepEqual(await kept(),[]);
   assert(await offline.isHidden());
   assert.equal(await commandField.inputValue(),'');
   await page.locator('#mcProvider').selectOption('gemini');
   assert(await offline.isHidden());
   assert.deepEqual(directoryCalls,[true]);
+  assert.deepEqual(secondDirectoryCalls,[true]);
   page.off('request',used);
   console.log('Offline review handoff: exact preview template, '+(browserName==='chromium'?'real clipboard, ':'')+
-    'manual selection fallback, draft cleared; no authorization or inference.');
+    'manual selection fallback, three exact models across two providers rechecked; rotated slot cleared the whole draft without authorization or inference.');
   assert.match(await page.locator('#mdGrantHelp').textContent(),/key issuer checks your current permissions/);
   assert(await page.locator('#mdCallerSignIn').isHidden());
   await page.locator('#mcSecret').fill(provider);
@@ -224,6 +306,7 @@ try {
   await signIn(manager);
   await page.locator('#ukBack').click();
   assert.deepEqual(await choices(),[]);
+  await page.locator('#mcProvider').selectOption('gemini');
   await page.locator('#mdSearchBtn').click();
   await page.getByRole('checkbox',{name:'gemini-fixture',exact:true}).check();
   await page.locator('#mdNext').click();
