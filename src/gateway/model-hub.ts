@@ -23,8 +23,9 @@ import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model
 import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
 function wantsStream(request: SdkInput): request is OpenAiStreamRequest {
-  return request.provider === 'openai' && typeof request.input === 'string' &&
-    'stream' in request && Object.hasOwn(request,'stream') && request.stream === true;
+  // Only the request-bound, validated SDK projection can set this flag.
+  return request.provider === 'openai' && 'stream' in request &&
+    Object.hasOwn(request,'stream') && request.stream === true;
 }
 
 interface ModelHubContext {

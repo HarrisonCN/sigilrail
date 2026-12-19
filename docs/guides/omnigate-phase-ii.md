@@ -141,9 +141,18 @@ uses the existing SDK usage observation; the browser adds no ledger entry.
 The public demo never offers this operation.
 
 Only `POST /v1/responses` accepts this strict subset: a configured
-`openai/<model>`, one nonblank UTF-8 string `input` (8 KiB), `stream:true` and
-optional `store:false`. No additional parameters, query, Last-Event-ID or
-resume. For example, with the local client above and an authorized model
+`openai/<model>`, `stream:true` and optional `store:false`. The `input`
+is either one nonblank string or one `user` message with 1–8 nonblank
+`input_text` parts. The same 8 KiB UTF-8 text limit applies across all parts;
+part boundaries and order are preserved. For example, a structured input is:
+
+```json
+[{"role":"user","content":[{"type":"input_text","text":"Name two colors."},{"type":"input_text","text":"Include their hex values."}]}]
+```
+
+This does not enable conversation history, instruction overrides, media,
+tools, query parameters, Last-Event-ID or resume. For example, with the local
+client above and an authorized model
 (**this can incur a provider charge**):
 
 ```python
@@ -209,7 +218,10 @@ provider dispatch, and one durable usage event per admitted attempt. Revoked
 keys remain unusable after restart. The run is a controlled fixture, not a
 claim of vendor, third-party GUI client, Windows or remote compatibility. The
 existing strict quote profile still refuses streaming; fixture Token
-observations are not bills or monetary budget enforcement.
+observations are not bills or monetary budget enforcement. Append
+`--text-parts` (with or without `--si-key`) to verify that both SDKs send
+the exact same single turn and ordered parts, including non-ASCII text and
+whitespace, through the real streaming adapter.
 
 ## Evidence and limits
 

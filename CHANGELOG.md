@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added bounded, ordered user `input_text` parts to the existing single-turn OpenAI Responses streaming preview. The fixed upstream, stream protocol, scopes, cancellation, usage and strict quote exclusions are unchanged.
+
 - Added bounded, ordered user `input_text` parts for non-streaming OpenAI Responses. Existing alias authorization, budgets and other provider contracts are unchanged.
 
 - Added a controlled official OpenAI SDK [streaming acceptance lane for scoped SI Keys](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental). It exercises encrypted credential onboarding, separate JS/Python key grants, limits, usage and revocation without changing production routing.

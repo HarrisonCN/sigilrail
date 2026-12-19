@@ -1,10 +1,12 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
 import { SseParser, type SseEvent } from '../transport/sse-parser.js';
-import { openAiResponsesEndpoint } from './openai-text.js';
+import { openAiResponsesEndpoint, type OpenAiUserTextPartsMessage } from './openai-text.js';
 import { actualTextModel, bodySchema as object, maxResponseBytes, type InferenceResult, type TextOptions } from './text-transport.js';
 
 type Delta = (safe: string) => Promise<void>;
-export type OpenAiStreamRequest = Readonly<{provider:'openai';model:string;input:string;stream:true}>;
+export type OpenAiStreamRequest = Readonly<{
+  provider:'openai';model:string;input:string|readonly [OpenAiUserTextPartsMessage];stream:true;
+}>;
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unsupported Responses event');
