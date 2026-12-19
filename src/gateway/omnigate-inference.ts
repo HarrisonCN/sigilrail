@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { geminiModelId, ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
-import type { DeepSeekChatStream } from '../providers/deepseek-chat-stream.js';
+import type { CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
@@ -13,7 +13,7 @@ export type SdkInference = 'chat' | 'responses';
 
 export { streamOpenAiResponses } from './omnigate-responses-stream.js';
 export { streamTextChat } from './omnigate-chat-stream.js';
-export type SdkStream = OpenAiStreamRequest | AnthropicChatStream | GeminiChatStream | DeepSeekChatStream;
+export type SdkStream = OpenAiStreamRequest | AnthropicChatStream | GeminiChatStream | CompatibleChatStream;
 export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | SdkStream;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
@@ -64,7 +64,7 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     const candidate=streamingChat.safeParse(body);
     if(candidate.success){
       const [provider,model,...extra]=candidate.data.model.split('/');
-      if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek')||!model||
+      if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek'&&provider!=='moonshot')||!model||
         !(provider==='gemini'?geminiModelId.test(model):ModelInferenceSchema.shape.model.safeParse(model).success))return undefined;
       return Object.freeze({provider,model,input:candidate.data.messages[0].content,stream:true,
         includeUsage:candidate.data.stream_options?.include_usage===true});

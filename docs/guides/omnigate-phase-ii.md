@@ -342,6 +342,33 @@ streamed history, tool execution, remote access or spending controls. The
 controlled SDK smoke above with `--deepseek-stream` tests both SDKs,
 including an unfinished stream, with no vendor calls.
 
+## Single-turn Kimi Chat streaming (experimental)
+
+Enable `modelHub.moonshotChatStreaming: true` and restart the local Gateway.
+Send one plain-string `user` message with `stream:true` to an already authorized
+`moonshot/<model-id>` on `/v1/chat/completions`. The existing global
+[Moonshot Chat endpoint](https://platform.kimi.ai/docs/api/chat) receives the
+operator's `max_completion_tokens` and the existing Gateway-held credential.
+
+The [Kimi stream protocol](https://platform.kimi.ai/docs/guide/utilize-the-streaming-output-feature-of-kimi-api)
+separates the finish reason from the final count frame. Sigilrail requires
+`stop` or `length`, then `[DONE]` and clean EOF. Only a separate, matching
+empty-choices usage frame after the finish may supply counts. Counts in
+earlier or choice-level frames are not added. No complete count is inferred
+if the final usage frame or total is missing. Request
+`stream_options:{"include_usage":true}` for normalized SDK-compatible usage.
+Accepted cache read/write and reasoning counts are numeric ledger fields;
+hidden reasoning content, tools and raw provider metadata are not forwarded
+or stored. Partial visible text can precede a later failure. Cancellation
+closes the local upstream connection, not necessarily supplier-side work.
+No automatic retry. `length` is incomplete; if no answer was emitted, the
+existing JSON incomplete response is used.
+
+This opt-in retains the exact alias, SI Key, local-loopback and budget
+boundaries. It does not enable remote use, tools, multimodal inputs, a
+session, or live-vendor billing. The SDK smoke above with `--moonshot-stream`
+uses Kimi and OpenAI fixtures on one real local SI Key, without vendor calls.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -357,6 +384,7 @@ including an unfinished stream, with no vendor calls.
 | Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
 | DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
+| Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed

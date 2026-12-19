@@ -2242,6 +2242,10 @@
           "type": "boolean",
           "const": true
         },
+        "moonshotChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {

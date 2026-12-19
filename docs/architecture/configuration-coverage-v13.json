@@ -3,12 +3,12 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "be2d0604826a04c1de1b1835840b331267cf825bbaf4235735f18879f96f277e"
+    "sha256": "027e78f0a1ea498a7d299842e6e5dcd40d5fbaaf3fd96de33ee0692a0cbdb9a7"
   },
   "summary": {
-    "schemaPropertyOccurrences": 425,
-    "uniqueSchemaPropertyPaths": 403,
-    "schemaReviewedPropertyPaths": 12,
+    "schemaPropertyOccurrences": 426,
+    "uniqueSchemaPropertyPaths": 404,
+    "schemaReviewedPropertyPaths": 13,
     "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
@@ -390,6 +390,7 @@
     {"path":"modelHub.moonshot.models","module":"modelHub","schemaPointer":"/properties/modelHub/properties/moonshot/properties/models","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.moonshot.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/moonshot/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.moonshot.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/moonshot/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.moonshotChatStreaming","module":"modelHub","schemaPointer":"/properties/modelHub/properties/moonshotChatStreaming","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Single-turn Chat text streaming requires Kimi and explicit SDK inference/streaming opt-ins.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modelHub.openai","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openai","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here"},
     {"path":"modelHub.openai.apiKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openai/properties/apiKeyEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.openai.clientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/openai/properties/clientIds","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
