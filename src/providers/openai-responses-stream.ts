@@ -1,7 +1,8 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { SseParser, type SseEvent } from '../transport/sse-parser.js';
+import type { SseEvent } from '../transport/sse-parser.js';
+import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { openAiResponsesEndpoint, type OpenAiUserTextPartsMessage } from './openai-text.js';
-import { actualTextModel, bodySchema as object, maxResponseBytes, type InferenceResult, type TextOptions } from './text-transport.js';
+import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
 type Delta = (safe: string) => Promise<void>;
 export type OpenAiStreamRequest = Readonly<{
@@ -12,16 +13,6 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unsupported Responses event');
 }
 
-// Keep only a suffix that can still complete the exact credential. Do not send
-// even the matching prefix before learning whether a subsequent delta completes it.
-function safePrefix(value: string, secret: string): number {
-  check(!value.includes(secret));
-  for (let count = Math.min(value.length, secret.length - 1); count > 0; count--) {
-    if (value.endsWith(secret.slice(0, count))) return value.length - count;
-  }
-  return value.length;
-}
-
 const identifier = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(v);
 const single = (value: unknown) => Array.isArray(value) && value.length === 1 ? value[0] as unknown : undefined;
 const textPart = (part: unknown, text: string) => object(part) && part.type === 'output_text' && part.text === text;
@@ -30,17 +21,10 @@ const textPart = (part: unknown, text: string) => object(part) && part.type === 
 // object. In particular, instructions, tool calls and reasoning are not text.
 async function readEvents(body: ReadableStream<Uint8Array>, secret: string, model: string,
   signal: AbortSignal, send: Delta): Promise<InferenceResult> {
-  const reader = body.getReader();
-  const utf8 = new TextDecoder('utf-8', {fatal:true});
-  const pending: SseEvent[] = [];
-  let bytes = 0, frames = 0, sequence: number | undefined, phase = 'start';
+  let sequence: number | undefined, phase = 'start';
   let responseId = '', messageId = '', providerModel: string | null = null;
   let text = '', held = '', encoded = 0;
   let terminal: InferenceResult | undefined;
-  const parser = new SseParser(event => {
-    check(++frames <= 2048 && pending.length < 64 && Buffer.byteLength(event.data) <= 64 * 1024);
-    pending.push(event);
-  }, 64 * 1024);
 
   const assistant = (item: unknown) => object(item) && item.id === messageId && item.type === 'message' &&
     item.role === 'assistant' && item.status === 'completed' && textPart(single(item.content), text);
@@ -113,7 +97,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, secret: string, mode
         check(encoded <= 32 * 1024);
         text += e.delta;
         const candidate = held + e.delta;
-        const cut = safePrefix(candidate, secret);
+        const cut = safeTextPrefix(candidate, secret);
         held = candidate.slice(cut);
         if (cut) await send(candidate.slice(0,cut));
         return;
@@ -130,52 +114,18 @@ async function readEvents(body: ReadableStream<Uint8Array>, secret: string, mode
     }
   }
 
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const {value,done} = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      check(bytes <= maxResponseBytes);
-      // Do not turn a single network chunk into an unbounded async work queue.
-      for (let i=0; i<value.length; i+=2048) {
-        parser.push(utf8.decode(value.subarray(i,i+2048),{stream:true}));
-        for (const frame of pending) {
-          signal.throwIfAborted();
-          await accept(frame);
-        }
-        pending.length = 0;
-      }
-    }
-    check(!utf8.decode() && !parser.incomplete && terminal);
-    if (held && terminal.status === 'completed') await send(held);
-    return terminal;
-  } finally {
-    await reader.cancel().catch(()=>{});
-    reader.releaseLock();
-  }
+  await readTextEvents(body,signal,accept);
+  check(terminal);
+  if (held && terminal.status === 'completed') await send(held);
+  return terminal;
 }
 
 /** Fixed endpoint, no redirects, retries, continuation or caller-controlled headers. */
 export async function runResponsesStream(request: OpenAiStreamRequest, secret: string, options: TextOptions,
   send: Delta): Promise<InferenceResult> {
-  let response: Response;
-  try {
-    response = await fetch(openAiResponsesEndpoint, {
-      method:'POST', redirect:'manual', signal:options.signal,
-      headers:{authorization:'Bearer '+secret,'content-type':'application/json',accept:'text/event-stream'},
-      body:JSON.stringify({model:request.model,input:request.input,stream:true,store:false,max_output_tokens:options.maxOutputTokens}),
-    });
-  } catch { return {status:'unknown',reason:'transport'}; }
-
-  if (response.status !== 200 || !response.body ||
-    !/^text\/event-stream(?:\s*;\s*charset\s*=\s*"?utf-8"?)?\s*$/i.test(response.headers.get('content-type') ?? '') ||
-    Number(response.headers.get('content-length')) > maxResponseBytes) {
-    await response.body?.cancel().catch(()=>{});
-    return [400,401,403,404,422,429].includes(response.status)
-      ? {status:'failed',reason:'provider-rejected'} : {status:'unknown',reason:'transport'};
-  }
-  try {
-    return await readEvents(response.body,secret,request.model,options.signal,send);
-  } catch { return {status:'unknown',reason:'malformed-response'}; }
+  return exchangeTextStream({
+    endpoint:openAiResponsesEndpoint,
+    headers:{authorization:'Bearer '+secret},
+    payload:{model:request.model,input:request.input,stream:true,store:false,max_output_tokens:options.maxOutputTokens},
+  },options.signal,body=>readEvents(body,secret,request.model,options.signal,send));
 }

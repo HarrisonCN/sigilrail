@@ -96,6 +96,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
       ai('openai-responses-sse','modelHub.openaiResponsesStreaming',!!config.modelHub.openaiResponsesStreaming,
         [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
     ] : []),
+    ...(config.modelHub?.anthropic ? [
+      ai('anthropic-chat-sse','modelHub.anthropicChatStreaming',!!config.modelHub.anthropicChatStreaming,
+        [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ] : []),
     {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:metricsState,
       desired:metricsState==='unavailable'?null:m,effective:m,defaultState:false,dependencies:['authentication'],
       source:managed?'managed-store':store?'deployment':'running-config',

@@ -12,8 +12,10 @@ import { validateConfig } from '../../dist/config/loader.js';
 import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
-const [entry,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length,'Pass the official OpenAI JavaScript SDK entry file');
+const [entry,mode,...extra]=process.argv.slice(2);
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream]');
+const streaming=mode==='--stream';
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const secret=()=>randomBytes(32).toString('base64url');
@@ -21,7 +23,7 @@ const keys={anthropic:secret(),openai:secret()};
 const allowed=['anthropic/fixture-claude','openai/fixture-gpt'], withheld='anthropic/not-granted';
 const upstream=new Map([['https://api.anthropic.com/v1/messages','/anthropic'],['https://api.openai.com/v1/responses','/openai']]);
 const turns=[{role:'user',content:' One colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
-const messages=system=>[{role:'system',content:system},...turns];
+const messages=system=>streaming?[{role:'user',content:system}]:[{role:'system',content:system},...turns];
 const requests=[];
 const server=createServer(async(req,res)=>{
   let raw='';
@@ -29,6 +31,17 @@ const server=createServer(async(req,res)=>{
   const body=JSON.parse(raw);
   requests.push({path:req.url,auth:req.headers.authorization,credential:req.headers['x-api-key'],
     version:req.headers['anthropic-version'],body});
+  if(req.url==='/anthropic'&&body.stream===true){
+    const frame=(type,fields={})=>'event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n';
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.write(frame('message_start',{message:{id:'msg_fixture',type:'message',role:'assistant',content:[],
+      model:body.model,stop_reason:null,usage:{input_tokens:4,cache_read_input_tokens:2,cache_creation_input_tokens:3,output_tokens:1}}}));
+    res.write(frame('content_block_start',{index:0,content_block:{type:'text',text:''}}));
+    res.write(frame('content_block_delta',{index:0,delta:{type:'text_delta',text:'Anthropic fixture'}}));
+    if(body.messages[0].content==='unknown fixture')return res.end();
+    return res.end(frame('content_block_stop',{index:0})+
+      frame('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:1}})+frame('message_stop'));
+  }
   if(body.system==='unknown fixture') return req.socket.destroy();
   res.setHeader('content-type','application/json');
   res.end(JSON.stringify(req.url==='/anthropic'
@@ -53,7 +66,8 @@ try {
   const config=validateConfig(JSON.parse(await readFile(provision.configPath,'utf8')));
   const usageFile=join(dir,'usage.sqlite');
   new TokenUsageLedger({enabled:true},usageFile).close();
-  const fixtureConfig={...config,port:0,logLevel:'error',tokenIntelligence:{enabled:true,sqlitePath:usageFile}};
+  const fixtureConfig={...config,port:0,logLevel:'error',tokenIntelligence:{enabled:true,sqlitePath:usageFile},
+    modelHub:{...config.modelHub,...(streaming?{anthropicChatStreaming:true}:{})}};
   gateway=new Gateway(fixtureConfig);
   await gateway.start();
   const origin=()=>'http://127.0.0.1:'+gateway.address().port;
@@ -72,7 +86,15 @@ try {
   const grant=await issued.json();
   assert.match(grant.apiKey,/^sk-si-[A-Za-z0-9_-]+$/);
   const client=new OpenAI({apiKey:grant.apiKey,baseURL:origin()+'/v1',fetch:nativeFetch});
-  const create=(model,content)=>client.chat.completions.create({model,messages:content});
+  const create=async(model,content)=>{
+    if(!streaming||!model.startsWith('anthropic/'))return client.chat.completions.create({model,messages:content});
+    const events=[];
+    for await(const chunk of await client.chat.completions.create({model,messages:content,
+      stream:true,stream_options:{include_usage:true}}))events.push(chunk);
+    assert(events.some(e=>e.choices[0]?.finish_reason==='stop'));
+    return {model:events[0].model,choices:[{message:{content:events.map(e=>e.choices[0]?.delta.content??'').join('')}}],
+      usage:events.at(-1).usage};
+  };
   assert.deepEqual((await client.models.list()).data.map(row=>row.id).sort(),[...allowed].sort());
   await assert.rejects(create(withheld,messages('not authorized')),e=>e.status===404);
   assert.equal(requests.length,0);
@@ -82,7 +104,8 @@ try {
   assert.equal(anthropic.usage.total_tokens,10);
   assert.equal(anthropic.usage.prompt_tokens_details.cached_tokens,2);
   assert.equal((await create(allowed[1],[turns[0]])).choices[0].message.content,'OpenAI fixture');
-  await assert.rejects(create(allowed[0],messages('unknown fixture')),e=>e.status===502&&e.code==='provider_outcome_unknown');
+  await assert.rejects(create(allowed[0],messages('unknown fixture')),e=>
+    e.code==='provider_outcome_unknown'&&(streaming ? e.status===undefined : e.status===502));
   assert.equal(requests.length,3,'Unexpected upstream retry by JS SDK');
 
   const py=spawn('python3',['-c',[
@@ -90,9 +113,10 @@ try {
     'c=OpenAI(base_url=os.environ["SDK_BASE"],api_key=os.environ["SDK_KEY"])',
     'a,o="anthropic/fixture-claude","openai/fixture-gpt"',
     'turns=[{"role":"user","content":" One colour. "},{"role":"assistant","content":"Teal."},{"role":"user","content":"它的色值？"}]',
-    'def chat(model,messages): return c.chat.completions.create(model=model,messages=messages)',
-    'def history(system): return [{"role":"system","content":system},*turns]',
-    'def refusal(model, messages, status, code):\n try: chat(model,messages)\n except openai.APIStatusError as failure:\n  assert (failure.status_code,failure.code)==(status,code)\n else: raise AssertionError("Expected refusal")',
+    'stream=os.environ["SDK_STREAM"]=="1"',
+    'def chat(model,messages):\n if not stream or not model.startswith("anthropic/"): return c.chat.completions.create(model=model,messages=messages)\n events=list(c.chat.completions.create(model=model,messages=messages,stream=True,stream_options={"include_usage":True}))\n assert any(e.choices and e.choices[0].finish_reason=="stop" for e in events)\n from types import SimpleNamespace as N\n text="".join(e.choices[0].delta.content or "" for e in events if e.choices)\n return N(model=events[0].model,choices=[N(message=N(content=text))],usage=events[-1].usage)',
+    'def history(system): return [{"role":"user","content":system}] if stream else [{"role":"system","content":system},*turns]',
+    'def refusal(model, messages, status, code):\n try: chat(model,messages)\n except openai.APIError as failure:\n  assert failure.code==code\n  assert getattr(failure,"status_code",None)==(None if stream and status==502 else status)\n else: raise AssertionError("Expected refusal")',
     'assert sorted(row.id for row in c.models.list().data)==[a,o]',
     'refusal("anthropic/not-granted",history("not authorized"),404,"model_not_found")',
     'r=chat(a,history("Reply briefly."))',
@@ -100,12 +124,12 @@ try {
     'assert chat(o,[turns[0]]).choices[0].message.content=="OpenAI fixture"',
     'refusal(a,history("unknown fixture"),502,"provider_outcome_unknown")',
     'print("OpenAI Python SDK",openai.__version__)',
-  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey},
+  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey,SDK_STREAM:streaming?'1':'0'},
     stdio:'inherit',timeout:30000});
   await new Promise((ok,fail)=>{py.on('error',fail);py.on('exit',code=>code===0?ok():fail(Error('Python SDK failed: '+code)));});
   await assert.rejects(create(allowed[0],messages('outside RPM')),e=>e.status===429);
   const aa=system=>({path:'/anthropic',auth:undefined,credential:keys.anthropic,version:'2023-06-01',body:{
-    model:'fixture-claude',max_tokens:1024,messages:turns,system}});
+    model:'fixture-claude',max_tokens:1024,...(streaming?{messages:messages(system),stream:true}:{messages:turns,system})}});
   const oo={path:'/openai',auth:'Bearer '+keys.openai,credential:undefined,version:undefined,body:{
     model:'fixture-gpt',max_output_tokens:1024,input:turns[0].content,store:false}};
   const expected=[aa('Reply briefly.'),oo,aa('unknown fixture')];
@@ -130,7 +154,8 @@ try {
   for(const hidden of [...Object.values(keys),grant.apiKey,...turns.map(t=>t.content),'Anthropic fixture','Reply briefly.']){
     assert(!JSON.stringify(events).includes(hidden));
   }
-  console.log('Both SDKs and one SI Key: six exact local requests (Anthropic dialogue/OpenAI text), six durable observations, two null-use unknowns, no retry; scope, RPM and post-restart revocation refused.');
+  console.log('Both SDKs and one SI Key: six exact local requests (Anthropic '+(streaming?'stream':'dialogue')+
+    '/OpenAI text), six durable observations, two null-use unknowns, no retry; scope, RPM and post-restart revocation refused.');
 } finally {
   globalThis.fetch=nativeFetch;
   server.closeAllConnections();

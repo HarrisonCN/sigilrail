@@ -2,6 +2,9 @@ import { normalizeTokenUsage } from '../observability/token-normalize.js';
 import type { ModelInference } from './model-hub-config.js';
 import { actualTextModel, bodySchema, exchangeText, type TextOptions } from './text-transport.js';
 
+export const anthropicMessagesEndpoint='https://api.anthropic.com/v1/messages';
+export const anthropicMessagesVersion='2023-06-01';
+
 export type AnthropicTextTurn = Readonly<{role:'user'|'assistant';content:string}>;
 export type AnthropicDialogue = Readonly<{
   provider:'anthropic';
@@ -13,8 +16,8 @@ export type AnthropicDialogue = Readonly<{
 
 export function runAnthropicText(args: ModelInference | AnthropicDialogue, secret: string, options: TextOptions) {
   return exchangeText({
-    endpoint: 'https://api.anthropic.com/v1/messages',
-    headers: { 'x-api-key': secret, 'anthropic-version': '2023-06-01' },
+    endpoint: anthropicMessagesEndpoint,
+    headers: { 'x-api-key': secret, 'anthropic-version': anthropicMessagesVersion },
     payload: {
       model: args.model,
       max_tokens: options.maxOutputTokens,

@@ -17,15 +17,13 @@ import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
 import { blocksNativeWindowsStorage, requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
-import type { SdkInference, SdkInput } from './omnigate-inference.js';
-import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
+import type { SdkInference, SdkInput, SdkStream } from './omnigate-inference.js';
 import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
-function wantsStream(request: SdkInput): request is OpenAiStreamRequest {
-  // Only the request-bound, validated SDK projection can set this flag.
-  return request.provider === 'openai' && 'stream' in request &&
-    Object.hasOwn(request,'stream') && request.stream === true;
+function wantsStream(request:SdkInput):request is SdkStream {
+  // Only request-bound, validated SDK projections can set this flag.
+  return 'stream' in request && Object.hasOwn(request,'stream') && request.stream===true;
 }
 
 interface ModelHubContext {
@@ -772,7 +770,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const config = settings();
     if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
     const streaming = wantsStream(request);
-    if (streaming && (sdk !== 'responses' || !config?.openaiResponsesStreaming)) {
+    if (streaming && !(request.provider==='openai'
+      ? sdk==='responses' && config?.openaiResponsesStreaming
+      : sdk==='chat' && config?.anthropicChatStreaming)) {
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const current = textAccess(req, config, provider)?.resolve(model);
@@ -793,7 +793,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (!current.credentialSource && current.apiKeyEnv && secret !== process.env[current.apiKeyEnv]) secret = undefined;
     if (!secret) return void res.status(503).json({ error: 'provider-credential-unavailable', status: 'not-dispatched' });
 
-    if (streaming && ('openai/'+model).includes(secret)) {
+    if (streaming && (provider+'/'+model).includes(secret)) {
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const grant = delegated.get(req);
@@ -871,7 +871,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const began = ctx.tokenUsage ? performance.now() : 0;
     const options = { maxOutputTokens, signal };
     const outcome = await (streaming
-      ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
+      ? request.provider==='openai'
+        ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
+        : sdkHandlers!.streamAnthropicChat(res, request, secret, options, attemptId)
       : request.provider === 'openai'
         ? textAdapters.openai.run(request, secret, terms ? {...options,quotedStandardText:true} : options)
         : request.provider === 'anthropic'
@@ -1056,8 +1058,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       next();
     };
     const decodeSdk = (kind: SdkInference): RequestHandler => (req, res, next) => {
-      const stream = kind === 'responses' && req.body?.stream === true &&
-        req.get('Last-Event-ID') === undefined && settings()?.openaiResponsesStreaming === true;
+      const stream = req.body?.stream===true && req.get('Last-Event-ID')===undefined &&
+        (kind==='responses' ? settings()?.openaiResponsesStreaming===true : settings()?.anthropicChatStreaming===true);
       const input = sdkInput(kind, req.body, stream);
       // Every unsupported option is rejected before resolving credentials or submitting upstream.
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',
