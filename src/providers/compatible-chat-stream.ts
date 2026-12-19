@@ -1,11 +1,11 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { deepSeekChatEndpoint, moonshotChatEndpoint, moonshotUsage, qwenChatEndpoint } from './compatible-chat-text.js';
+import { deepSeekChatEndpoint, moonshotChatEndpoint, moonshotUsage, qwenChatEndpoint, zaiChatEndpoint } from './compatible-chat-text.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
-export type CompatibleChatStream=Readonly<{provider:'deepseek'|'moonshot'|'qwen';model:string;input:string;stream:true;includeUsage:boolean}>;
+export type CompatibleChatStream=Readonly<{provider:'deepseek'|'moonshot'|'qwen'|'zai';model:string;input:string;stream:true;includeUsage:boolean}>;
 
-const endpoints={deepseek:deepSeekChatEndpoint,moonshot:moonshotChatEndpoint,qwen:qwenChatEndpoint} as const;
+const endpoints={deepseek:deepSeekChatEndpoint,moonshot:moonshotChatEndpoint,qwen:qwenChatEndpoint,zai:zaiChatEndpoint} as const;
 
 function check(ok:unknown):asserts ok {
   if(!ok)throw new Error('Unsupported compatible Chat text frame');
@@ -14,14 +14,16 @@ function check(ok:unknown):asserts ok {
 /** Bounded text framing; each vendor retains its own terminal usage contract. */
 export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,options:TextOptions,
   send:(delta:string)=>Promise<void>):Promise<InferenceResult> {
-  const moonshot=req.provider==='moonshot',qwen=req.provider==='qwen';
+  const moonshot=req.provider==='moonshot',qwen=req.provider==='qwen',zai=req.provider==='zai';
   const separateUsage=moonshot||qwen;
   const tokenLimit=moonshot?'max_completion_tokens':'max_tokens';
   return exchangeTextStream({
     endpoint:endpoints[req.provider],
     headers:{authorization:'Bearer '+secret},
     payload:{model:req.model,messages:[{role:'user',content:req.input}],[tokenLimit]:options.maxOutputTokens,
-      stream:true,stream_options:{include_usage:true}},
+      stream:true,
+      // Z.ai includes usage in its final choice frame without this request parameter.
+      ...(zai?{}:{stream_options:{include_usage:true}})},
   },options.signal,async body=>{
     const state:{actual:string|null;id:string|null;final:null|{finish:'completed'|'incomplete';usage:unknown};done:boolean}=
       {actual:null,id:null,final:null,done:false};
@@ -34,7 +36,8 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
         return;
       }
       const event:unknown=JSON.parse(frame.data);
-      check(object(event)&&event.error==null&&event.object==='chat.completion.chunk'&&
+      check(object(event)&&event.error==null&&
+        (event.object==='chat.completion.chunk'||(zai&&event.object===undefined))&&
         typeof event.id==='string'&&/^[a-zA-Z0-9_-]{1,160}$/.test(event.id)&&
         (state.id===null||state.id===event.id)&&Array.isArray(event.choices));
       state.id=event.id;
@@ -61,13 +64,13 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
         (delta.content==null||typeof delta.content==='string'));
       const role=qwen&&delta.role===null?undefined:delta.role;
       if(role!==undefined){
-        check(role==='assistant'&&(qwen||!seenRole&&!text));
+        check(role==='assistant'&&(qwen||zai||!seenRole&&!text));
         seenRole=true;
       }
       if(choice.finish_reason!==null){
         check((choice.finish_reason==='stop'||choice.finish_reason==='length')&&
-          (text.trim()||(separateUsage&&choice.finish_reason==='length'))&&
-          !delta.content&&!delta.reasoning_content&&role===undefined&&(event.usage==null||(!qwen&&object(event.usage))));
+          (text.trim()||((separateUsage||zai)&&choice.finish_reason==='length'))&&
+          !delta.content&&!delta.reasoning_content&&(role===undefined||zai)&&(event.usage==null||(!qwen&&object(event.usage))));
         state.final={finish:choice.finish_reason==='stop'?'completed':'incomplete',usage:separateUsage?undefined:event.usage};
         return;
       }

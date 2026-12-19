@@ -120,6 +120,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
       ai('qwen-chat-sse','modelHub.qwenChatStreaming',!!config.modelHub.qwenChatStreaming,
         [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
     ] : []),
+    ...(config.modelHub?.zai ? [
+      ai('zai-chat-sse','modelHub.zaiChatStreaming',!!config.modelHub.zaiChatStreaming,
+        [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ] : []),
     {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:metricsState,
       desired:metricsState==='unavailable'?null:m,effective:m,defaultState:false,dependencies:['authentication'],
       source:managed?'managed-store':store?'deployment':'running-config',

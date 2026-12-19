@@ -13,19 +13,20 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--deepseek-stream|--moonshot-stream|--qwen-stream]');
-const streaming=mode!==undefined, gemini=mode==='--gemini-stream', deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream';
-const provider=qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
-const providerModel=qwen?'fixture-qwen':moonshot?'fixture-kimi':deepseek?'fixture-deepseek':gemini?'fixture-gemini':'fixture-claude';
-const generatedText=qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--deepseek-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
+const streaming=mode!==undefined, gemini=mode==='--gemini-stream', deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
+const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
+const providerModel=zai?'fixture-glm':qwen?'fixture-qwen':moonshot?'fixture-kimi':deepseek?'fixture-deepseek':gemini?'fixture-gemini':'fixture-claude';
+const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
 const privateReasoning='fixture-reasoning-not-for-clients';
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const secret=()=>randomBytes(32).toString('base64url');
 const keys={[provider]:secret(),openai:secret()};
 const allowed=[provider+'/'+providerModel,'openai/fixture-gpt'], withheld=provider+'/not-granted';
-const fixed=qwen?'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions'
+const fixed=zai?'https://api.z.ai/api/paas/v4/chat/completions'
+  :qwen?'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions'
   :moonshot?'https://api.moonshot.ai/v1/chat/completions':deepseek?'https://api.deepseek.com/chat/completions'
   :gemini?'https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse'
     :'https://api.anthropic.com/v1/messages';
@@ -39,8 +40,9 @@ const server=createServer(async(req,res)=>{
   const body=JSON.parse(raw);
   requests.push({path:req.url,auth:req.headers.authorization,credential:req.headers['x-api-key'],
     googleCredential:req.headers['x-goog-api-key'],version:req.headers['anthropic-version'],body});
-  if(req.url==='/deepseek'||req.url==='/moonshot'||req.url==='/qwen'){
-    const base={model:providerModel,id:'local_'+provider+'_fixture',object:'chat.completion.chunk'};
+  if(req.url==='/deepseek'||req.url==='/moonshot'||req.url==='/qwen'||req.url==='/zai'){
+    const base={model:providerModel,id:'local_'+provider+'_fixture',
+      ...(zai?{}:{object:'chat.completion.chunk'})};
     const event=event=>'data: '+JSON.stringify({...base,...event})+'\n\n';
     const frame=(delta,finish_reason=null,usage)=>event({choices:[{index:0,finish_reason,
       delta:qwen?{function_call:null,tool_calls:null,refusal:null,...delta}:delta}],usage});
@@ -49,8 +51,8 @@ const server=createServer(async(req,res)=>{
     res.write(frame({reasoning_content:privateReasoning}));
     res.write(frame({content:generatedText}));
     const usage={prompt_tokens:7,completion_tokens:3,total_tokens:10,completion_tokens_details:{reasoning_tokens:1},
-      ...(moonshot?{cached_tokens:2,prompt_tokens_details:{cached_tokens:2,cache_write_tokens:1}}:qwen?{prompt_tokens_details:{cached_tokens:2}}:{prompt_cache_hit_tokens:2})};
-    const ending=moonshot||qwen?frame({},'stop')+event({choices:[],usage}):frame({},'stop',usage);
+      ...(moonshot?{cached_tokens:2,prompt_tokens_details:{cached_tokens:2,cache_write_tokens:1}}:qwen||zai?{prompt_tokens_details:{cached_tokens:2}}:{prompt_cache_hit_tokens:2})};
+    const ending=moonshot||qwen?frame({},'stop')+event({choices:[],usage}):frame(zai?{role:'assistant',content:''}:{},'stop',usage);
     if(body.messages?.[0]?.content==='unknown fixture')return res.end(ending);
     return res.end(ending+'data: [DONE]\n\n');
   }
@@ -163,9 +165,10 @@ try {
     stdio:'inherit',timeout:30000});
   await new Promise((ok,fail)=>{py.on('error',fail);py.on('exit',code=>code===0?ok():fail(Error('Python SDK failed: '+code)));});
   await assert.rejects(create(allowed[0],messages('outside RPM')),e=>e.status===429);
-  const aa=system=>deepseek||moonshot||qwen?{path:'/'+provider,auth:'Bearer '+keys[provider],credential:undefined,googleCredential:undefined,
+  const aa=system=>deepseek||moonshot||qwen||zai?{path:'/'+provider,auth:'Bearer '+keys[provider],credential:undefined,googleCredential:undefined,
     version:undefined,body:{model:providerModel,messages:messages(system),
-      [moonshot?'max_completion_tokens':'max_tokens']:1024,stream:true,stream_options:{include_usage:true}}}
+      [moonshot?'max_completion_tokens':'max_tokens']:1024,stream:true,
+      ...(zai?{}:{stream_options:{include_usage:true}})}}
     :gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
     version:undefined,body:{contents:[{role:'user',parts:[{text:system}]}],generationConfig:{maxOutputTokens:1024,candidateCount:1}}}
     :{path:'/anthropic',auth:undefined,credential:keys.anthropic,googleCredential:undefined,version:'2023-06-01',body:{

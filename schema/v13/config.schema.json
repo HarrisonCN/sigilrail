@@ -2250,6 +2250,10 @@
           "type": "boolean",
           "const": true
         },
+        "zaiChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {
