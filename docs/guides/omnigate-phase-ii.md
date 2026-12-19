@@ -286,6 +286,33 @@ non-text event shape.
 Reproduce with the official JS/Python SDKs using the Anthropic Chat smoke
 command above with `--stream`. It stays on a controlled loopback fixture.
 
+## Single-turn Gemini Chat streaming (experimental)
+
+Enable `modelHub.geminiChatStreaming: true` on an existing Gemini SDK relay
+and restart its local Gateway. The switch is independent of the Anthropic
+and OpenAI switches. An exact alias must already be authorized, and the
+strict OpenAI quote profile does not allow this mode.
+
+Send the same single plain-string user Chat request as for Anthropic, with
+a configured `gemini/<model-id>` alias and `stream:true`. Gemini uses
+[its Developer API's streaming method](https://aistudio.google.com/api-reference/generate-content/stream-generate-content),
+with the stored key in the provider header and the operator's output cap.
+The local preview accepts one text candidate and requires `STOP` or
+`MAX_TOKENS` plus clean EOF. It does not interpret unsupported non-text,
+thought or continuation frames as text or success. Partial text may already
+have reached the caller before a later terminal failure.
+
+Set `stream_options:{"include_usage":true}` to receive the final
+normalized usage chunk. It uses only the terminal frame, never sums
+provisional usage, and does not infer a missing terminal total. Missing
+counts remain null. The `MAX_TOKENS` finish maps to `length`, and an
+unconfirmed outcome must not be replayed automatically. Canceling the
+caller closes the local upstream connection, not necessarily provider work.
+This mode has no remote, streamed-history, multimodal or live-vendor
+qualification. It is not a spending control. The same controlled SDK smoke
+command with `--gemini-stream` tests streaming, an unconfirmed outcome,
+exact SI Key scope, persisted Token usage and revocation without vendor calls.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -299,6 +326,7 @@ command above with `--stream`. It stays on a controlled loopback fixture.
 | OpenAI Responses stream | Single-turn text preview, controlled SDK and local Chromium fixtures only |
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
+| Gemini Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed

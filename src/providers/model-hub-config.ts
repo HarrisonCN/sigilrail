@@ -30,6 +30,8 @@ export const ModelHubSchema = z.object({
   openaiResponsesStreaming: z.literal(true).optional(),
   /** Independent, single-turn Anthropic text preview on SDK-compatible Chat. */
   anthropicChatStreaming: z.literal(true).optional(),
+  /** Independent, single-turn Gemini text preview on SDK-compatible Chat. */
+  geminiChatStreaming: z.literal(true).optional(),
   /** Operator-supplied single-attempt USD quote gate; not the durable budget ledger. */
   openaiTextAttemptQuote: OpenAiTextAttemptQuoteV1.optional(),
   universalKeys: z.object({
@@ -70,13 +72,16 @@ export const ModelHubSchema = z.object({
   if (hub.anthropicChatStreaming && (!hub.anthropic || !hub.openaiCompatibleInference)) {
     ctx.addIssue({code:'custom',path:['anthropicChatStreaming'],message:'Requires Anthropic and SDK-compatible inference'});
   }
+  if(hub.geminiChatStreaming&&(!hub.gemini||!hub.openaiCompatibleInference)){
+    ctx.addIssue({code:'custom',path:['geminiChatStreaming'],message:'Requires Gemini and SDK-compatible inference'});
+  }
   if (hub.universalKeys && !hub.openaiCompatibleInference) {
     ctx.addIssue({code:'custom', path:['universalKeys'], message:'Requires SDK-compatible inference'});
   }
   const providers = modelProviderIds.flatMap(id => hub[id] ? [[id, hub[id]] as const] : []);
   if (!providers.length) ctx.addIssue({ code: 'custom', message: 'At least one provider is required' });
   if (hub.openaiTextAttemptQuote &&
-      (!hub.openaiCompatibleInference || !hub.universalKeys || hub.openaiResponsesStreaming || hub.anthropicChatStreaming ||
+      (!hub.openaiCompatibleInference || !hub.universalKeys || hub.openaiResponsesStreaming || hub.anthropicChatStreaming || hub.geminiChatStreaming ||
        providers.length !== 1 || hub.openai?.models.length !== 1 || hub.openai.models[0] !== QUOTED_OPENAI_TEXT_MODEL)) {
     ctx.addIssue({code:'custom', path:['openaiTextAttemptQuote'],
       message:'Requires the quoted OpenAI snapshot alone, non-streaming SDK inference and SI Key issuance'});
