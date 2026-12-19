@@ -13,18 +13,21 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream]');
-const streaming=mode!==undefined, gemini=mode==='--gemini-stream';
-const provider=gemini?'gemini':'anthropic', providerModel=gemini?'fixture-gemini':'fixture-claude';
-const generatedText=gemini?'Gemini fixture':'Anthropic fixture';
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--deepseek-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--deepseek-stream]');
+const streaming=mode!==undefined, gemini=mode==='--gemini-stream', deepseek=mode==='--deepseek-stream';
+const provider=deepseek?'deepseek':gemini?'gemini':'anthropic';
+const providerModel=deepseek?'fixture-deepseek':gemini?'fixture-gemini':'fixture-claude';
+const generatedText=deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
+const privateReasoning='fixture-reasoning-not-for-clients';
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const secret=()=>randomBytes(32).toString('base64url');
 const keys={[provider]:secret(),openai:secret()};
 const allowed=[provider+'/'+providerModel,'openai/fixture-gpt'], withheld=provider+'/not-granted';
-const fixed=gemini?'https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse'
-  :'https://api.anthropic.com/v1/messages';
+const fixed=deepseek?'https://api.deepseek.com/chat/completions'
+  :gemini?'https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse'
+    :'https://api.anthropic.com/v1/messages';
 const upstream=new Map([[fixed,'/'+provider],['https://api.openai.com/v1/responses','/openai']]);
 const turns=[{role:'user',content:' One colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
 const messages=system=>streaming?[{role:'user',content:system}]:[{role:'system',content:system},...turns];
@@ -35,6 +38,18 @@ const server=createServer(async(req,res)=>{
   const body=JSON.parse(raw);
   requests.push({path:req.url,auth:req.headers.authorization,credential:req.headers['x-api-key'],
     googleCredential:req.headers['x-goog-api-key'],version:req.headers['anthropic-version'],body});
+  if(req.url==='/deepseek'){
+    const frame=(delta,finish_reason=null,usage)=>'data: '+JSON.stringify({
+      model:providerModel,id:'local_deepseek_fixture',object:'chat.completion.chunk',choices:[{index:0,finish_reason,delta}],usage,
+    })+'\n\n';
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.write(frame({role:'assistant'}));
+    res.write(frame({reasoning_content:privateReasoning}));
+    res.write(frame({content:generatedText}));
+    if(body.messages?.[0]?.content==='unknown fixture')return res.end(frame({},'stop',{total_tokens:10}));
+    return res.end(frame({},'stop',{prompt_tokens:7,completion_tokens:3,total_tokens:10,
+      prompt_cache_hit_tokens:2,completion_tokens_details:{reasoning_tokens:1}})+'data: [DONE]\n\n');
+  }
   if(req.url==='/gemini'){
     const common={responseId:'fixture-response',modelVersion:providerModel};
     const frame=(candidate,usageMetadata)=>'data: '+JSON.stringify({...common,candidates:[candidate],usageMetadata})+'\n\n';
@@ -105,6 +120,7 @@ try {
     for await(const chunk of await client.chat.completions.create({model,messages:content,
       stream:true,stream_options:{include_usage:true}}))events.push(chunk);
     assert(events.some(e=>e.choices[0]?.finish_reason==='stop'));
+    assert(!JSON.stringify(events).includes(privateReasoning));
     return {model:events[0].model,choices:[{message:{content:events.map(e=>e.choices[0]?.delta.content??'').join('')}}],
       usage:events.at(-1).usage};
   };
@@ -143,7 +159,9 @@ try {
     stdio:'inherit',timeout:30000});
   await new Promise((ok,fail)=>{py.on('error',fail);py.on('exit',code=>code===0?ok():fail(Error('Python SDK failed: '+code)));});
   await assert.rejects(create(allowed[0],messages('outside RPM')),e=>e.status===429);
-  const aa=system=>gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
+  const aa=system=>deepseek?{path:'/deepseek',auth:'Bearer '+keys.deepseek,credential:undefined,googleCredential:undefined,
+    version:undefined,body:{model:providerModel,messages:messages(system),max_tokens:1024,stream:true,stream_options:{include_usage:true}}}
+    :gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
     version:undefined,body:{contents:[{role:'user',parts:[{text:system}]}],generationConfig:{maxOutputTokens:1024,candidateCount:1}}}
     :{path:'/anthropic',auth:undefined,credential:keys.anthropic,googleCredential:undefined,version:'2023-06-01',body:{
       model:'fixture-claude',max_tokens:1024,...(streaming?{messages:messages(system),stream:true}:{messages:turns,system})}};
@@ -168,7 +186,7 @@ try {
   assert.equal(events.filter(row=>row.provider===provider&&row.status==='success'&&row.totalTokens===10).length,2);
   assert.equal(events.filter(row=>row.provider==='openai'&&row.status==='success'&&row.totalTokens===6).length,2);
   assert.equal(events.filter(row=>row.provider===provider&&row.status==='unknown'&&row.totalTokens===null).length,2);
-  for(const hidden of [...Object.values(keys),grant.apiKey,...turns.map(t=>t.content),generatedText,'Reply briefly.']){
+  for(const hidden of [...Object.values(keys),grant.apiKey,...turns.map(t=>t.content),generatedText,privateReasoning,'Reply briefly.']){
     assert(!JSON.stringify(events).includes(hidden));
   }
   console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(streaming?'stream':'dialogue')+

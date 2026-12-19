@@ -32,6 +32,7 @@ function sdkStreamingEnabled(config:ModelHubConfig|undefined,kind:SdkInference|u
   if(kind==='responses'&&provider==='openai')return config?.openaiResponsesStreaming===true;
   if(kind==='chat'&&provider==='anthropic')return config?.anthropicChatStreaming===true;
   if(kind==='chat'&&provider==='gemini')return config?.geminiChatStreaming===true;
+  if(kind==='chat'&&provider==='deepseek')return config?.deepseekChatStreaming===true;
   return false;
 }
 

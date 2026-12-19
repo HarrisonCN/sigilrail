@@ -313,6 +313,35 @@ qualification. It is not a spending control. The same controlled SDK smoke
 command with `--gemini-stream` tests streaming, an unconfirmed outcome,
 exact SI Key scope, persisted Token usage and revocation without vendor calls.
 
+## Single-turn DeepSeek Chat streaming (experimental)
+
+Enable `modelHub.deepseekChatStreaming: true` on an existing DeepSeek SDK
+relay and restart its local Gateway. The switch is independent of the other
+streaming switches. The SI Key must already authorize the exact alias, and
+the strict OpenAI quote profile does not allow this mode.
+
+Send one plain-string `user` message with a configured
+`deepseek/<model-id>` alias and `stream:true`. The Gateway uses the existing
+[DeepSeek Chat endpoint](https://api-docs.deepseek.com/api/create-chat-completion/)
+and operator output cap. It forwards answer text only. Provider reasoning,
+tool data, raw errors and private metadata are never relayed or stored as
+usage; the ledger uses numeric counts only.
+
+The stream must deliver one supported `stop` or `length` chunk, then the
+provider's `[DONE]` marker and clean EOF. `length` is an incomplete
+answer. A bare terminal marker, an error event or a partial response does
+not report successful completion. Canceling the caller closes the local
+upstream connection; it does not prove that provider-side work stopped.
+
+Use `stream_options:{"include_usage":true}` to receive a separate
+normalized Chat usage chunk. The Gateway reads only the confirmed provider
+terminal chunk and does not infer a missing terminal total. Unknown usage
+stays null; a request with an unknown outcome is not automatically
+retried. This preview does not qualify every vendor model; it does not add
+streamed history, tool execution, remote access or spending controls. The
+controlled SDK smoke above with `--deepseek-stream` tests both SDKs,
+including an unfinished stream, with no vendor calls.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -327,6 +356,7 @@ exact SI Key scope, persisted Token usage and revocation without vendor calls.
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
+| DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed

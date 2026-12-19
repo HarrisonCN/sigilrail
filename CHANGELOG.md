@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a default-off DeepSeek Chat streaming preview for authorized loopback callers. Only answer text is relayed, and verified terminal events are required for completion and usage.
+
 - Added optional SI Key restart protection: a full monotonic request window must pass before any delegated dispatch after a restart. No database migration or persisted RPM accounting is implied.
 
 - Added a default-off Gemini Chat streaming preview for authorized loopback callers. Only a scoped text candidate, explicit supported finish, and clean transport EOF can complete; missing final usage remains unknown.
