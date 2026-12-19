@@ -50,6 +50,11 @@ const rules = {
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
     evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
   },
+  'modelHub.geminiChatStreaming': {
+    classification:'deployment-owned', reason:'Single-turn Chat text streaming requires Gemini and explicit SDK inference/streaming opt-ins.',
+    web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
+    evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
+  },
   'modelHub.openaiTextAttemptQuote': {
     classification:'deployment-owned',
     reason:'Explicit operator tariff and per-attempt limit for the pinned OpenAI SI Key text path; not a durable budget.',

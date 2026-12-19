@@ -26,6 +26,13 @@ function wantsStream(request:SdkInput):request is SdkStream {
   return 'stream' in request && Object.hasOwn(request,'stream') && request.stream===true;
 }
 
+function sdkStreamingEnabled(config:ModelHubConfig|undefined,kind:SdkInference|undefined,provider:string|undefined):boolean {
+  if(kind==='responses'&&provider==='openai')return config?.openaiResponsesStreaming===true;
+  if(kind==='chat'&&provider==='anthropic')return config?.anthropicChatStreaming===true;
+  if(kind==='chat'&&provider==='gemini')return config?.geminiChatStreaming===true;
+  return false;
+}
+
 interface ModelHubContext {
   config(): GatewayConfig;
   generation(): number;
@@ -770,9 +777,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const config = settings();
     if (sdk && !config?.openaiCompatibleInference) return sdkHandlers!.sdkError(res, 404, 'not_found', 'Model inference is unavailable');
     const streaming = wantsStream(request);
-    if (streaming && !(request.provider==='openai'
-      ? sdk==='responses' && config?.openaiResponsesStreaming
-      : sdk==='chat' && config?.anthropicChatStreaming)) {
+    if(streaming&&!sdkStreamingEnabled(config,sdk,request.provider)){
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const current = textAccess(req, config, provider)?.resolve(model);
@@ -873,7 +878,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const outcome = await (streaming
       ? request.provider==='openai'
         ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
-        : sdkHandlers!.streamAnthropicChat(res, request, secret, options, attemptId)
+        : sdkHandlers!.streamTextChat(res, request, secret, options, attemptId)
       : request.provider === 'openai'
         ? textAdapters.openai.run(request, secret, terms ? {...options,quotedStandardText:true} : options)
         : request.provider === 'anthropic'
@@ -1058,8 +1063,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       next();
     };
     const decodeSdk = (kind: SdkInference): RequestHandler => (req, res, next) => {
-      const stream = req.body?.stream===true && req.get('Last-Event-ID')===undefined &&
-        (kind==='responses' ? settings()?.openaiResponsesStreaming===true : settings()?.anthropicChatStreaming===true);
+      const provider=typeof req.body?.model==='string'?req.body.model.split('/',1)[0]:undefined;
+      const stream=req.body?.stream===true&&req.get('Last-Event-ID')===undefined&&sdkStreamingEnabled(settings(),kind,provider);
       const input = sdkInput(kind, req.body, stream);
       // Every unsupported option is rejected before resolving credentials or submitting upstream.
       if (!input || Object.keys(req.query).length) return sdkError(res, 400, 'unsupported_request',

@@ -2234,6 +2234,10 @@
           "type": "boolean",
           "const": true
         },
+        "geminiChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {
