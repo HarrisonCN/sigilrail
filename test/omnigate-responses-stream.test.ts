@@ -21,6 +21,9 @@ const caller = 'fixture-gateway-credential';
 const model = 'openai/fixture';
 const input = 'private-input-only';
 const request = {model,input,stream:true};
+const typedContents = [{type:'input_text',text:'split-输入-1'},{type:'input_text',text:'  preserve-part-2  '}];
+const typedInput = [{type:'message',role:'user',content:typedContents}];
+const typedRequest = {...request,input:typedInput,store:false};
 const args = {provider:'openai',model:'fixture',input,stream:true} as const;
 const provider = {apiKeyEnv:'SIGILRAIL_PROVIDER_RESPONSES_TEST',clientIds:['key:owner'],models:['fixture'],maxOutputTokens:64};
 const settings = {openai:provider,openaiCompatibleCatalog:true,openaiCompatibleInference:true,openaiResponsesStreaming:true};
@@ -67,7 +70,7 @@ afterEach(async()=>{
   vi.restoreAllMocks();vi.unstubAllEnvs();
 });
 
-async function serve(onCall:(res:ServerResponse,index:number)=>void){
+async function serve(onCall:(res:ServerResponse,index:number)=>void, expectedInput:unknown=input){
   server=createServer((req,res)=>{
     let body='';
     req.on('data',chunk=>{body+=chunk;});
@@ -75,7 +78,7 @@ async function serve(onCall:(res:ServerResponse,index:number)=>void){
       expect(req.headers.authorization).toBe('Bearer '+secret);
       expect(req.headers.accept).toBe('text/event-stream');
       expect(req.headers['x-custom']).toBeUndefined();
-      expect(JSON.parse(body)).toEqual({model:'fixture',input,stream:true,store:false,max_output_tokens:64});
+      expect(JSON.parse(body)).toEqual({model:'fixture',input:expectedInput,stream:true,store:false,max_output_tokens:64});
       onCall(res,++outbound);
     });
   });
@@ -108,12 +111,33 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
   await serve(res=>res.end());
   await start({...settings,openaiResponsesStreaming:undefined});
   expect((await call()).status).toBe(400);
+  expect((await call(undefined,typedRequest)).status).toBe(400);
   await gw!.stop();
   await start();
   for(const values of [{model:'anthropic/fixture'},{input:[{role:'user',content:'hi'}]},{instructions:'a'},
     {tools:[]},{store:true},{input:'界'.repeat(2731)},{previous_response_id:'response'},{stream_options:{}}]){
     expect((await call(undefined,{...request,...values})).status).toBe(400);
   }
+  for(const body of [
+    {...typedRequest,model:'anthropic/fixture'},
+    {...typedRequest,input:[]},
+    {...typedRequest,input:[...typedInput,...typedInput]},
+    {...typedRequest,input:[{...typedInput[0],role:'assistant'}]},
+    {...typedRequest,input:[{...typedInput[0],role:'system'}]},
+    {...typedRequest,input:[{...typedInput[0],content:[]}]},
+    {...typedRequest,input:[{...typedInput[0],content:Array(9).fill(typedContents[0])}]},
+    {...typedRequest,input:[{...typedInput[0],content:[{type:'input_image',image_url:'fixture-only'}]}]},
+    {...typedRequest,input:[{...typedInput[0],content:[{type:'input_text',text:' '}]}]},
+    {...typedRequest,input:[{...typedInput[0],content:[{type:'input_text',text:'界'.repeat(2730)},
+      {type:'input_text',text:'界'}]}]},
+    {...typedRequest,instructions:'unsupported'},
+  ])expect((await call(undefined,body)).status).toBe(400);
+  const atBound=Array.from({length:8},()=>({type:'input_text',text:'界'.repeat(341)+'x'}));
+  const parsed=sdkInput('responses',{...typedRequest,input:[{role:'user',content:atBound}]},true);
+  expect(parsed?.input).toEqual([{role:'user',content:atBound}]);
+  expect(parsed && typeof parsed.input!=='string' && Object.isFrozen(parsed.input) &&
+    Object.isFrozen(parsed.input[0]) && Object.isFrozen(parsed.input[0]?.content) &&
+    Array.isArray(parsed.input[0]?.content) && parsed.input[0].content.every(Object.isFrozen)).toBe(true);
   expect((await call('/v1/chat/completions',{model,stream:true,messages:[{role:'user',content:'hi'}]})).status).toBe(400);
   expect((await call('/api/v1/ai/inference',args)).status).toBe(400);
   expect((await call(undefined,request,caller,{'Last-Event-ID':'2'})).status).toBe(400);
@@ -121,10 +145,14 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
   expect((await call(undefined,request,'other-test-key')).status).toBe(403);
   expect((await call(undefined,request,caller,{origin:'https://outside.invalid'})).status).toBe(403);
   expect((await call(undefined,{...request,model:'openai/missing'})).status).toBe(404);
+  expect((await call(undefined,{...typedRequest,model:'openai/missing'})).status).toBe(404);
+  expect((await call(undefined,typedRequest,caller,{'Last-Event-ID':'2'})).status).toBe(400);
   expect(outbound).toBe(0);
 });
 
-it('streams before upstream completion, retains SI limits, persists one private observation and rechecks revocation',async()=>{
+it.each([['flat input',request],['ordered text parts',typedRequest]])(
+  'streams %s before completion, retains SI limits, persists one private observation and rechecks revocation',
+  async(_label,payload)=>{
   dir=mkdtempSync(join(tmpdir(),'responses-stream-'));
   const keys={file:join(dir,'keys.sqlite'),storeId:randomUUID(),integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_STREAM_TEST',issuerClientIds:['key:owner']};
   const file=join(dir,'usage.sqlite');
@@ -137,7 +165,7 @@ it('streams before upstream completion, retains SI limits, persists one private 
     res.writeHead(200,headers);
     res.write(encode(normal.slice(0,5)));
     void release.wait.then(()=>res.end(encode(normal.slice(5),5)));
-  });
+  },payload.input);
   await start(hub,file);
   const feature=await (await read('/api/v1/admin/feature-control')).json();
   expect(feature.features.find((r:{id:string})=>r.id==='openai-responses-sse')).toMatchObject({
@@ -146,7 +174,7 @@ it('streams before upstream completion, retains SI limits, persists one private 
   const mint=await call('/api/v1/ai/keys',{models:[model],rpm:3,concurrency:1,ttlSeconds:60});
   expect(mint.status).toBe(201);
   const {key,apiKey}=await mint.json();
-  const response=await call(undefined,request,apiKey);
+  const response=await call(undefined,payload,apiKey);
   expect(response.status).toBe(200);
   expect(response.headers.get('x-should-retry')).toBe('false');
   expect(response.headers.get('cache-control')).toContain('no-store');
@@ -160,7 +188,7 @@ it('streams before upstream completion, retains SI limits, persists one private 
       wire+=decoder.decode(part.value,{stream:true});
     }
     expect(wire).not.toContain('response.completed');
-    expect((await call(undefined,request,apiKey)).status).toBe(429);
+    expect((await call(undefined,payload,apiKey)).status).toBe(429);
   } finally { release.open(); }
   for(;;){
     const part=await reader.read();
@@ -181,7 +209,7 @@ it('streams before upstream completion, retains SI limits, persists one private 
     invocationSurface:'si-key',siKeyId:key.id,status:'success',totalTokens:14,cachedInputTokens:3,reasoningTokens:2,cost:null});
   const revoke=await local(base+'/api/v1/ai/keys/'+key.id,{method:'DELETE',headers:{authorization:'Bearer '+caller}});
   expect(revoke.status).toBe(204);
-  expect((await call(undefined,request,apiKey)).status).toBe(401);
+  expect((await call(undefined,payload,apiKey)).status).toBe(401);
   expect(outbound).toBe(1);
   await gw!.stop(); gw=undefined;
   const db=new (loadSqlite()!.DatabaseSync)(file,{readOnly:true});
@@ -189,7 +217,7 @@ it('streams before upstream completion, retains SI limits, persists one private 
     const rows=db.prepare('SELECT metadata FROM token_usage_v1').all();
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(answer);
-    for(const hidden of [caller,apiKey,secret,input,message.id,meta.id]){
+    for(const hidden of [caller,apiKey,secret,input,...typedContents.map(part=>part.text),message.id,meta.id]){
       expect(wire).not.toContain(hidden);
       expect(JSON.stringify(rows)).not.toContain(hidden);
     }
@@ -236,25 +264,26 @@ it('does not send credentials, raw errors or success after ambiguous EOF, and pr
   expect(outbound).toBe(6);
 });
 
-it('distinguishes cancellation from timeout before or after a terminal frame, without retry or provisional counts',async()=>{
+it.each([['flat input',request],['ordered text parts',typedRequest]])(
+  'distinguishes cancellation from timeout for %s without retry or provisional counts',async(_label,payload)=>{
   const closed=[latch(),latch(),latch()];
   await serve((res,n)=>{
     res.once('close',()=>closed[n-1]!.open());
     res.writeHead(200,headers);
     // Even a well-formed completed event is provisional until clean EOF.
     res.write(encode(n===3?normal:normal.slice(0,5)));
-  });
+  },payload.input);
   dir=mkdtempSync(join(tmpdir(),'responses-abort-'));
   const file=join(dir,'usage.sqlite');
   new TokenUsageLedger({enabled:true},file).close();
   await start({...settings,openai:{...provider,timeoutMs:1000}},file);
   const ac=new AbortController();
-  const stream=await call(undefined,request,caller,{},ac.signal);
+  const stream=await call(undefined,payload,caller,{},ac.signal);
   await stream.body!.getReader().read();
   ac.abort();
   await closed[0]!.wait;
-  const timed=await call();
-  const late=await call();
+  const timed=await call(undefined,payload);
+  const late=await call(undefined,payload);
   await Promise.all([timed,late].map(async response=>{
     expect(response.status).toBe(200);
     const reader=response.body!.getReader();

@@ -13,10 +13,14 @@ import { validateConfig } from '../../dist/config/loader.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 
-const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry && (mode===undefined||mode==='--si-key') && !extra.length,
-  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key]');
-const viaSI=mode==='--si-key';
+const [entry,...flags]=process.argv.slice(2);
+assert(entry && flags.every(x=>x==='--si-key'||x==='--text-parts') && flags.length===new Set(flags).size,
+  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key] [--text-parts]');
+const viaSI=flags.includes('--si-key'), viaParts=flags.includes('--text-parts');
+const modes=['barrier','helper','truncated'];
+const prompt=mode=>viaParts ? [{role:'user',type:'message',content:[
+  {type:'input_text',text:mode},{type:'input_text',text:' preserved 中文 '},
+]}] : mode;
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const fixtureSecret=()=>randomBytes(32).toString('base64url');
@@ -29,7 +33,9 @@ const fixture=createServer(async(req,res)=>{
   const body=JSON.parse(raw);
   assert(req.headers.authorization==='Bearer '+secret,'Controlled provider received the wrong credential');
   assert.equal(req.headers.accept,'text/event-stream');
-  assert.deepEqual(body,{model:'fixture',input:body.input,stream:true,store:false,max_output_tokens:128});
+  const mode=viaParts ? body.input?.[0]?.content?.[0]?.text : body.input;
+  assert(modes.includes(mode),'Unexpected upstream request');
+  assert.deepEqual(body,{model:'fixture',input:prompt(mode),stream:true,store:false,max_output_tokens:128});
   requests.push(body.input);
   res.writeHead(200,{'content-type':'text/event-stream'});
   let n=0;
@@ -42,8 +48,8 @@ const fixture=createServer(async(req,res)=>{
   write('response.output_item.added',{output_index:0,item:{...item,status:'in_progress',content:[]}});
   write('response.content_part.added',{...at,part:{...part,text:''}});
   write('response.output_text.delta',{...at,delta:'first ',logprobs:[],obfuscation:secret});
-  if(body.input==='truncated'){res.end();return;}
-  if(body.input==='barrier')await new Promise(resolve=>{release=resolve;res.once('close',resolve);});
+  if(mode==='truncated'){res.end();return;}
+  if(mode==='barrier')await new Promise(resolve=>{release=resolve;res.once('close',resolve);});
   if(res.destroyed)return;
   write('response.output_text.delta',{...at,delta:'中文',logprobs:[]});
   const final={...part,text:'first 中文'};
@@ -125,13 +131,13 @@ try {
   }
   const baseURL=origin()+'/v1';
   const client=clientAt(viaSI?clients[0].apiKey:token);
-  const define=alias=>({model:alias,input:'must-not-dispatch',stream:true,store:false});
+  const define=alias=>({model:alias,input:prompt('must-not-dispatch'),stream:true,store:false});
   if(viaSI) {
     assert.deepEqual((await client.models.list()).data.map(x=>x.id),[model]);
     await assert.rejects(()=>client.responses.create(define(withheld)),error=>error.status===404);
   }
   const events=[];
-  for await (const event of await client.responses.create({model,input:'barrier',stream:true,store:false})){
+  for await (const event of await client.responses.create({model,input:prompt('barrier'),stream:true,store:false})){
     events.push(event);
     if(event.type==='response.output_text.delta'&&event.delta==='first '){
       assert(!events.some(x=>x.type==='response.completed'));
@@ -143,11 +149,11 @@ try {
   assert.equal(events.at(-1).response.usage.total_tokens,6);
   assert.equal(events.filter(x=>x.type==='response.output_text.delta').map(x=>x.delta).join(''),'first 中文');
   assert(!JSON.stringify(events).includes(secret));
-  const result=await client.responses.stream({model,input:'helper',store:false}).finalResponse();
+  const result=await client.responses.stream({model,input:prompt('helper'),store:false}).finalResponse();
   assert.equal(result.output_text,'first 中文');
   let error;
   try {
-    for await(const event of await client.responses.create({model,input:'truncated',stream:true})){
+    for await(const event of await client.responses.create({model,input:prompt('truncated'),stream:true})){
       if(event.type==='error')error=event;
       assert.notEqual(event.type,'response.completed');
     }
@@ -161,9 +167,17 @@ from openai import OpenAI
 c = OpenAI(api_key=os.environ["SDK_KEY"], base_url=os.environ["SDK_BASE"], max_retries=0)
 m = "openai/fixture"
 delegated = os.environ.get("SDK_SI_MODE") == "1"
+parts = os.environ.get("SDK_PARTS_MODE") == "1"
+def prompt(mode):
+    if not parts:
+        return mode
+    return [{"role": "user", "type": "message", "content": [
+        {"type": "input_text", "text": mode},
+        {"type": "input_text", "text": " preserved 中文 "},
+    ]}]
 def refuse(model, status):
     try:
-        c.responses.create(model=model, input="must-not-dispatch", stream=True, store=False)
+        c.responses.create(model=model, input=prompt("must-not-dispatch"), stream=True, store=False)
     except openai.APIStatusError as failure:
         assert failure.status_code == status
     else:
@@ -172,7 +186,7 @@ if delegated:
     assert [row.id for row in c.models.list()] == [m]
     refuse("openai/not-granted", 404)
 events = []
-for event in c.responses.create(model=m, input="barrier", stream=True, store=False):
+for event in c.responses.create(model=m, input=prompt("barrier"), stream=True, store=False):
     events.append(event)
     if event.type == "response.output_text.delta" and event.delta == "first ":
         assert not any(e.type == "response.completed" for e in events)
@@ -181,21 +195,21 @@ for event in c.responses.create(model=m, input="barrier", stream=True, store=Fal
         print("first-delta", flush=True)
 assert events[-1].type == "response.completed" and events[-1].response.usage.total_tokens == 6
 assert "".join(e.delta for e in events if e.type == "response.output_text.delta") == "first 中文"
-with c.responses.stream(model=m, input="helper", store=False) as stream:
+with c.responses.stream(model=m, input=prompt("helper"), store=False) as stream:
     assert stream.get_final_response().output_text == "first 中文"
-truncated = list(c.responses.create(model=m, input="truncated", stream=True))
+truncated = list(c.responses.create(model=m, input=prompt("truncated"), stream=True))
 assert truncated[-1].type == "error" and truncated[-1].code == "provider_outcome_unknown"
 assert not any(e.type == "response.completed" for e in truncated)
 if delegated:
     refuse(m, 429)
 print("OpenAI Python SDK", openai.__version__)
-`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0'},
+`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0',SDK_PARTS_MODE:viaParts?'1':'0'},
     stdio:['ignore','pipe','inherit'],timeout:30000});
   createInterface({input:py.stdout}).on('line',line=>line==='first-delta'?proceed():console.log(line));
   await new Promise((resolve,reject)=>{
     py.on('error',reject);py.on('exit',code=>code===0?resolve():reject(new Error('Python SDK failed: '+code)));
   });
-  const expected=['barrier','helper','truncated'];
+  const expected=modes.map(prompt);
   assert.deepEqual(requests,[...expected,...expected]);
   const observations=await retrieveUsage();
   function verifyUsage(rows) {

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import { ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
 import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
-import type { OpenAiDialogue } from '../providers/openai-text.js';
+import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
 
 export type SdkInference = 'chat' | 'responses';
@@ -12,14 +12,20 @@ export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | OpenAiStreamR
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
-const streaming = z.object({model:base.model,stream:z.literal(true),store:z.literal(false).optional(),input:text}).strict();
+const inputTextParts=z.array(z.object({type:z.literal('input_text'),text}).strict()).min(1).max(8);
+const freezeTextParts = (parts:readonly OpenAiInputTextPart[]) =>
+  Object.freeze(parts.map(part=>Object.freeze(part)));
+const streaming = z.object({model:base.model,stream:z.literal(true),store:z.literal(false).optional(),
+  // One user turn only. Never accept instructions, dialogue or media through this preview.
+  input:z.union([text,z.tuple([z.object({role:z.literal('user'),type:z.literal('message').optional(),
+    content:inputTextParts}).strict()])]),
+}).strict();
 const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
 const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
 // Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
-const inputTextPart=z.object({type:z.literal('input_text'),text}).strict();
 const responsesMessage=z.discriminatedUnion('role',[
   z.object({role:z.literal('user'),type:z.literal('message').optional(),
-    content:z.union([text,z.array(inputTextPart).min(1).max(8)])}).strict(),
+    content:z.union([text,inputTextParts])}).strict(),
   z.object({role:z.literal('assistant'),type:z.literal('message').optional(),content:text}).strict(),
   z.object({role:z.literal('system'),type:z.literal('message').optional(),content:text}).strict(),
 ]);
@@ -35,7 +41,12 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     if (candidate.success) {
       const [provider, model, ...extra] = candidate.data.model.split('/');
       if (extra.length || provider !== 'openai' || !model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
-      return Object.freeze({provider, model, input:candidate.data.input, stream:true});
+      const input = candidate.data.input;
+      if (typeof input === 'string') return Object.freeze({provider, model, input, stream:true});
+      const [turn] = input;
+      if (turn.content.reduce((bytes,part)=>bytes+Buffer.byteLength(part.text),0)>8192) return undefined;
+      const frozen = Object.freeze([Object.freeze({...turn,content:freezeTextParts(turn.content)})] as const);
+      return Object.freeze({provider, model, input:frozen, stream:true});
     }
   }
   const request = (kind === 'chat' ? chat : responses).safeParse(body);
@@ -73,7 +84,7 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       // Preserve the array (including a single user item) so the strict quoted
       // flat-input grant cannot be reached by changing the client's encoding.
       if(item.role==='user'&&Array.isArray(item.content))
-        return Object.freeze({...item,content:Object.freeze(item.content.map(part=>Object.freeze(part)))});
+        return Object.freeze({...item,content:freezeTextParts(item.content)});
       return Object.freeze(item);
     })),
     ...(instructions === undefined ? {} : {instructions}),
