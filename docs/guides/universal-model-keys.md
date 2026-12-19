@@ -79,6 +79,38 @@ storage. See [storage compatibility](model-hub-storage-platform.md) before
 choosing the host. A restart is not required for normal vendor key entry or SI
 Key issuance after the first configuration and launch.
 
+### Start with discovery and no model grants
+
+If you do not know the exact provider model IDs yet, create a discovery-only
+slot instead of entering a provisional model name:
+
+```sh
+sigilrail setup-model-relay --browser --prompt-roots --directory "$HOME/.sigilrail-model-relay" --discover-provider gemini anthropic
+```
+
+The existing dynamic directories are supported for OpenAI, Anthropic, Gemini,
+xAI, DeepSeek and Moonshot. You may combine `--discover-provider` with
+`--model` for **different** providers. Qwen and Z.ai do not have a dynamic
+directory in this preview. In every discovery-only slot, the generated config
+sets `discoveryOnly: true`, `models: []` and `clientIds: []`.
+
+Start the Gateway as above, sign in as the Provider manager, save the vendor
+key, then choose **Verify connection and list models**. Listing and the
+authorization preview do not test inference, verify model entitlement, or
+grant access. Neither the issuer nor an existing SI Key can call or receive a
+new grant for a discovery-only model.
+
+To enable a reviewed model, the **deployment operator** must separately stop
+the relay and edit the slot in the existing protected configuration: remove
+`discoveryOnly`, set `models` to the exact approved IDs and set `clientIds`
+to the approved named callers (`["key:model-issuer"]` for the setup issuer).
+Leave `credentialSource: "managed-encrypted"`, both store identities/files,
+and both Gateway identities unchanged. Validate the config and restart
+with the same roots, then sign in as SI Key issuer and create a scoped key.
+There is no browser policy write, automatic promotion, or need to re-enter
+the saved vendor key. This flow remains local and does not enable Windows
+storage or verify live supplier accounts.
+
 ## Offline HTTPS address and certificate preflight
 
 SI Key inference and export remain **direct-loopback only**. This command checks

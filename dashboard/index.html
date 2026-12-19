@@ -1308,6 +1308,7 @@ const I18N = {
     mdWindows: 'This Gateway runs on native Windows. Provider keys are temporary and SI Key storage is not supported. Use an authorized Gateway caller for the text playground.',
     mdDisabled: 'SI Key issuance is not enabled on this Gateway. Use a separate Gateway caller for the text playground, or ask the operator to provision the issuer and restart.',
     mdNoIssuer: 'No active SI Key issuer matches this provider. Ask the operator to review the issuer and caller permissions, then refresh.',
+    mdDiscoveryOnly: 'This slot can verify the provider and list models. A deployment operator must explicitly authorize exact models and callers before SI Key issuance or inference.',
     mdManualAction: 'List configured models',
     mdManualSearch: 'Search configured models',
     mdManualReady: 'Save a key, then view the manual catalog. This adapter cannot verify the key.',
@@ -1612,6 +1613,7 @@ const I18N = {
     mdWindows: '当前网关运行在原生 Windows 上，供应商密钥仅临时保存，不支持 SI Key 存储。请使用获授权的网关调用者身份进入文本测试区。',
     mdDisabled: '此网关未启用 SI Key 签发。可切换至独立的网关调用者身份使用文本测试区，或请管理员配置签发服务并重启网关。',
     mdNoIssuer: '该供应商暂无匹配的有效 SI Key 签发者。请联系管理员核对签发者与模型调用权限，然后刷新。',
+    mdDiscoveryOnly: '此槽可验证供应商并列出模型。部署管理员须明确授权具体模型和调用者，才能签发 SI Key 或运行推理。',
     mdManualAction: '查看已配置的模型',
     mdManualSearch: '搜索已配置的模型',
     mdManualReady: '保存密钥后可查看手动目录。此适配器不支持验证密钥。',
@@ -3419,7 +3421,7 @@ async function mcLoad() {
       const hint = value.onboarding;
       if (hint !== undefined) {
         if (!['provider','manual'].includes(hint?.catalog) ||
-            !['windows-unsupported','not-enabled','no-matching-issuer','issuer-sign-in'].includes(hint?.siKey)) throw Error();
+            !['windows-unsupported','not-enabled','no-matching-issuer','issuer-sign-in','deployment-approval-required'].includes(hint?.siKey)) throw Error();
         row.onboarding = {catalog:hint.catalog,siKey:hint.siKey};
       }
       slots.set(row.provider, row);
@@ -3551,14 +3553,16 @@ function mdRender() {
   $('#mdNext').disabled = unavailable || md.next === null;
   $('#mdGeminiPricing').hidden = slot?.provider!=='gemini' || !md.rows.length;
   const manual = slot?.onboarding?.catalog === 'manual';
-  const blocked = {'windows-unsupported':'mdWindows','not-enabled':'mdDisabled','no-matching-issuer':'mdNoIssuer'}[slot?.onboarding?.siKey];
+  const discoveryOnly = slot?.onboarding?.siKey === 'deployment-approval-required';
+  const blocked = {'windows-unsupported':'mdWindows','not-enabled':'mdDisabled','no-matching-issuer':'mdNoIssuer',
+    'deployment-approval-required':'mdDiscoveryOnly'}[slot?.onboarding?.siKey];
   for (const [id,label] of [['mdRefresh',manual?'mdManualAction':'mdRefresh'],
       ['mdSearchBtn',manual?'mdManualSearch':'mdFind'],['mdGrantHelp',blocked || 'mdGrantHelp']]) {
     $('#'+id).dataset.i18n = label;
     $('#'+id).textContent = t(label);
   }
-  $('#mdBudgetHint').hidden = !blocked;
-  $('#mdCallerSignIn').hidden = !blocked || !slot?.configured;
+  $('#mdBudgetHint').hidden = !blocked || discoveryOnly;
+  $('#mdCallerSignIn').hidden = !blocked || discoveryOnly || !slot?.configured;
   $('#mdCallerSignIn').disabled = unavailable;
   const view = md.view;
   const listing = md.loaded && view?.until != null && !unavailable;

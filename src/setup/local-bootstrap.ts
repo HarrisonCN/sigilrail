@@ -200,7 +200,7 @@ form.addEventListener('submit',async e=>{
     const r=await fetch('/setup',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({code:text,managerVerifier,issuerVerifier}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(6000)});
     if(r.status===201){
-      status.textContent='Setup complete. Start the Gateway with the same two storage roots. Sign in as manager to save your vendor key, then as issuer to create an SI Key. / 初始化完成。请用相同的两个存储根启动网关。先以管理者身份保存供应商密钥，再切换至签发者创建 SI Key。';
+      status.textContent='Setup complete. Start the Gateway with the same two storage roots. Sign in as manager to save your vendor key. An issuer can create SI Keys only for explicitly authorized models. / 初始化完成。请用相同的两个存储根启动网关。以管理者身份保存供应商密钥。签发者只能为明确授权的模型创建 SI Key。';
       for(const field of area.querySelectorAll('input'))field.value='';
       issued.clear();area.remove();form.remove();
     } else if(r.status===403) {
@@ -212,7 +212,7 @@ form.addEventListener('submit',async e=>{
   }
 });
 `;
-function relayPage(modelCount:number) {
+function relayPage(modelCount:number,discoveryCount:number) {
   // Before the terminal code is verified, do not disclose the selected model IDs.
   const roles=[['manager','Provider manager / 供应商凭据管理者'],['issuer','SI Key issuer / SI Key 签发者']];
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -221,20 +221,23 @@ function relayPage(modelCount:number) {
 <div id="keyArea">${roles.map(([id,label])=>`<p><label for="${id}Key">${label}</label><br><input id="${id}Key" type="password" size="19" readonly autocomplete="off">
 <button id="${id}Reveal" type="button" aria-pressed="false">Reveal / 显示</button></p>`).join('')}</div>
 <p><strong id="modelCount">${modelCount}</strong> exact text models were selected in the terminal. Check the original list there. / 请在原终端核对已预选的精确文本模型。</p>
+${discoveryCount ? `<p><strong id="discoveryCount">${discoveryCount}</strong> discovery-only provider slots can list models but cannot issue keys or run inference. / 仅发现的供应商槽可列出模型，但不能签发密钥或执行推理。</p>` : ''}
 <p>Setup only creates the local stores. No provider is called and there is no spending cap. Never paste storage roots or provider keys here. / 初始化只建立本机存储，不调用供应商，不设置消费上限。不要在此粘贴存储根或供应商密钥。</p>
 <form autocomplete="off"><p><label for="code">One-time code from the terminal / 终端一次性代码</label><br><input type="password" id="code" maxlength="43" required autocomplete="off"></p>
 <p><label><input id="savedManager" type="checkbox" required> I saved my manager key / 我已保存管理者密钥</label></p>
 <p><label><input id="savedIssuer" type="checkbox" required> I saved my issuer key / 我已保存签发者密钥</label></p>
-<p><label><input id="acceptedModels" type="checkbox" required> Confirm only the models selected in the terminal / 仅确认在终端选定的模型</label></p>
+<p><label><input id="acceptedModels" type="checkbox" required> Confirm the exact model and discovery settings selected in the terminal / 确认在终端选定的模型和发现设置</label></p>
 <button type="submit" id="commit" disabled>Initialize private relay / 初始化私有转发</button></form>
 <p id="status" role="status" aria-live="polite"></p></main><script>${relayScript}</script>`;
 }
 
-export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[],roots?:LocalRelayRoots):Promise<LocalBootstrap> {
+export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[],roots?:LocalRelayRoots,
+  discoveryProviders:readonly string[] = []):Promise<LocalBootstrap> {
   const {prepareLocalModelRelay}=await import('./local-model-relay.js');
   const aliases=[...exactAliases];
-  const install=prepareLocalModelRelay(directory,aliases,roots);
-  return startSetupSession(relayPage(aliases.length),relayScript,p=>{
+  const discovery=[...discoveryProviders];
+  const install=prepareLocalModelRelay(directory,aliases,roots,discovery);
+  return startSetupSession(relayPage(aliases.length,discovery.length),relayScript,p=>{
     const {managerVerifier,issuerVerifier}=p;
     if(Object.keys(p).length!==3 || typeof managerVerifier!=='string' || typeof issuerVerifier!=='string' ||
        !verifierPattern.test(managerVerifier) || !verifierPattern.test(issuerVerifier) ||

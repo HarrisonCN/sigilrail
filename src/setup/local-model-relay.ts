@@ -5,7 +5,7 @@ import { hashApiKey } from '../auth/middleware.js';
 import { validateConfig } from '../config/loader.js';
 import type { GatewayConfig } from '../utils/types.js';
 import { assertModelHubSecretIsolation, blocksModelHub } from '../gateway/model-hub.js';
-import { geminiModelId, modelProviderIds } from '../providers/model-hub-config.js';
+import { geminiModelId, hasModelDiscovery, modelProviderIds } from '../providers/model-hub-config.js';
 import { assertIndependentLocalRelayRoots, importUniversalIntegrityKey, relayRootNames,
   type LocalRelayRoots } from '../secrets/model-hub-key-custody.js';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
@@ -34,9 +34,10 @@ function requireRoots(roots?:LocalRelayRoots) {
 
 const maxRelayModels = 16;
 
-function explicitRelayModels(exactAliases: readonly string[]) {
+function explicitRelayModels(exactAliases: readonly string[], discoveryProviders:readonly string[]) {
   const invalid = () => new Error('Specify 1–16 distinct supported provider/exact-model-id entries. Never enter a credential as the model ID.');
-  if (!exactAliases.length || exactAliases.length>maxRelayModels || new Set(exactAliases).size!==exactAliases.length)
+  if ((!exactAliases.length&&!discoveryProviders.length) || exactAliases.length>maxRelayModels ||
+      new Set(exactAliases).size!==exactAliases.length)
     throw invalid();
   const providers = new Map<string,string[]>();
   for (const alias of exactAliases) {
@@ -50,9 +51,16 @@ function explicitRelayModels(exactAliases: readonly string[]) {
     if (models) models.push(model);
     else providers.set(provider,[model]);
   }
-  return Object.fromEntries([...providers].map(([provider,models])=>[
+  if (new Set(discoveryProviders).size!==discoveryProviders.length || discoveryProviders.length>modelProviderIds.length ||
+      discoveryProviders.some(provider=>!hasModelDiscovery(provider)||providers.has(provider)))
+    throw new Error('Choose distinct catalog-enabled discovery providers and do not also set --model for those slots.');
+  const allowed = [...providers].map(([provider,models])=>[
     provider, {credentialSource:'managed-encrypted',clientIds:['key:'+issuer],models},
-  ]));
+  ]);
+  const discovery = discoveryProviders.map(provider=>[
+    provider, {discoveryOnly:true,credentialSource:'managed-encrypted',clientIds:[],models:[]},
+  ]);
+  return Object.fromEntries([...allowed,...discovery]);
 }
 
 /** Prompted keys are for the existing dedicated loopback relay profile only. */
@@ -69,10 +77,10 @@ export function assertLocalRelayPromptProfile(config:GatewayConfig):void {
 }
 
 /** Local preflight before asking an operator to type or paste any secret. */
-export function checkLocalRelaySetupTarget(directory:string, exactAliases:readonly string[]) {
+export function checkLocalRelaySetupTarget(directory:string, exactAliases:readonly string[], discoveryProviders:readonly string[] = []) {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   if (typeof process.getuid!=='function') throw new Error('Local model relay setup requires private POSIX storage.');
-  const providers=explicitRelayModels(exactAliases);
+  const providers=explicitRelayModels(exactAliases,discoveryProviders);
   const target=resolve(directory), parent=dirname(target);
   try {
     const stat=lstatSync(parent);
@@ -85,8 +93,9 @@ export function checkLocalRelaySetupTarget(directory:string, exactAliases:readon
 }
 
 /** Prepare the exact manifest before showing the browser confirmation. No files are created. */
-export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots) {
-  const {providers,target}=checkLocalRelaySetupTarget(directory,exactAliases);
+export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots,
+  discoveryProviders:readonly string[] = []) {
+  const {providers,target}=checkLocalRelaySetupTarget(directory,exactAliases,discoveryProviders);
   requireRoots(roots);
   return (managerVerifier:string,issuerVerifier:string) => {
     if (managerVerifier===issuerVerifier || !/^sha256:[a-f0-9]{64}$/.test(managerVerifier) ||
@@ -97,8 +106,9 @@ export function prepareLocalModelRelay(directory:string, exactAliases:readonly s
 }
 
 /** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
-export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots) {
-  const install=prepareLocalModelRelay(directory,exactAliases,roots);
+export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots,
+  discoveryProviders:readonly string[] = []) {
+  const install=prepareLocalModelRelay(directory,exactAliases,roots,discoveryProviders);
   const managerKey=randomBearer(), issuerKey=randomBearer();
   const configPath=await install(hashApiKey(managerKey),hashApiKey(issuerKey));
   return {configPath,managerKey,issuerKey};
