@@ -108,6 +108,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
       ai('gemini-chat-sse','modelHub.geminiChatStreaming',!!config.modelHub.geminiChatStreaming,
         [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
     ] : []),
+    ...(config.modelHub?.deepseek ? [
+      ai('deepseek-chat-sse','modelHub.deepseekChatStreaming',!!config.modelHub.deepseekChatStreaming,
+        [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ] : []),
     {id:metrics,category:'infrastructure',configRef:'monitor.prometheus',state:metricsState,
       desired:metricsState==='unavailable'?null:m,effective:m,defaultState:false,dependencies:['authentication'],
       source:managed?'managed-store':store?'deployment':'running-config',

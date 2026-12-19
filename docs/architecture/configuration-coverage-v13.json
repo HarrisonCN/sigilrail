@@ -3,12 +3,12 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "ce7397c25c1f4c308ee18ccf1049554eb2b989ef471731d1a4b112b8bc026042"
+    "sha256": "be2d0604826a04c1de1b1835840b331267cf825bbaf4235735f18879f96f277e"
   },
   "summary": {
-    "schemaPropertyOccurrences": 424,
-    "uniqueSchemaPropertyPaths": 402,
-    "schemaReviewedPropertyPaths": 11,
+    "schemaPropertyOccurrences": 425,
+    "uniqueSchemaPropertyPaths": 403,
+    "schemaReviewedPropertyPaths": 12,
     "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
@@ -368,6 +368,7 @@
     {"path":"modelHub.deepseek.models","module":"modelHub","schemaPointer":"/properties/modelHub/properties/deepseek/properties/models","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.deepseek.models[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/deepseek/properties/models/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.deepseek.timeoutMs","module":"modelHub","schemaPointer":"/properties/modelHub/properties/deepseek/properties/timeoutMs","role":"property","requiredAtParent":false,"types":["integer"],"default":"not-declared-here"},
+    {"path":"modelHub.deepseekChatStreaming","module":"modelHub","schemaPointer":"/properties/modelHub/properties/deepseekChatStreaming","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Single-turn Chat text streaming requires DeepSeek and explicit SDK inference/streaming opt-ins.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/providers/model-hub-config.ts"]},
     {"path":"modelHub.gemini","module":"modelHub","schemaPointer":"/properties/modelHub/properties/gemini","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here"},
     {"path":"modelHub.gemini.apiKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/gemini/properties/apiKeyEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.gemini.clientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/gemini/properties/clientIds","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},

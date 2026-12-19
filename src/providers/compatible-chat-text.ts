@@ -62,9 +62,10 @@ function chat(dialect: Dialect) {
 }
 
 /** Compiled vendor dialects. No request or configuration can supply a base URL or extra fields. */
+export const deepSeekChatEndpoint='https://api.deepseek.com/chat/completions';
 export const compatibleChatAdapters = Object.freeze({
   deepseek: chat({
-    endpoint: 'https://api.deepseek.com/chat/completions',
+    endpoint: deepSeekChatEndpoint,
     tokenLimit: 'max_tokens', incomplete: ['insufficient_system_resource'],
   }),
   moonshot: chat({

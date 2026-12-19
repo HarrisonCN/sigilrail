@@ -2238,6 +2238,10 @@
           "type": "boolean",
           "const": true
         },
+        "deepseekChatStreaming": {
+          "type": "boolean",
+          "const": true
+        },
         "openaiTextAttemptQuote": {
           "type": "object",
           "properties": {
