@@ -34,7 +34,7 @@ function requireRoots(roots?:LocalRelayRoots) {
 
 const maxRelayModels = 16;
 
-function explicitRelayModels(exactAliases: readonly string[], discoveryProviders:readonly string[]) {
+export function explicitRelayModels(exactAliases: readonly string[], discoveryProviders:readonly string[]) {
   const invalid = () => new Error('Specify 1–16 distinct supported provider/exact-model-id entries. Never enter a credential as the model ID.');
   if ((!exactAliases.length&&!discoveryProviders.length) || exactAliases.length>maxRelayModels ||
       new Set(exactAliases).size!==exactAliases.length)
@@ -114,12 +114,10 @@ export async function provisionLocalModelRelay(directory:string, exactAliases:re
   return {configPath,managerKey,issuerKey};
 }
 
-async function installRelay(target:string,providers:ReturnType<typeof explicitRelayModels>,
-  managerVerifier:string,issuerVerifier:string,roots?:LocalRelayRoots):Promise<string> {
-  const parent=dirname(target);
-  const flags=constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  const configPath = join(target,'gateway.json');
-  const raw = {
+/** Stable installer shape, also used to recognize an unmodified relay for offline review. */
+export function makeLocalRelayConfig(target:string,providers:ReturnType<typeof explicitRelayModels>,
+  managerVerifier:string,issuerVerifier:string,storeIds:{vault:string;issuance:string}) {
+  return {
     version:13, host:'127.0.0.1', port:4000, servers:[],
     auth:{strategy:'api-key',apiKeys:[
       {name:manager,key:managerVerifier}, {name:issuer,key:issuerVerifier},
@@ -127,13 +125,23 @@ async function installRelay(target:string,providers:ReturnType<typeof explicitRe
     security:{dnsRebindingProtection:true,authLockout:true},
     modelHub:{
       credentialManagement:{mode:'encrypted-local',managerClientIds:['key:'+manager],file:join(target,storeNames[0]),
-        storeId:randomUUID(),masterKeyEnv:relayRootNames.vault,keyId:'local-relay',keyVersion:1},
-      universalKeys:{file:join(target,storeNames[1]),storeId:randomUUID(),
+        storeId:storeIds.vault,masterKeyEnv:relayRootNames.vault,keyId:'local-relay',keyVersion:1},
+      universalKeys:{file:join(target,storeNames[1]),storeId:storeIds.issuance,
         integrityKeyEnv:relayRootNames.issuance,issuerClientIds:['key:'+issuer]},
       openaiCompatibleCatalog:true,openaiCompatibleInference:true,
       ...providers,
     },
   };
+}
+
+export const serializeLocalRelayConfig = (raw:ReturnType<typeof makeLocalRelayConfig>)=>JSON.stringify(raw,null,2)+'\n';
+
+async function installRelay(target:string,providers:ReturnType<typeof explicitRelayModels>,
+  managerVerifier:string,issuerVerifier:string,roots?:LocalRelayRoots):Promise<string> {
+  const parent=dirname(target);
+  const flags=constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const configPath = join(target,'gateway.json');
+  const raw=makeLocalRelayConfig(target,providers,managerVerifier,issuerVerifier,{vault:randomUUID(),issuance:randomUUID()});
   const full = validateConfig(raw);
   assertModelHubSecretIsolation(full);
   const hub = full.modelHub!;
@@ -174,7 +182,7 @@ async function installRelay(target:string,providers:ReturnType<typeof explicitRe
     if (names.length!==storeNames.length || !storeNames.every(name=>names.includes(name))) throw Error();
     const fd = openSync(stage,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
     staged=true;
-    try { writeFileSync(fd,JSON.stringify(raw,null,2)+'\n'); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeFileSync(fd,serializeLocalRelayConfig(raw)); fsyncSync(fd); } finally { closeSync(fd); }
     check();
     linkSync(stage,configPath);
     unlinkSync(stage); staged=false;
