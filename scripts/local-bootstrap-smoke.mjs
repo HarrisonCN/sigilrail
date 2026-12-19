@@ -201,7 +201,7 @@ async function installRelay() {
     assert.equal(await exit,0);
   }
 
-  const setupArgs=['setup-model-relay','--prompt-roots','--browser','--directory',data,'--model',...models];
+  const setupArgs=['setup-model-relay','--prompt-roots','--browser','--directory',data,'--model',...models,'--discover-provider','anthropic'];
   const inherited=launchRelay(setupArgs,{...relayEnv,[Object.keys(roots)[0]]:rootValues[0]});
   assert.equal(await new Promise(resolve=>inherited.once('exit',resolve)),1);
   assert(!existsSync(data));
@@ -235,6 +235,7 @@ async function installRelay() {
   page.on('request',req=>requests.push(req.url()));
   await page.goto(url);
   assert.equal(await page.locator('#modelCount').textContent(),String(models.length));
+  assert.equal(await page.locator('#discoveryCount').textContent(),'1');
   const beforeApproval=await page.content();
   assert(models.every(id=>!beforeApproval.includes(id)));
   const secrets=[];
@@ -264,6 +265,8 @@ async function installRelay() {
   assert.deepEqual(JSON.parse(saved).auth.apiKeys,[
     {name:'provider-manager',key:body.managerVerifier},{name:'model-issuer',key:body.issuerVerifier},
   ]);
+  assert.deepEqual(JSON.parse(saved).modelHub.anthropic,
+    {discoveryOnly:true,credentialSource:'managed-encrypted',clientIds:[],models:[]});
   const startArgs=['start','--prompt-roots','--config',config,'--port','0','--no-watch'];
   const wrong=launchRelay(startArgs);
   const wrongExit=new Promise(resolve=>wrong.once('exit',resolve));
@@ -275,14 +278,21 @@ async function installRelay() {
   const gw=launchRelay(startArgs);
   await enterRoots(gw);
   const base=await transcript(gw,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
-  await page.goto(base+'/dashboard');
+  await page.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
+  await page.goto(base+'/dashboard#models');
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTH_REQUIRED');
   await page.locator('#keyBtn').click();
   await page.locator('#keyInput').fill(secrets[0]);
   await Promise.all([page.waitForEvent('load'),page.locator('#keyInput').press('Enter')]);
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTHENTICATED');
   const api=(path,index)=>fetch(base+path,{headers:{Authorization:'Bearer '+secrets[index]}});
-  assert.equal((await api('/api/v1/ai/credentials',0)).status,200);
+  const slots=await fetch(base+'/api/v1/ai/credentials',{headers:{Authorization:'Bearer '+secrets[0],'X-Sigilrail-Onboarding':'1'}});
+  assert.equal(slots.status,200);
+  assert.equal((await slots.json()).credentials.find(row=>row.provider==='anthropic')?.onboarding.siKey,'deployment-approval-required');
+  await page.locator('#mcCard').waitFor();
+  await page.locator('#mcProvider').selectOption('anthropic');
+  assert.match(await page.locator('#mdGrantHelp').textContent(),/deployment operator must explicitly authorize exact models and callers/);
+  assert(await page.locator('#mdCallerSignIn').isHidden());
   assert.equal((await api('/api/v1/ai/credentials',1)).status,403);
   assert.equal((await api('/v1/models',0)).status,403);
   const allowed=await (await api('/v1/models',1)).json();

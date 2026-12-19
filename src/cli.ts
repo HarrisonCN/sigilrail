@@ -73,12 +73,15 @@ program.command('setup-local')
   });
 
 program.command('setup-model-relay')
-  .description('Prepare a new private POSIX provider vault and SI Key relay for up to 16 exact local text aliases')
+  .description('Prepare a private POSIX model relay with exact text aliases or discovery-only provider slots')
   .requiredOption('--directory <path>', 'New private setup directory; never overwrites existing data')
-  .requiredOption('--model <provider/model...>', 'One or more exact text aliases; never put API keys in command arguments')
+  .option('--model <provider/model...>', 'Authorize up to 16 exact text aliases; never put API keys in command arguments')
+  .option('--discover-provider <provider...>', 'Create catalog-only slots with no model or caller authorization')
   .option('--browser', 'Use the one-time local browser page to save two separate Gateway credentials instead of printing them')
   .option('--prompt-roots', 'Read two separately held storage roots in the private terminal without echoing')
-  .action(async ({directory,model,browser,promptRoots}: {directory:string;model:string[];browser?:boolean;promptRoots?:boolean})=>{
+  .action(async ({directory,model=[],discoverProvider=[],browser,promptRoots}: {
+    directory:string;model?:string[];discoverProvider?:string[];browser?:boolean;promptRoots?:boolean;
+  })=>{
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('Model relay setup requires an interactive, private terminal.');
       process.exitCode=1;return;
@@ -91,19 +94,19 @@ program.command('setup-model-relay')
       let roots: import('./secrets/model-hub-key-custody.js').LocalRelayRoots|undefined;
       if (promptRoots) {
         const {checkLocalRelaySetupTarget}=await import('./setup/local-model-relay.js');
-        checkLocalRelaySetupTarget(directory,model);
+        checkLocalRelaySetupTarget(directory,model,discoverProvider);
         const {promptLocalRelayRoots}=await import('./setup/relay-root-prompt.js');
         roots=await promptLocalRelayRoots();
       }
       if (browser) {
         const {beginLocalRelayBootstrap}=await import('./setup/local-bootstrap.js');
-        const setup=await beginLocalRelayBootstrap(directory,model,roots);
+        const setup=await beginLocalRelayBootstrap(directory,model,roots,discoverProvider);
         console.log('Open the local setup page: '+setup.url);
         console.log('One-time terminal code: '+setup.code);
         console.log('Private local relay configuration: '+JSON.stringify(await setup.result));
       } else {
         const {provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
-        const result=await provisionLocalModelRelay(directory,model,roots);
+        const result=await provisionLocalModelRelay(directory,model,roots,discoverProvider);
         console.log('Private local relay configuration: '+JSON.stringify(result.configPath));
         console.log('Save these two Gateway credentials separately now. They cannot be recovered from configuration.');
         console.log('Provider manager: '+result.managerKey);
@@ -113,7 +116,8 @@ program.command('setup-model-relay')
         ? 'Start with sigilrail start --prompt-roots --config <configuration path above> and enter the same two store roots.'
         : 'Start with sigilrail start --config <configuration path above> and the same two store roots.');
       console.log('Open http://127.0.0.1:4000/dashboard. Sign in as provider manager to save your vendor key.');
-      console.log('Then sign in as SI Key issuer to mint a scoped key and send an optional test; provider calls may be charged.');
+      if(discoverProvider.length) console.log('Discovery-only slots can verify and list models but need explicit deployment authorization before any model calls.');
+      if(model.length) console.log('For eligible models, sign in as SI Key issuer to mint a scoped key and send an optional test; provider calls may be charged.');
     } catch (error) {
       console.error(error instanceof Error ? error.message : 'Local model relay setup failed.');
       process.exitCode=1;

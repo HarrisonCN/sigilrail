@@ -1,4 +1,5 @@
-import { geminiModelId, type ModelProviderId } from './model-hub-config.js';
+import { geminiModelId, type DiscoveryProviderId } from './model-hub-config.js';
+export { hasModelDiscovery } from './model-hub-config.js';
 import { actualTextModel, bodySchema, maxResponseBytes, readBoundedProviderJson } from './text-transport.js';
 
 const endpoints = {
@@ -8,12 +9,8 @@ const endpoints = {
   xai: 'https://api.x.ai/v1/models',
   deepseek: 'https://api.deepseek.com/models',
   moonshot: 'https://api.moonshot.ai/v1/models',
-} as const;
-type DynamicProvider = keyof typeof endpoints;
-
-export function hasModelDiscovery(provider: ModelProviderId): provider is DynamicProvider {
-  return Object.hasOwn(endpoints, provider);
-}
+} as const satisfies Record<DiscoveryProviderId,string>;
+type DynamicProvider = DiscoveryProviderId;
 
 // Preserve the previous three-response envelope per refresh, even with small pages.
 // Reserve a whole response before dispatch; never rely on Content-Length for accounting.

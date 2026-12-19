@@ -286,7 +286,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         const status = store.status(provider);
         return [onboarding ? { ...status, onboarding: {
           catalog: hasModelDiscovery(provider) ? 'provider' : 'manual',
-          siKey: handoff(slot.clientIds),
+          siKey: !slot.models.length ? 'deployment-approval-required' : handoff(slot.clientIds),
         } } : status];
       });
       res.json({ credentials: slots, ...(config.credentialManagement?.mode === 'encrypted-local' ? { storage: 'encrypted-local' } : {}) });
