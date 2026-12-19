@@ -120,6 +120,17 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     if(dir) rmSync(dir,{recursive:true,force:true});
   });
 
+  it('does not convert typed user content into the quoted flat-input path or consume a hold',async()=>{
+    await prepare();await start();
+    const key=await mint();
+    await check(await call('/v1/responses',key,{model:alias,
+      input:[{role:'user',content:[{type:'input_text',text:'fixture only'}]}]}),403,'model_attempt_quote_scope');
+    expect(upstreams).toBe(0);
+    expect((await invoke(key)).status).toBe(200);
+    await check(await invoke(key),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
   it('reserves the only attempt before provider I/O; a concurrent call, restart and new key cannot spend it again',async()=>{
     await prepare(); await start();
     const key = await mint();
