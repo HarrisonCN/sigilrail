@@ -312,6 +312,13 @@ limits. The optional test can incur provider charges and is sent only once per
 displayed secret. Closing the page or losing the response does not prove that the
 provider stopped or did not charge. No retries are sent automatically.
 
+When the local Gateway explicitly rejects the test before dispatch, the
+Dashboard distinguishes a credential problem, SI Key rate or restart
+protection, a local quote limit, and money or token reservation limits. Only
+the opt-in quoted deployment path has these budget checks; the lifetime
+amount allowance is not a provider bill. A missing or unrecognized response
+still leaves the provider outcome unknown.
+
 While the one-time key is visible, the Export Center uses **that key’s** issued
 aliases, not edits to the next grant. Choose **Use this loopback Gateway** and
 then **Test model catalog**. Select a Model ID from the key’s latest successful

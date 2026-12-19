@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Gateway } from '../dist/gateway/index.js';
+import { QUOTED_OPENAI_TEXT_MODEL } from '../dist/costs/model-attempt-quote.js';
+import { initializeModelHubLifetimeHold } from '../dist/costs/model-lifetime-hold.js';
+import { openAiResponsesEndpoint } from '../dist/providers/openai-text.js';
 import { EncryptedModelHubCredentials } from '../dist/secrets/model-hub-vault.js';
 import { UniversalModelKeys } from '../dist/secrets/universal-model-keys.js';
 
@@ -16,7 +19,22 @@ const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
 const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key(), secondDirectoryKey=key();
 const calls = [], directoryCalls=[], secondDirectoryCalls=[];
+const quoteProviderSecret = key(), quoteProviderEnv = 'SIGILRAIL_PROVIDER_QUOTE_BROWSER';
+const quoteBudgetEnv = 'SIGILRAIL_MODEL_BUDGET_QUOTE_BROWSER';
+const quotedCalls = [];
 const fixture = createServer((req, res) => {
+  if (req.url==='/quoted-response') {
+    assert.equal(req.method,'POST');
+    assert.equal(req.headers.authorization,'Bearer '+quoteProviderSecret);
+    req.resume();
+    req.once('end',()=>{
+      quotedCalls.push('dispatched');
+      // Deliberately omit a completion. The Gateway cannot rule out upstream work
+      // or charges and must keep the whole conservative hold.
+      res.writeHead(200,{'content-type':'application/json'}).end('{"object":"response"}');
+    });
+    return;
+  }
   if(req.url==='/second-directory'){
     const ok=req.method==='GET'&&req.headers['x-api-key']===secondDirectoryKey&&req.headers['anthropic-version']==='2023-06-01';
     secondDirectoryCalls.push(ok);
@@ -67,6 +85,8 @@ try {
   await new Promise(resolve=>fixture.listen(0,'127.0.0.1',resolve));
   let outboundAttempts = 0;
   globalThis.fetch = (input, options) => {
+    if (String(input)===openAiResponsesEndpoint)
+      return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/quoted-response',options);
     if(String(input)==='https://api.deepseek.com/models'){
       return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/directory',options);
     }
@@ -630,9 +650,72 @@ try {
   assert.equal(outboundAttempts,priorAttempts);
   assert.deepEqual(await models(),[alias]);
   console.log('SI Key preparation: caller denied, deliberate exact-model issue, late read discarded, removed alias not replaced after restart; no extra inference.');
+  // The same dashboard distinguishes an actual ambiguous dispatch from a
+  // proven pre-dispatch limit, without ever contacting a live supplier.
+  await gateway.stop();
+  process.env[quoteProviderEnv] = quoteProviderSecret;
+  process.env[quoteBudgetEnv] = key();
+  const target = QUOTED_OPENAI_TEXT_MODEL, quote = '0.500160000';
+  const lifetimeReservation = {file:join(dir,'quote.db'),storeId:randomUUID(),
+    integrityKeyEnv:quoteBudgetEnv,maximumUsd:quote};
+  initializeModelHubLifetimeHold(lifetimeReservation);
+  const now = Date.now();
+  const quoteConfig = {...config,modelHub:{
+    universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
+    openai:{apiKeyEnv:quoteProviderEnv,models:[target],clientIds:['key:issuer'],maxOutputTokens:32},
+    openaiTextAttemptQuote:{version:'fixture-v1',validFrom:now-30_000,expiresAt:now+300_000,maximumUsd:quote,
+      ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
+      lifetimeReservation},
+  }};
+  const prepareQuoted = async () => {
+    gateway = new Gateway(quoteConfig);
+    await gateway.start();
+    origin = 'http://127.0.0.1:'+gateway.address().port;
+    await page.goto(origin+'/dashboard#universal-keys');
+    await remember(page,issuer);
+    await grants.selectOption('openai/'+target);
+    await page.locator('#ukUseLocalBase').click();
+    await page.locator('#ukCreate').click();
+    await page.locator('#ukOnce').waitFor();
+    await page.locator('#ukTest').click();
+    await page.locator('#ukCall:enabled').waitFor();
+  };
+  const submitQuoted = async (expectedStatus,expectedCode,message) => {
+    const sent=[];
+    const watch=req=>{
+      if(req.method()==='POST' && req.url()===origin+'/v1/responses') sent.push(req);
+    };
+    page.on('request',watch);
+    try {
+      page.once('dialog',dialog=>dialog.accept());
+      const [reply] = await Promise.all([
+        page.waitForResponse(r=>r.request().method()==='POST' && r.url()===origin+'/v1/responses'),
+        page.locator('#ukCall').click(),
+      ]);
+      assert.equal(reply.status(),expectedStatus);
+      assert.equal((await reply.json()).error.code,expectedCode);
+      await page.locator('#ukStatus').filter({hasText:message}).waitFor();
+      assert(await page.locator('#ukCall').isDisabled());
+      assert(await page.locator('#ukCallResult').isHidden());
+      assert.equal(sent.length,1);
+    } finally { page.off('request',watch); }
+  };
+  await prepareQuoted();
+  await submitQuoted(502,'provider_outcome_unknown','The outcome is unknown. The provider may still have processed or charged for this request.');
+  assert.deepEqual(quotedCalls,['dispatched']);
+  await page.locator('#ukDone').click();
+  await gateway.stop();
+  await prepareQuoted();
+  await submitQuoted(402,'model_lifetime_hold_exhausted','This test was not sent. The Gateway’s lifetime amount allowance is exhausted. This limit is not a provider bill.');
+  assert.deepEqual(quotedCalls,['dispatched']);
+  assert.deepEqual(errors,[]);
+  console.log('SI Key test diagnostics: a dispatched unknown outcome is not called free; the persisted lifetime quote then rejects before provider dispatch after restart, with no retry.');
+
   console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; scoped templates, denied unselected alias, isolated stale reads on rotation and recovered both stores on Gateway reopen.`);
 } finally {
   delete process.env.SIGILRAIL_PROVIDER_GRANT_BROWSER;
+  delete process.env[quoteProviderEnv];
+  delete process.env[quoteBudgetEnv];
   globalThis.fetch = nativeFetch;
   await browser?.close();
   await gateway?.stop();

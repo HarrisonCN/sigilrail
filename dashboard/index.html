@@ -1414,6 +1414,16 @@ const I18N = {
     ukCallDone: "This SI Key received a real model response.",
     ukCallResultTitle: "Response excerpt",
     ukCallRejected: "The Gateway refused this test before dispatch. Check the key, model settings and limits.",
+    ukCallQuoteScope: "This test was not sent. The deployment’s quote policy does not cover this request.",
+    ukCallQuoteLimit: "This test was not sent. Its local quote exceeds the single-request limit.",
+    ukCallQuoteUnavailable: "This test was not sent. The Gateway could not verify a current local quote.",
+    ukCallLifetimeMoney: "This test was not sent. The Gateway’s lifetime amount allowance is exhausted. This limit is not a provider bill.",
+    ukCallLifetimeTokens: "This test was not sent. The Gateway’s lifetime token reservation allowance is exhausted.",
+    ukCallMinuteTokens: "This test was not sent. The Gateway’s one-minute token reservation allowance is exhausted.",
+    ukCallHoldUnavailable: "This test was not sent. The Gateway could not record the required local budget reservation.",
+    ukCallRestartHold: "This test was not sent. The Gateway is in its SI Key restart protection window. No retry was sent.",
+    ukCallRateLimit: "This test was not sent. The SI Key is at its request-rate or concurrency limit.",
+    ukCallNoCredential: "This test was not sent. A provider manager must check the credential for this model.",
     ukCallFailed: "The provider did not return a complete response. It may still have charged. No retry was sent.",
     ukCallUnknown: "The outcome is unknown. The provider may still have processed or charged for this request. No retry was sent.",
     ukCatalogHint: "To copy a Model ID, choose this loopback Gateway in Export Center, then test the catalog. This does not run inference.",
@@ -1731,6 +1741,16 @@ const I18N = {
     ukCallDone: "已使用本次 SI Key 收到真实模型响应。",
     ukCallResultTitle: "响应摘录",
     ukCallRejected: "网关在派发前拒绝了测试。请检查密钥、模型设置和用量限制。",
+    ukCallQuoteScope: "本次未发送。此请求不在部署的报价策略覆盖范围内。",
+    ukCallQuoteLimit: "本次未发送。本地报价超出单次请求上限。",
+    ukCallQuoteUnavailable: "本次未发送。网关无法验证当前有效的本地报价。",
+    ukCallLifetimeMoney: "本次未发送。网关的累计金额额度已用尽。此限额不等于供应商账单。",
+    ukCallLifetimeTokens: "本次未发送。网关的累计 Token 预留额度已用尽。",
+    ukCallMinuteTokens: "本次未发送。网关的一分钟 Token 预留额度已用尽。",
+    ukCallHoldUnavailable: "本次未发送。网关无法记录必要的本地预算预留。",
+    ukCallRestartHold: "本次未发送。网关处于 SI Key 重启保护窗口。未发送重试。",
+    ukCallRateLimit: "本次未发送。SI Key 已达到请求频率或并发上限。",
+    ukCallNoCredential: "本次未发送。请厂商凭据管理员检查此模型使用的凭据。",
     ukCallFailed: "供应商没有返回完整响应，但仍可能计费。未发送重试。",
     ukCallUnknown: "结果未知。供应商可能已经处理或计费。未发送重试。",
     ukCatalogHint: "要复制模型 ID，请先在导出中心选择当前回环网关，再测试模型目录。测试不会发起推理。",
@@ -4505,6 +4525,30 @@ async function ukCallJson(response) {
     throw error;
   } finally { reader.releaseLock(); }
 }
+// Only exact status/code pairs from the local Gateway establish these pre-dispatch reasons.
+function ukCallFailure(status, body) {
+  const sdkCode = typeof body?.error?.code==='string' ? body.error.code : null;
+  switch (status+':'+sdkCode) {
+    case '403:model_attempt_quote_scope': return 'ukCallQuoteScope';
+    case '402:model_attempt_quote_over_limit': return 'ukCallQuoteLimit';
+    case '503:model_attempt_quote_unavailable': return 'ukCallQuoteUnavailable';
+    case '402:model_lifetime_hold_exhausted': return 'ukCallLifetimeMoney';
+    case '402:model_lifetime_token_hold_exhausted': return 'ukCallLifetimeTokens';
+    case '429:model_token_minute_hold_exhausted': return 'ukCallMinuteTokens';
+    case '503:model_lifetime_hold_unavailable': return 'ukCallHoldUnavailable';
+    case '429:model_api_key_rpm_recovery': return 'ukCallRestartHold';
+    case '404:not_found':
+    case '404:model_not_found': return 'ukCallRejected';
+    case '502:provider_failed':
+    case '422:provider_incomplete': return 'ukCallFailed';
+  }
+  if (status===503 && body?.error==='provider-credential-unavailable' && body.status==='not-dispatched')
+    return 'ukCallNoCredential';
+  if (status===429 && body?.error==='model-api-key-capacity') return 'ukCallRateLimit';
+  if (status===401 && body?.error==='invalid-model-api-key' ||
+      status>=400 && typeof body?.error==='string' && body.status==='not-dispatched') return 'ukCallRejected';
+  return 'ukCallUnknown';
+}
 $('#ukCall').addEventListener('click',async()=>{
   const issued = uk.issued, base = ukSafeBase(), model = $('#ukModelId').value;
   if ($('#ukCall').disabled || !base || !issued?.catalog?.includes(model) ||
@@ -4529,14 +4573,7 @@ $('#ukCall').addEventListener('click',async()=>{
     if (!current()) return;
     if (request.signal.aborted) throw Error();
     if (response.status!==200) {
-      const code = body?.error?.code ?? body?.error;
-      const refused = body?.status==='not-dispatched' ||
-        response.status===401 && code==='invalid-model-api-key' ||
-        response.status===404 && (code==='not_found' || code==='model_not_found') ||
-        response.status===429 && code==='model-api-key-capacity';
-      const providerUnfinished = response.status===502 && code==='provider_failed' ||
-        response.status===422 && code==='provider_incomplete';
-      ukStatus(refused ? 'ukCallRejected' : providerUnfinished ? 'ukCallFailed' : 'ukCallUnknown');
+      ukStatus(ukCallFailure(response.status,body));
       return;
     }
     const message = body?.output?.[0], content = message?.content?.[0];
