@@ -1,12 +1,11 @@
 /** Real Gateway, protected SQLite stores and browser; only a loopback provider protocol fixture is contacted. */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { Gateway } from '../dist/gateway/index.js';
 import { QUOTED_OPENAI_TEXT_MODEL } from '../dist/costs/model-attempt-quote.js';
 import { initializeModelHubLifetimeHold } from '../dist/costs/model-lifetime-hold.js';
@@ -659,7 +658,8 @@ try {
   process.env[quoteBudgetEnv] = key();
   const target = QUOTED_OPENAI_TEXT_MODEL, quote = '0.500160000';
   const lifetimeReservation = {file:join(dir,'quote.db'),storeId:randomUUID(),
-    integrityKeyEnv:quoteBudgetEnv,maximumUsd:quote,maximumReservedTokens:400_032,observerClientIds:['key:budget-observer']};
+    integrityKeyEnv:quoteBudgetEnv,maximumUsd:quote,maximumReservedTokens:400_032,
+    maximumReservedTokensPerMinute:400_032,observerClientIds:['key:budget-observer']};
   initializeModelHubLifetimeHold(lifetimeReservation);
   const now = Date.now();
   const quoteConfig = {...config,auth:{...config.auth,
@@ -717,7 +717,7 @@ try {
   // Budget UI is outside issuer management and uses the same server-enforced observer route.
   const budgetPath=origin+'/api/v1/ai/budget/lifetime';
   const readBudget=page.locator('#mbRead'), budgetAmounts=page.locator('#mbAmounts');
-  const budgetStatus=page.locator('#mbStatus'), budgetTokens=page.locator('#mbTokens');
+  const budgetStatus=page.locator('#mbStatus'), budgetTokens=page.locator('#mbTokens'), minuteTokens=page.locator('#mbMinute');
   const budgetReads=[];
   page.on('request',req=>{if(req.url()===budgetPath) budgetReads.push(req.method());});
   const readOnce=async status=>{
@@ -743,9 +743,14 @@ try {
   assert(await budgetTokens.isVisible());
   assert.equal(await page.locator('#mbTokensReserved').textContent(),'400,032');
   assert.equal(await page.locator('#mbTokensRemaining').textContent(),'0');
+  assert(await minuteTokens.isVisible());
+  assert.equal(await page.locator('#mbMinuteTokenMaximum').textContent(),'400,032');
+  assert.equal(await page.locator('#mbMinuteTokenReserved').textContent(),'400,032');
+  assert.equal(await page.locator('#mbMinuteTokenRemaining').textContent(),'0');
   await page.locator('#langBtn').click();
   assert.equal(await page.locator('#mbTitle').textContent(),'本地预算预留');
   assert.match(await page.locator('#mbPanel').textContent(),/不是供应商账单/);
+  assert.match(await minuteTokens.textContent(),/不是供应商的 TPM/);
   assert.equal(await page.locator('#mbUsdReserved').textContent(),quote);
   await page.locator('#langBtn').click();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
@@ -753,15 +758,19 @@ try {
   // Polling is intentionally absent. Space explicit reads over the backend's one-second window.
   await new Promise(resolve=>setTimeout(resolve,1100));
   assert.deepEqual(budgetReads,['GET','GET']);
-  const busy=new DatabaseSync(lifetimeReservation.file);
+  // With the rolling cap the original writer holds an exclusive lock.
+  // Make only this test file temporarily unavailable instead of opening a competitor.
+  const storedPath=join(dir,'quote-temporarily-unavailable.db');
+  await rename(lifetimeReservation.file,storedPath);
   try {
-    busy.exec('BEGIN IMMEDIATE');
     await readOnce(503);
     await budgetStatus.filter({hasText:'Local budget unavailable. No figures are shown.'}).waitFor();
     assert(await budgetAmounts.isHidden());
     assert(await budgetTokens.isHidden());
+    assert(await minuteTokens.isHidden());
+    assert.equal(await page.locator('#mbMinuteTokenReserved').textContent(),'');
     assert.equal(await page.locator('#mbUsdReserved').textContent(),'');
-  } finally { busy.close(); }
+  } finally { await rename(storedPath,lifetimeReservation.file); }
   await new Promise(resolve=>setTimeout(resolve,1100));
 
   // Delay only delivery of a genuine successful Response to the old page, not its auth or body.
@@ -793,7 +802,7 @@ try {
   assert.deepEqual(budgetReads,['GET','GET','GET','GET','GET']);
   assert.deepEqual(quotedCalls,['dispatched']);
   assert.deepEqual(errors,[]);
-  console.log('Local budget observer: explicit reads, exact authenticated amount and token figures, EN/ZH, issuer refusal, SQLite busy state cleared, late observer reply discarded after account change, no additional dispatch.');
+  console.log('Local budget observer: explicit reads, exact authenticated amount, lifetime and rolling token figures, EN/ZH, issuer refusal, unavailable store cleared, late observer reply discarded after account change, no additional dispatch.');
 
   console.log(`Provider onboarding: ${browserName} ${browser.version()}, mobile, encrypted save → catalog verification → explicit issuer sign-in → scoped SI Key → authorized Gemini fixture inference; scoped templates, denied unselected alias, isolated stale reads on rotation and recovered both stores on Gateway reopen.`);
 } finally {

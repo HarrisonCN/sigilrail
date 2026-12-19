@@ -134,6 +134,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     remainingUsd:recordedHolds ? '0.000000000' : oneQuote,recordedHolds,
     lifetimeTokens:{maximum:oneTokenUpper,reservedUpperBound:recordedHolds ? oneTokenUpper : 0,
       remaining:recordedHolds ? 0 : oneTokenUpper},
+    rollingMinuteTokens:null,
   });
 
   it('keeps the deployment view opt-in and separates it from caller and issuer permission',async()=>{
@@ -337,7 +338,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     const wall=Date.now.bind(Date);
     let wallOffset=0;
     vi.spyOn(Date,'now').mockImplementation(()=>wall()+wallOffset);
-    await prepare({end:240_000,cap:'1.000320000',minute:oneTokenUpper}); await start();
+    await prepare({end:240_000,cap:'1.000320000',minute:oneTokenUpper,observer:true}); await start();
     const key=await mint();
     const monotonic=performance.now.bind(performance);
     let elapsed=0;
@@ -363,16 +364,31 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
       .toThrow('Model Budget store unavailable');
     await start();
     const newKey=await mint();
+    const verifySnapshot=async (occupied:number,reservedUsd:string)=>{
+      const before=readFileSync(budget().file);
+      const summary=await inspectBudget(observer);
+      expect(summary.status).toBe(200);
+      expect(await summary.json()).toMatchObject({reservedUsd,lifetimeTokens:null,
+        rollingMinuteTokens:{maximum:oneTokenUpper,reservedUpperBound:occupied,remaining:oneTokenUpper-occupied}});
+      expect(readFileSync(budget().file)).toEqual(before);
+    };
     await check(await invoke(newKey),429,'model_token_minute_hold_exhausted');
+    await verifySnapshot(oneTokenUpper,oneQuote); // prior writer's unknown hold
     wallOffset=65_000;
+    elapsed+=1100; // the observer's own read throttle
     await check(await invoke(newKey),429,'model_token_minute_hold_exhausted');
+    await verifySnapshot(oneTokenUpper,oneQuote);
     expect(upstreams).toBe(1);
     elapsed+=60_100;
+    await verifySnapshot(0,oneQuote);
     expect((await invoke(newKey)).status).toBe(200);
     expect(upstreams).toBe(2);
+    elapsed+=60_100;
+    await verifySnapshot(oneTokenUpper,'1.000320000'); // the dispatch lease still covers the hold
     // Expiring a rate-window hold must not refund even a cent of lifetime quote.
-    elapsed+=65_100;
+    elapsed+=5_100;
     await check(await invoke(newKey),402,'model_lifetime_hold_exhausted');
+    await verifySnapshot(0,'1.000320000');
     expect(upstreams).toBe(2);
   });
 

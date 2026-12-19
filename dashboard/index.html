@@ -670,6 +670,14 @@ tbody tr:hover { background: var(--surface-2); }
         <div><span data-i18n="mbTokenReserved">Reserved token upper bound</span><b id="mbTokensReserved"></b></div>
         <div><span data-i18n="mbTokenRemaining">Remaining token allowance</span><b id="mbTokensRemaining"></b></div>
       </div>
+      <div id="mbMinute" hidden>
+        <p class="muted" data-i18n="mbMinuteHelp">Local rolling window, including restart protection. This is not provider TPM.</p>
+        <div class="kv mh-facts">
+          <div><span data-i18n="mbMinuteMaximum">Rolling token limit</span><b id="mbMinuteTokenMaximum"></b></div>
+          <div><span data-i18n="mbMinuteReserved">Held in rolling window</span><b id="mbMinuteTokenReserved"></b></div>
+          <div><span data-i18n="mbMinuteRemaining">Remaining in rolling window</span><b id="mbMinuteTokenRemaining"></b></div>
+        </div>
+      </div>
     </section>
     <aside id="mcAccess" class="card mc-card mh-form" hidden>
       <h2 data-i18n="mcTitle">Provider keys</h2>
@@ -1344,6 +1352,8 @@ const I18N = {
     mbMaximum: 'Lifetime limit (USD)', mbReserved: 'Reserved locally (USD)', mbRemaining: 'Remaining local allowance (USD)',
     mbRecords: 'Recorded holds', mbTokenMaximum: 'Lifetime token limit',
     mbTokenReserved: 'Reserved token upper bound', mbTokenRemaining: 'Remaining token allowance',
+    mbMinuteHelp: 'Local rolling window, including restart protection. This is not provider TPM.',
+    mbMinuteMaximum: 'Rolling token limit', mbMinuteReserved: 'Held in rolling window', mbMinuteRemaining: 'Remaining in rolling window',
     mbSignIn: 'Sign in with an authorized Gateway observer credential.', mbIdle: 'Reads only when you request it.',
     mbLoading: 'Reading the local reservation ledger…', mbReadAt: 'Snapshot read at {at}. A remaining amount does not guarantee another dispatch.',
     mbExpired: 'Snapshot cleared. Read again for current figures.', mbDenied: 'This Gateway credential cannot read the local budget.',
@@ -1680,6 +1690,8 @@ const I18N = {
     mbMaximum: '累计上限（美元）', mbReserved: '本地已预留（美元）', mbRemaining: '本地剩余额度（美元）',
     mbRecords: '预留记录数', mbTokenMaximum: '累计 Token 上限',
     mbTokenReserved: '已预留 Token 上界', mbTokenRemaining: '剩余 Token 额度',
+    mbMinuteHelp: '本地滚动窗口，含重启保护。这不是供应商的 TPM。',
+    mbMinuteMaximum: '滚动窗口 Token 上限', mbMinuteReserved: '滚动窗口已预留', mbMinuteRemaining: '滚动窗口剩余额度',
     mbSignIn: '请使用已授权的网关观察者身份登录。', mbIdle: '只在你发起请求时读取。',
     mbLoading: '正在读取本地预留账本…', mbReadAt: '已于 {at} 读取快照。剩余额度不保证下一次请求可以派发。',
     mbExpired: '快照已清除，请重新读取当前额度。', mbDenied: '当前网关凭据无权读取本地预算。',
@@ -3078,15 +3090,16 @@ const mbEligibleOrigin = () => !window.__MCP_GATEWAY_DEMO__ && location.protocol
 const mbCanRead = () => mbEligibleOrigin() && state.view==='models' && !document.hidden &&
   state.auth==='ok' && !!getKey();
 function mbRender() {
-  const snapshot = mb.snapshot, tokens = snapshot?.lifetimeTokens;
+  const snapshot = mb.snapshot, tokens = snapshot?.lifetimeTokens, minute = snapshot?.rollingMinuteTokens;
   $('#mbPanel').hidden = !mbEligibleOrigin();
   $('#mbRead').disabled = !!mb.op || !mbCanRead();
-  $('#mbAmounts').hidden = !snapshot; $('#mbTokens').hidden = !tokens;
+  $('#mbAmounts').hidden = !snapshot; $('#mbTokens').hidden = !tokens; $('#mbMinute').hidden = !minute;
   for (const [id,value] of [
     ['mbUsdMaximum',snapshot?.maximumUsd],['mbUsdReserved',snapshot?.reservedUsd],
     ['mbUsdRemaining',snapshot?.remainingUsd],['mbHoldCount',snapshot?.recordedHolds],
     ['mbTokensMaximum',tokens?.maximum],['mbTokensReserved',tokens?.reservedUpperBound],
-    ['mbTokensRemaining',tokens?.remaining],
+    ['mbTokensRemaining',tokens?.remaining],['mbMinuteTokenMaximum',minute?.maximum],
+    ['mbMinuteTokenReserved',minute?.reservedUpperBound],['mbMinuteTokenRemaining',minute?.remaining],
   ]) $('#'+id).textContent = typeof value==='number' ? new Intl.NumberFormat(lang).format(value) : value ?? '';
   $('#mbStatus').textContent = snapshot ? t('mbReadAt',{at:new Date(snapshot.at).toLocaleTimeString(lang)}) :
     t(mb.message==='mbIdle' && !mbCanRead() ? 'mbSignIn' : mb.message);
@@ -3108,12 +3121,16 @@ function mbDecode(data) {
       data.basis!=='conservative-local-reservations' || data.currency!=='USD' || !count(data.recordedHolds)) throw Error();
   const max=atoms(data.maximumUsd), reserved=atoms(data.reservedUsd);
   if (max<=0n || atoms(data.remainingUsd)!==(reserved<max ? max-reserved : 0n)) throw Error();
-  const tokens=data.lifetimeTokens;
-  if (tokens!==null && (!tokens || !count(tokens.maximum) || tokens.maximum<1 || tokens.maximum>1_000_000_000 ||
-     !count(tokens.reservedUpperBound) || !count(tokens.remaining) ||
-     tokens.remaining!==Math.max(0,tokens.maximum-tokens.reservedUpperBound))) throw Error();
-  return {at:Date.now(),maximumUsd:data.maximumUsd,reservedUsd:data.reservedUsd,
-    remainingUsd:data.remainingUsd,recordedHolds:data.recordedHolds,lifetimeTokens:tokens};
+  const limits = tokens => {
+    if (tokens===null) return null;
+    if (!tokens || !count(tokens.maximum) || tokens.maximum<1 || tokens.maximum>1_000_000_000 ||
+        !count(tokens.reservedUpperBound) || !count(tokens.remaining) ||
+        tokens.remaining!==Math.max(0,tokens.maximum-tokens.reservedUpperBound)) throw Error();
+    return {maximum:tokens.maximum,reservedUpperBound:tokens.reservedUpperBound,remaining:tokens.remaining};
+  };
+  return {at:Date.now(),maximumUsd:data.maximumUsd,reservedUsd:data.reservedUsd,remainingUsd:data.remainingUsd,
+    recordedHolds:data.recordedHolds,lifetimeTokens:limits(data.lifetimeTokens),
+    rollingMinuteTokens:limits(data.rollingMinuteTokens===undefined ? null : data.rollingMinuteTokens)};
 }
 $('#mbRead').addEventListener('click',async()=>{
   if (!mbCanRead() || mb.op) return;

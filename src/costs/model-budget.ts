@@ -260,12 +260,17 @@ export class ModelBudgetStore {
     return quoteTextPrice(terms.price, {provider:terms.provider, model:terms.model, currency:this.currency}, terms.ceiling, now);
   }
 
-  #minuteNow():number {
+  #minuteElapsed():number {
     const window=this.#minute;
     if(window?.startedAt===undefined) throw unavailable();
     const elapsed=Math.floor(performance.now()-window.startedAt);
     if(!millis.safeParse(elapsed).success || elapsed<window.last) throw unavailable();
-    window.last=elapsed;
+    return elapsed;
+  }
+
+  #minuteNow():number {
+    const elapsed=this.#minuteElapsed();
+    this.#minute!.last=elapsed;
     return elapsed;
   }
 
@@ -506,11 +511,15 @@ export class ModelBudgetStore {
   }
 
   /** Deployment-only aggregate from the same authenticated state used for admission. No ledger writes. */
-  summarizeLifetimeHolds():Readonly<{recordedHolds:number; reserved:bigint; reservedTokenUpper:number}> {
+  summarizeLifetimeHolds():Readonly<{
+    recordedHolds:number; reserved:bigint; reservedTokenUpper:number;
+    rollingMinuteTokens:Readonly<{maximum:number; reservedUpperBound:number; remaining:number}>|null;
+  }> {
     if(this.options.purpose!==MODEL_HUB_LIFETIME_HOLD_DOMAIN) throw unavailable();
     const scope='hub-lifetime:'+this.options.storeId;
     return this.#transaction(()=>{
-      const {rows}=this.#read();
+      const snapshot=this.#read();
+      const {rows}=snapshot;
       let reserved=0n, reservedTokenUpper=0;
       for(const row of rows) {
         if(row.scopes.length!==1 || row.scopes[0]!==scope ||
@@ -518,7 +527,14 @@ export class ModelBudgetStore {
         reserved+=occupied(row);
         reservedTokenUpper+=row.textTokensUpperV1 ?? lifetimeV1LegacyTokenUpper;
       }
-      return Object.freeze({recordedHolds:rows.length,reserved,reservedTokenUpper});
+      const minuteCap=this.options.maximumReservedTokensPerMinute;
+      // Use exactly the admission window (including previous-writer holds and
+      // the dispatch lease). Observation does not advance the admission clock.
+      const currentMinute=minuteCap===undefined ? null : this.#minuteOccupied(snapshot,this.#minuteElapsed());
+      const rollingMinuteTokens=currentMinute===null ? null : Object.freeze({
+        maximum:minuteCap!,reservedUpperBound:currentMinute,remaining:Math.max(0,minuteCap!-currentMinute),
+      });
+      return Object.freeze({recordedHolds:rows.length,reserved,reservedTokenUpper,rollingMinuteTokens});
     });
   }
 
