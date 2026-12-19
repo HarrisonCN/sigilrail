@@ -12,7 +12,7 @@ interface Dialect {
 }
 
 /** Kimi can report cache reads at the top level and in prompt details. Do not double count. */
-function moonshotUsage(out: Record<string, unknown>): unknown {
+export function moonshotUsage(out: Record<string, unknown>): unknown {
   if (!bodySchema(out.usage)) return undefined;
   const usage = out.usage;
   const detail = bodySchema(usage.prompt_tokens_details) ? usage.prompt_tokens_details : {};
@@ -63,13 +63,14 @@ function chat(dialect: Dialect) {
 
 /** Compiled vendor dialects. No request or configuration can supply a base URL or extra fields. */
 export const deepSeekChatEndpoint='https://api.deepseek.com/chat/completions';
+export const moonshotChatEndpoint='https://api.moonshot.ai/v1/chat/completions';
 export const compatibleChatAdapters = Object.freeze({
   deepseek: chat({
     endpoint: deepSeekChatEndpoint,
     tokenLimit: 'max_tokens', incomplete: ['insufficient_system_resource'],
   }),
   moonshot: chat({
-    endpoint: 'https://api.moonshot.ai/v1/chat/completions',
+    endpoint: moonshotChatEndpoint,
     tokenLimit: 'max_completion_tokens', usage: moonshotUsage,
   }),
   qwen: chat({

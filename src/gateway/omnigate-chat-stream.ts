@@ -2,12 +2,12 @@ import { once } from 'node:events';
 import type { Response } from 'express';
 import { runAnthropicChatStream, type AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import { runGeminiChatStream, type GeminiChatStream } from '../providers/gemini-chat-stream.js';
-import { runDeepSeekChatStream, type DeepSeekChatStream } from '../providers/deepseek-chat-stream.js';
+import { runCompatibleChatStream, type CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { InferenceResult, TextOptions } from '../providers/text-transport.js';
 import { writeResponseEvent } from './omnigate-responses-stream.js';
 
 /** Convert a narrow provider dialect into standard Chat Completions chunks. */
-export async function streamTextChat(res:Response,request:AnthropicChatStream|GeminiChatStream|DeepSeekChatStream,secret:string,options:TextOptions,
+export async function streamTextChat(res:Response,request:AnthropicChatStream|GeminiChatStream|CompatibleChatStream,secret:string,options:TextOptions,
   attemptId:string):Promise<InferenceResult> {
   const {signal}=options;
   const envelope={id:'chatcmpl-'+attemptId,object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),
@@ -33,7 +33,7 @@ export async function streamTextChat(res:Response,request:AnthropicChatStream|Ge
   const result=request.provider==='anthropic'
     ? await runAnthropicChatStream(request,secret,options,send)
     : request.provider==='gemini' ? await runGeminiChatStream(request,secret,options,send)
-      : await runDeepSeekChatStream(request,secret,options,send);
+      : await runCompatibleChatStream(request,secret,options,send);
   if(!res.headersSent)return result;
   try {
     if(result.status==='completed'||result.status==='incomplete'){
