@@ -88,12 +88,37 @@ The adapter preserves these parts in order; their text shares the same total
 UTF-8 budget with all other messages and instructions. Historical assistant
 and system items remain string-only. This shape remains distinct from flat
 input even if it is the only item, so it is refused by the strict
-flat-text quote profile. Chat, streaming, the native preview, and other
-providers do not accept this typed form.
+flat-text quote profile. Chat, the native preview, and other providers do not
+accept this typed form. OpenAI streaming accepts only its narrower single-turn
+subset described below.
 
 Other roles, images, files, tools, storage, previous-response references,
 unknown fields, query parameters, sampling options and streamed dialogue
 return errors rather than being silently dropped.
+
+### Bounded Chat dialogue for Anthropic aliases
+
+With an authorized `anthropic/<configured-id>` alias, non-streaming Chat
+Completions accepts the same bounded string-only Chat history: an optional
+first `system` message, then complete `user`/`assistant` pairs ending
+in `user`. Sigilrail sends the leading text as Anthropic's separate `system`
+field and preserves the remaining roles and order in `messages`, as documented
+for [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/working-with-messages#multiple-conversational-turns).
+The same 8 KiB UTF-8 total limit and operator-set output cap apply. The
+request is stateless in Sigilrail; no prompt or response text enters the
+usage ledger. This does not claim what a provider retains.
+
+An SI Key can use both Anthropic and OpenAI aliases if individually granted.
+This does not change model grants, the loopback boundary, or the strict
+quote profile, which still permits only its specified flat OpenAI
+Responses request. Anthropic Responses stays flat, and Anthropic
+streaming, tools, images and other non-text inputs are not enabled.
+
+After building, run `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs`
+with the official JS and Python SDKs installed separately. It validates one real
+SI Key against two isolated loopback fixtures, exact Anthropic history and
+OpenAI text, one usage row per attempt, no replay after unknown outcomes,
+limits, and revocation after restart. It makes no live provider calls.
 
 The HTTP adapters do not redirect, retry, or forward caller credentials to the
 provider. The POST routes share the native Model Hub dispatch budget (six

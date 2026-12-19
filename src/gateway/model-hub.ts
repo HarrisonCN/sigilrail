@@ -874,7 +874,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       ? sdkHandlers!.streamOpenAiResponses(res, request, secret, options, attemptId)
       : request.provider === 'openai'
         ? textAdapters.openai.run(request, secret, terms ? {...options,quotedStandardText:true} : options)
-        : textAdapters[provider].run(request, secret, options)).finally(() => {
+        : request.provider === 'anthropic'
+          ? textAdapters.anthropic.run(request, secret, options)
+          : textAdapters[provider].run(request, secret, options)).finally(() => {
       res.off('close', onClose);
       active--;
       if (usage) usage.active--;

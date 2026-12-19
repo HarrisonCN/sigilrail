@@ -310,13 +310,13 @@ it('takes a detached immutable snapshot before asynchronous credentials or admis
   expect(Array.isArray(request!.input) && request!.input.every(item=>Object.isFrozen(item))).toBe(true);
 });
 
-it('never folds a conversation into single-turn text for another configured provider', async () => {
+it('does not turn Responses history or instructions into Anthropic Messages; flat Chat is unchanged', async () => {
   const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'))
     .mockResolvedValueOnce(Response.json({type:'message',role:'assistant',content:[{type:'text',text:'Hi'}],stop_reason:'end_turn'}));
   const model = 'anthropic/fixture-private';
   vi.stubEnv('SIGILRAIL_PROVIDER_OMNIGATE_PRIVATE',credential);
   const url = await start({modelHub:{...hub,anthropic:{...hub.anthropic!,clientIds:['key:inference']}}});
-  expect((await post(url,'/v1/chat/completions',{model,messages:turns})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:turns})).status).toBe(400);
   expect((await post(url,'/v1/responses',{model,input:'Hi',instructions:system.content})).status).toBe(400);
   expect((await post(url,'/v1/chat/completions',{...chat,model})).status).toBe(200);
   expect(outward).toHaveBeenCalledTimes(1);
@@ -324,6 +324,48 @@ it('never folds a conversation into single-turn text for another configured prov
   expect(JSON.parse(String(outward.mock.calls[0]![1]!.body))).toEqual({
     model:'fixture-private',max_tokens:1024,messages:chat.messages,
   });
+});
+
+it('maps only ordered, bounded string Chat turns to Anthropic Messages and keeps alias checks', async () => {
+  const model='anthropic/fixture-private';
+  const chatHistory=[system,...turns];
+  const projected=sdkInput('chat',{model,messages:chatHistory.map(item=>({...item}))});
+  expect(projected).toEqual({provider:'anthropic',model:'fixture-private',input:turns,system:system.content});
+  expect(projected && Array.isArray(projected.input) && [projected,projected.input,...projected.input].every(Object.isFrozen)).toBe(true);
+  const atBound=[{role:'system',content:'界'.repeat(1365)},{role:'user',content:'界'.repeat(1365)+'ok'}];
+  expect(sdkInput('chat',{model,messages:atBound})).toBeDefined();
+  expect(sdkInput('chat',{model,messages:[atBound[0],{...atBound[1],content:atBound[1]!.content+'a'}]})).toBeUndefined();
+
+  const outward=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({
+    type:'message',role:'assistant',content:[{type:'text',text:'Hi '+credential},{type:'thinking',thinking:'not public'}],
+    model:'fixture-private-revision',stop_reason:'end_turn',
+    usage:{input_tokens:4,cache_read_input_tokens:2,cache_creation_input_tokens:3,output_tokens:1},
+  }));
+  vi.stubEnv('SIGILRAIL_PROVIDER_OMNIGATE_PRIVATE',credential);
+  const targetHub={...hub,anthropic:{...hub.anthropic!,clientIds:['key:inference'],maxOutputTokens:64}};
+  const url=await start({modelHub:targetHub});
+  const body={model,messages:chatHistory};
+  for(const candidate of [
+    {...body,messages:[system]}, {...body,messages:turns.slice(0,2)}, {...body,messages:[system,...turns,system]},
+    {...body,messages:[{role:'assistant',content:'unprompted'},...turns]},
+    {...body,messages:[{role:'user',content:[{type:'text',text:'not flat'}]}]},
+    {...body,messages:[{role:'tool',content:'not accepted'},...turns]},
+    {...body,messages:[{role:'developer',content:'not accepted'},...turns]},
+    {...body,stream:true}, {...body,tools:[]}, {...body,max_tokens:1000},
+  ])expect((await post(url,'/v1/chat/completions',candidate)).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:turns})).status).toBe(400);
+  expect((await post(url,'/v1/chat/completions',{...body,model:'anthropic/missing'})).status).toBe(404);
+  expect((await post(url,'/v1/chat/completions',body,{authorization:'Bearer invalid'})).status).toBe(401);
+  expect(outward).not.toHaveBeenCalled();
+  const response=await post(url,'/v1/chat/completions',body);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({model,choices:[{message:{content:'Hi [REDACTED]'}}],
+    usage:{prompt_tokens:9,completion_tokens:1,total_tokens:10,prompt_tokens_details:{cached_tokens:2}}});
+  expect(outward).toHaveBeenCalledTimes(1);
+  const [endpoint,options]=outward.mock.calls[0]!;
+  expect(endpoint).toBe('https://api.anthropic.com/v1/messages');
+  expect(options).toMatchObject({redirect:'manual',headers:{'x-api-key':credential,'anthropic-version':'2023-06-01'}});
+  expect(JSON.parse(String(options?.body))).toEqual({model:'fixture-private',max_tokens:64,messages:turns,system:system.content});
 });
 
 it('records one usage event per dialogue, not one per item, without prompt or response bodies', async () => {

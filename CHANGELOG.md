@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added bounded, role-preserving Anthropic text dialogue to non-streaming Chat Completions. Existing SI Key scope, loopback and strict quote exclusions are unchanged.
+
 - Added bounded, ordered user `input_text` parts to the existing single-turn OpenAI Responses streaming preview. The fixed upstream, stream protocol, scopes, cancellation, usage and strict quote exclusions are unchanged.
 
 - Added bounded, ordered user `input_text` parts for non-streaming OpenAI Responses. Existing alias authorization, budgets and other provider contracts are unchanged.

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
+import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
 import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
 import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
@@ -8,7 +9,7 @@ import type { InferenceResult } from '../providers/text-transport.js';
 export type SdkInference = 'chat' | 'responses';
 
 export { streamOpenAiResponses } from './omnigate-responses-stream.js';
-export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | OpenAiStreamRequest;
+export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | OpenAiStreamRequest;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
@@ -62,7 +63,24 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     const parsed = ModelInferenceSchema.safeParse({provider, model, input});
     return parsed.success ? Object.freeze(parsed.data) : undefined;
   }
-  if (provider !== 'openai' || !model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+  if (!model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+  if (provider==='anthropic' && 'messages' in data) {
+    // Anthropic's existing Messages adapter takes leading system text separately.
+    // No implicit flattening or forwarding past the single supported role sequence.
+    const system = data.messages[0]?.role==='system' ? data.messages[0].content : undefined;
+    const history = system===undefined ? data.messages : data.messages.slice(1);
+    if(history.length%2!==1) return undefined;
+    let bytes = system===undefined ? 0 : Buffer.byteLength(system);
+    const turns:AnthropicTextTurn[]=[];
+    for(const [i,turn] of history.entries()){
+      if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
+      bytes+=Buffer.byteLength(turn.content);
+      turns.push(Object.freeze({role:turn.role,content:turn.content}));
+    }
+    if(bytes>8192) return undefined;
+    return Object.freeze({provider,model,input:Object.freeze(turns),...(system===undefined?{}:{system})});
+  }
+  if (provider !== 'openai') return undefined;
 
   // One optional leading system message OR Responses instructions. Only complete
   // user/assistant pairs followed by the current user request are accepted.
