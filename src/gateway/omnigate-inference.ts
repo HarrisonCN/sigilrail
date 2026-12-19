@@ -5,15 +5,15 @@ import type { CompatibleChatStream } from '../providers/compatible-chat-stream.j
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
-import type { OpenAiStreamRequest } from '../providers/openai-responses-stream.js';
+import type { ResponsesTextStreamRequest } from '../providers/responses-text-stream.js';
 import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
 
 export type SdkInference = 'chat' | 'responses';
 
-export { streamOpenAiResponses } from './omnigate-responses-stream.js';
+export { streamResponsesText } from './omnigate-responses-stream.js';
 export { streamTextChat } from './omnigate-chat-stream.js';
-export type SdkStream = OpenAiStreamRequest | AnthropicChatStream | GeminiChatStream | CompatibleChatStream;
+export type SdkStream = ResponsesTextStreamRequest | AnthropicChatStream | GeminiChatStream | CompatibleChatStream;
 export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | SdkStream;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
@@ -51,9 +51,11 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     const candidate = streaming.safeParse(body);
     if (candidate.success) {
       const [provider, model, ...extra] = candidate.data.model.split('/');
-      if (extra.length || provider !== 'openai' || !model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
+      if (extra.length || (provider !== 'openai' && provider !== 'xai') || !model ||
+          !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
       const input = candidate.data.input;
       if (typeof input === 'string') return Object.freeze({provider, model, input, stream:true});
+      if (provider!=='openai') return undefined;
       const [turn] = input;
       if (turn.content.reduce((bytes,part)=>bytes+Buffer.byteLength(part.text),0)>8192) return undefined;
       const frozen = Object.freeze([Object.freeze({...turn,content:freezeTextParts(turn.content)})] as const);

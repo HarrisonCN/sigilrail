@@ -62,7 +62,7 @@ Agent 间通信可使用 [A2A 桥接](docs/guides/bridges.md)。
 
 [Dashboard 登录与 Windows 排查](docs/guides/dashboard-runtime.md)说明 Gateway 密钥、锁定和脱敏 CSP 诊断。
 
-可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供非流式 Chat Completions 和 Responses。仅 OpenAI 别名支持受限多轮文本，其他厂商仍限单轮。独立启用的[本机流式预览](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental)仅限 OpenAI Responses 单轮文本。可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥、持久化暂停或恢复状态，并导出接入配置。
+可选的 [OMNIGATE SDK 文本推理](docs/guides/omnigate-phase-ii.md) 为本机已授权调用者提供非流式 Chat Completions 和 Responses。OpenAI 和 Anthropic 支持受限的非流式多轮文本。[本机单轮流式预览](docs/guides/omnigate-phase-ii.md#evidence-and-limits)按厂商和协议独立启用，包括 OpenAI 和 Grok Responses。可另行启用[通用 API 密钥](docs/guides/universal-model-keys.md)，在本机签发限定模型的密钥、持久化暂停或恢复状态，并导出接入配置。
 
 
 支持私有 POSIX 存储的全新本机部署可使用[网页初始化](docs/guides/local-browser-setup.md)创建首位管理员，无需手动编辑配置。 本机模型转发的[网页初始化](docs/guides/universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml)可分开生成管理者和签发者两把网关密钥，不在终端输出原文。仍需两把独立存储根和精确模型 ID。

@@ -63,7 +63,7 @@ The optional [Feature Control Center](docs/guides/feature-control.md) previews p
 
 [Dashboard sign-in and Windows troubleshooting](docs/guides/dashboard-runtime.md) covers the Gateway key, lockout, and safe CSP diagnostics.
 
-[OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) offers named local callers non-streaming Chat Completions and Responses. Only OpenAI aliases accept bounded multi-turn text; other providers remain single-turn. A separate [local streaming preview](docs/guides/omnigate-phase-ii.md#single-turn-openai-responses-streaming-experimental) covers only single-turn OpenAI Responses text. See the opt-in [Universal API Keys](docs/guides/universal-model-keys.md) issuer for model-scoped local credentials, persistent pause/resume, and configuration exports.
+[OMNIGATE SDK text inference](docs/guides/omnigate-phase-ii.md) offers named local callers non-streaming Chat Completions and Responses. OpenAI and Anthropic offer bounded non-streaming dialogue subsets. [Single-turn streaming previews](docs/guides/omnigate-phase-ii.md#evidence-and-limits) are enabled per provider and protocol, including OpenAI and Grok Responses. See the opt-in [Universal API Keys](docs/guides/universal-model-keys.md) issuer for model-scoped local credentials, persistent pause/resume, and configuration exports.
 
 
 For a new local Gateway on supported POSIX storage, [local browser setup](docs/guides/local-browser-setup.md) can create the first administrator without editing a config file. For the two-role local model relay, the [browser setup option](docs/guides/universal-model-keys.md#set-up-a-new-local-relay-without-hand-editing-yaml) generates the two Gateway login keys without printing them. It still needs separate storage roots and exact model IDs.

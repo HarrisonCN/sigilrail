@@ -45,6 +45,11 @@ const rules = {
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
     evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
   },
+  'modelHub.xaiResponsesStreaming': {
+    classification:'deployment-owned', reason:'Single-turn Responses text streaming requires Grok and explicit SDK inference/streaming opt-ins.',
+    web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
+    evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
+  },
   'modelHub.anthropicChatStreaming': {
     classification:'deployment-owned', reason:'Single-turn Chat text streaming requires Anthropic and explicit SDK inference/streaming opt-ins.',
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',

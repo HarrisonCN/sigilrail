@@ -422,6 +422,29 @@ The controlled SDK script above with `--zai-stream` uses Z.ai and OpenAI
 fixtures on one real local SI Key. It does not qualify live accounts, all
 models, media, tooling, stored conversations or vendor billing.
 
+## Single-turn Grok Responses streaming (experimental)
+
+Enable `modelHub.xaiResponsesStreaming: true`, then restart the local Gateway.
+Send a single flat text `input` with `stream:true` through `/v1/responses`
+using an exact pre-authorized `xai/<model-id>` alias. This does not enable
+streaming through Chat Completions, structured inputs, or continuation.
+
+The Gateway uses the existing fixed xAI Responses upstream, sends
+`store:false` and applies the operator's `max_output_tokens` (visible
+answer, not a spending limit). The
+[Grok SSE protocol](https://docs.grok.com/developers/model-capabilities/text/streaming)
+may send a reasoning item before the answer. The Gateway ignores its
+contents, and only relays the assistant's answer text. Reasoning summaries,
+opaque reasoning data, tool requests and native provider IDs are neither
+relayed nor recorded in the ledger.
+
+An exact completed response and clean EOF are required; a Chat `[DONE]`
+sentinel is not a valid Grok Responses ending. Missing counts remain null,
+and unknown outcomes are not retried. Cancellation closes the local upstream
+connection; it does not prove remote work stopped. Authorization, loopback,
+rate limits and the strict quote boundary remain unchanged. The SDK smoke
+with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
+
 ## Evidence and limits
 
 | Capability | Status |
@@ -440,6 +463,7 @@ models, media, tooling, stored conversations or vendor billing.
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |
 | Z.ai Chat stream | Opt-in single-turn general API preview; controlled SI Key, SDK, usage and cancellation tests |
+| Grok Responses stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |
 
 After `npm run build`, reproduce the SDK check with separately installed

@@ -100,6 +100,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
       ai('openai-responses-sse','modelHub.openaiResponsesStreaming',!!config.modelHub.openaiResponsesStreaming,
         [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
     ] : []),
+    ...(config.modelHub?.xai ? [
+      ai('xai-responses-sse','modelHub.xaiResponsesStreaming',!!config.modelHub.xaiResponsesStreaming,
+        [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ] : []),
     ...(config.modelHub?.anthropic ? [
       ai('anthropic-chat-sse','modelHub.anthropicChatStreaming',!!config.modelHub.anthropicChatStreaming,
         [inference],block ?? (!config.modelHub.openaiCompatibleInference?'sdk-inference-required':undefined)),
