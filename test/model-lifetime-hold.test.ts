@@ -39,7 +39,7 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
   let releaseProvider:(() => void) | undefined;
   const budget = () => config.modelHub!.openaiTextAttemptQuote!.lifetimeReservation!;
 
-  async function prepare(override:{end?:number;cap?:string;tokens?:number;minute?:number;initialize?:boolean}={}) {
+  async function prepare(override:{end?:number;cap?:string;tokens?:number;minute?:number;initialize?:boolean;restartHold?:boolean}={}) {
     const now = Date.now();
     dir = mkdtempSync(join(realpathSync(tmpdir()),'si-lifetime-hold-'));
     const settings = validateConfig({
@@ -48,7 +48,8 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
       modelHub:{
         openaiCompatibleCatalog:true,openaiCompatibleInference:true,
         openai:{apiKeyEnv:vaultEnv,models:[target],clientIds:['key:owner'],maxOutputTokens:32},
-        universalKeys:{file:join(dir,'keys.db'),storeId:randomUUID(),integrityKeyEnv:keyEnv,issuerClientIds:['key:owner']},
+        universalKeys:{file:join(dir,'keys.db'),storeId:randomUUID(),integrityKeyEnv:keyEnv,issuerClientIds:['key:owner'],
+          ...(override.restartHold?{restartRpmSafetyHold:true}:{})},
         openaiTextAttemptQuote:{
           validFrom:now-30_000,expiresAt:now+(override.end??60_000),version:'lifetime-fixture-v1',maximumUsd:oneQuote,
           ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
@@ -127,6 +128,22 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     await check(await call('/v1/responses',key,typed),403,'model_attempt_quote_scope');
     await check(await call('/v1/responses',key,{...typed,stream:true}),400,'unsupported_request');
     expect(upstreams).toBe(0);
+    expect((await invoke(key)).status).toBe(200);
+    await check(await invoke(key),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
+  it('does not spend a strict lifetime hold while the SI Key restart window is closed',async()=>{
+    let ticks=10_000;
+    vi.spyOn(performance,'now').mockImplementation(()=>ticks);
+    await prepare({end:120_000,restartHold:true});
+    await start();
+    const key=await mint();
+    const waiting=await invoke(key);
+    expect(waiting.headers.get('retry-after')).toBe('60');
+    await check(waiting,429,'model_api_key_rpm_recovery');
+    expect(upstreams).toBe(0);
+    ticks+=60_000;
     expect((await invoke(key)).status).toBe(200);
     await check(await invoke(key),402,'model_lifetime_hold_exhausted');
     expect(upstreams).toBe(1);

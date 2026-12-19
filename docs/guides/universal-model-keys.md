@@ -264,6 +264,32 @@ provider.
   SQLite observations can survive a restart, in-memory ones cannot.
   Filtered counts can be incomplete or unavailable and are not an invoice.
 
+### Optional RPM restart protection
+
+Set `modelHub.universalKeys.restartRpmSafetyHold: true` on the local private
+SI Key store and restart the Gateway. The setting is off by default. After
+acquiring exclusive store ownership, the new Gateway refuses otherwise
+eligible SI Key inference for one full 60-second monotonic window with HTTP
+429 `model_api_key_rpm_recovery` and a `Retry-After` value in seconds.
+Named Gateway credentials are not subject to this SI Key wait. Catalog reads,
+key issuance, and revocation remain available, but even newly issued or
+rotated SI Keys wait before inference. A boot-time hold cannot be shortened
+by a wall-clock change or runtime config removal.
+
+No provider request, usage record or budget reservation is created by a
+hold refusal. After the wait the existing RPM and concurrency limits apply.
+Live rotation continues carrying any active work and current-window marks;
+pause and revoke semantics are unchanged. This protects the same exclusive
+local store across restarts without a database migration, not by persisting
+exact RPM history. It does not cover coordinated snapshot rollback, multiple
+stores or provider-side processing already accepted. Disabling the setting
+at a later startup restores the default in-process-only behavior. Do not
+retry an ambiguous provider outcome just because a restart window expired.
+
+For an actual minute-long local fixture, run
+`SIGILRAIL_SI_REAL_TIME_TEST=1 ./node_modules/.bin/vitest run test/model-si-rpm-restart.test.ts`
+from the repository on supported POSIX storage. The fixture never contacts a provider.
+
 ### Optional deployment-held authorization epoch
 
 Set `modelHub.universalKeys.authorizationEpochEnv` to an environment name such
