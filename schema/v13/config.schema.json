@@ -2363,6 +2363,10 @@
               "type": "string",
               "pattern": "^SIGILRAIL_MODEL_KEY_EPOCH_[A-Z][A-Z0-9_]{0,63}$"
             },
+            "restartRpmSafetyHold": {
+              "type": "boolean",
+              "const": true
+            },
             "issuerClientIds": {
               "minItems": 1,
               "maxItems": 8,

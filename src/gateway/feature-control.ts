@@ -91,6 +91,10 @@ function all(config:GatewayConfig, store?:ManagedMetricsStore): Row[] {
       [catalog],block ?? (hasHub&&!config.modelHub?.openaiCompatibleCatalog?'model-catalog-required':undefined)),
     ai('universal-keys','modelHub.universalKeys',hasHub?!!config.modelHub?.universalKeys:null,
       [inference],block ?? (hasHub&&!config.modelHub?.openaiCompatibleInference?'sdk-inference-required':undefined)),
+    ...(config.modelHub?.universalKeys ? [
+      ai('si-key-rpm-restart-hold','modelHub.universalKeys.restartRpmSafetyHold',
+        !!config.modelHub.universalKeys.restartRpmSafetyHold,['universal-keys'],block),
+    ] : []),
     unavailable('native-streaming',[inference]),
     ...(config.modelHub?.openai ? [
       ai('openai-responses-sse','modelHub.openaiResponsesStreaming',!!config.modelHub.openaiResponsesStreaming,

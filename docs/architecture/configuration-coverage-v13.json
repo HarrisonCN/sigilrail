@@ -3,12 +3,12 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "d20421ee5830dd7d6edf16f4beb9f4f24f3886cd069b010641a6b78c94caf845"
+    "sha256": "ce7397c25c1f4c308ee18ccf1049554eb2b989ef471731d1a4b112b8bc026042"
   },
   "summary": {
-    "schemaPropertyOccurrences": 423,
-    "uniqueSchemaPropertyPaths": 401,
-    "schemaReviewedPropertyPaths": 10,
+    "schemaPropertyOccurrences": 424,
+    "uniqueSchemaPropertyPaths": 402,
+    "schemaReviewedPropertyPaths": 11,
     "schemaUnreviewedPropertyPaths": 391,
     "schemaOtherOccurrences": 97,
     "schemaDetailGaps": 72,
@@ -436,6 +436,7 @@
     {"path":"modelHub.universalKeys.integrityKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/integrityKeyEnv","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.issuerClientIds","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/issuerClientIds","role":"property","requiredAtParent":true,"types":["array"],"default":"not-declared-here"},
     {"path":"modelHub.universalKeys.issuerClientIds[]","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/issuerClientIds/items","role":"array-item","requiredAtParent":null,"types":["string"],"default":"not-declared-here"},
+    {"path":"modelHub.universalKeys.restartRpmSafetyHold","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/restartRpmSafetyHold","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here","classification":"deployment-owned","reason":"Conservative single-writer restart wait for delegated requests, not a persisted RPM accounting ledger.","web":"read-only-feature-status","adminApi":"read-only-feature-status","apply":"deployment-restart","evidence":["src/gateway/feature-control.ts","src/gateway/model-hub.ts"]},
     {"path":"modelHub.universalKeys.storeId","module":"modelHub","schemaPointer":"/properties/modelHub/properties/universalKeys/properties/storeId","role":"property","requiredAtParent":true,"types":["string"],"default":"not-declared-here"},
     {"path":"modelHub.xai","module":"modelHub","schemaPointer":"/properties/modelHub/properties/xai","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here"},
     {"path":"modelHub.xai.apiKeyEnv","module":"modelHub","schemaPointer":"/properties/modelHub/properties/xai/properties/apiKeyEnv","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},

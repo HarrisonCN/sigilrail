@@ -21,6 +21,8 @@ import type { SdkInference, SdkInput, SdkStream } from './omnigate-inference.js'
 import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
+const siKeyRpmWindowMs=60_000;
+
 function wantsStream(request:SdkInput):request is SdkStream {
   // Only request-bound, validated SDK projections can set this flag.
   return 'stream' in request && Object.hasOwn(request,'stream') && request.stream===true;
@@ -764,6 +766,10 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     observedTokens:number|null;reportedUsageAttempts:number;unknownUsageAttempts:number};
   const keyUsage = new Map<string,KeyUsage>();
   const quoteStartedAt = Date.now(), quoteStartedMono = performance.now();
+  // Router construction follows exclusive ownership of the authenticated key store.
+  // Never transfer a previous process's monotonic ticks or infer them from wall time.
+  const rpmRecoveryUntil=quoteStartedMono+siKeyRpmWindowMs;
+  const startupRpmHold=ctx.config().modelHub?.universalKeys?.restartRpmSafetyHold===true;
   let lastQuoteWall = quoteStartedAt;
   const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
@@ -826,9 +832,15 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (grant) {
       const wall = Date.now(), mono = performance.now();
       if (wall>=grant.expiresAt || wall<grant.issuedAt) return void res.status(401).json({error:'invalid-model-api-key'});
+      // A fresh issue or rotation cannot prove that the restarted writer has
+      // inherited an empty window. Hold every SI Key, never the named caller.
+      if ((startupRpmHold||config?.universalKeys?.restartRpmSafetyHold===true)&&mono<rpmRecoveryUntil) {
+        res.set('Retry-After',String(Math.ceil((rpmRecoveryUntil-mono)/1000)));
+        return sdkHandlers!.sdkError(res,429,'model_api_key_rpm_recovery','SI Key dispatch is waiting for the local restart window');
+      }
       for (const [id,value] of keyUsage) if (value.expiresAt<=wall && value.active===0) keyUsage.delete(id);
       usage = keyUsage.get(grant.id) ?? {active:0,times:[],expiresAt:grant.expiresAt,attempts:0,lastUsedAt:null,observedTokens:null,reportedUsageAttempts:0,unknownUsageAttempts:0};
-      while (usage.times[0] !== undefined && usage.times[0]<=mono-60000) usage.times.shift();
+      while (usage.times[0] !== undefined && usage.times[0]<=mono-siKeyRpmWindowMs) usage.times.shift();
       if (usage.active>=grant.concurrency || usage.times.length>=grant.rpm) return void res.status(429).json({error:'model-api-key-capacity'});
       if (!keyUsage.has(grant.id) && keyUsage.size>=66) return void res.status(429).json({error:'model-api-key-capacity'});
     }

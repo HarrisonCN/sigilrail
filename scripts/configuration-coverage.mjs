@@ -73,6 +73,12 @@ const rules = {
     web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
     evidence:['src/gateway/feature-control.ts','src/providers/model-hub-config.ts'],
   },
+  'modelHub.universalKeys.restartRpmSafetyHold': {
+    classification:'deployment-owned',
+    reason:'Conservative single-writer restart wait for delegated requests, not a persisted RPM accounting ledger.',
+    web:'read-only-feature-status', adminApi:'read-only-feature-status', apply:'deployment-restart',
+    evidence:['src/gateway/feature-control.ts','src/gateway/model-hub.ts'],
+  },
   'runtimeTrust': {
     classification:'security-locked', reason:'Independent strict execution admission and audit evidence remain operator-provisioned.',
     scopes:'This row describes the strict-trust section switch, not each file reference.',
