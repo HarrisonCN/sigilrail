@@ -9,7 +9,7 @@
  *    `notifications/resources/updated`, `notifications/message`).
  *  - `DELETE <path>`: ends the session.
  *
- * A `tools/call` carrying `_meta.progressToken` from a client that accepts
+ * A `tools/call` or `resources/read` carrying `_meta.progressToken` from a client that accepts
  * `text/event-stream` is answered as an SSE stream as soon as the upstream
  * server reports progress: `notifications/progress` events, then the result.
  * `logging/setLevel`, `completion/complete` and `resources/subscribe` /
@@ -30,7 +30,7 @@ import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { randomUUID, createHash } from 'crypto';
 import type { McpEndpointConfig } from '../utils/types.js';
 import type { ServerRegistry } from '../registry/index.js';
-import { ERR_CANCELLED, ERR_NOT_CONNECTED, ERR_TIMEOUT, PASSTHROUGH_METHODS, type McpProxy, type PassthroughMethod, type RelayCaller } from '../proxy/index.js';
+import { ERR_CANCELLED, ERR_NOT_CONNECTED, ERR_TIMEOUT, PASSTHROUGH_METHODS, type McpProxy, type PassthroughMethod, type ProgressUpdate, type RelayCaller } from '../proxy/index.js';
 import type { MetricsCollector } from '../monitor/index.js';
 import type { RateLimitDecision } from '../auth/ratelimit.js';
 import { setRateLimitHeaders } from '../auth/ratelimit.js';
@@ -211,6 +211,14 @@ interface ReplyStream {
   send(msg: JsonRpcMessage): void;
   /** The POST response is finished (no further messages can go out on it). */
   closed(): boolean;
+}
+
+function progressReply(params: unknown, stream: ReplyStream | undefined, signal: AbortSignal) {
+  const progressToken = metaOf(params)?.progressToken;
+  if (!stream || (typeof progressToken !== 'string' && typeof progressToken !== 'number')) return undefined;
+  return (update: ProgressUpdate): void => {
+    if (!signal.aborted) stream.send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, ...update } });
+  };
 }
 
 interface ClientIdentity {
@@ -1217,7 +1225,7 @@ export class McpEndpoint {
       case 'resources/templates/list':
         return this.paginate(msg, this.templates(session.auth).map(toMcpResourceTemplate), 'resourceTemplates');
       case 'resources/read':
-        return this.readResource(session, req, res, msg, signal, single);
+        return this.readResource(session, req, res, msg, signal, single, stream);
       case 'prompts/list': {
         const index = this.promptIndex(session.auth);
         if (isFirstPage(msg)) session.promptsFingerprint = this.promptsFingerprint(session.auth);
@@ -1290,6 +1298,7 @@ export class McpEndpoint {
     label: string,
     signal: AbortSignal,
     single: boolean,
+    onProgress?: (update: ProgressUpdate) => void,
   ): Promise<JsonRpcMessage> {
     const id = msg.id as JsonRpcId;
     const limited = await this.applyRateLimit(req, res, id, single);
@@ -1309,6 +1318,7 @@ export class McpEndpoint {
       principal: clientPrincipal((req as AuthedRequest).clientId, (req as AuthedRequest).scope),
       via: 'mcp',
       signal,
+      onProgress,
       traceparent: traceparentOf(req),
       ...(correlationOf(req, msg) ? { correlationId: correlationOf(req, msg) } : {}),
     });
@@ -1324,6 +1334,7 @@ export class McpEndpoint {
     msg: JsonRpcMessage,
     signal: AbortSignal,
     single: boolean,
+    stream?: ReplyStream,
   ): Promise<JsonRpcMessage> | JsonRpcMessage {
     const params = isObject(msg.params) ? msg.params : {};
     const uri = params.uri;
@@ -1341,7 +1352,7 @@ export class McpEndpoint {
         .filter((id) => isServerInScope(scope, id) && this.deps.proxy.hasCapability(id, 'resources')),
     );
     if (!serverId) return rpcError(msg.id, { code: -32002, message: 'Resource not found', data: { uri } });
-    return this.forward(req, res, msg, serverId, 'resources/read', { uri }, 'resource', uri, signal, single);
+    return this.forward(req, res, msg, serverId, 'resources/read', { uri }, 'resource', uri, signal, single, progressReply(params, stream, signal));
   }
 
   private getPrompt(
@@ -1421,13 +1432,7 @@ export class McpEndpoint {
     }
     const tooLarge = this.argumentsTooLarge(id, args);
     if (tooLarge) return tooLarge;
-    const meta = isObject(params._meta) ? params._meta : {};
-    const progressToken = typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number' ? meta.progressToken : undefined;
-    const onProgress =
-      progressToken !== undefined && stream
-        ? (u: { progress: number; total?: number; message?: string }) =>
-            stream.send({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, ...u } })
-        : undefined;
+    const onProgress = progressReply(params, stream, signal);
 
     const tool = this.toolIndex(session.auth).byName.get(name);
     if (!tool && this.deps.chains) {

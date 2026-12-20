@@ -975,7 +975,7 @@ export class ToolInvoker {
       return denied;
     };
     const configKey = this.deps.serverKey?.(target);
-    if (ctx.kind !== 'tool') return this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey, beforeDispatch });
+    if (ctx.kind !== 'tool') return this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, configKey, beforeDispatch });
     const result = this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey, beforeDispatch });
     if (!tokenLedger || ctx.principal.kind !== 'client' || !ctx.identity?.subject || ctx.identity.subject === 'anonymous') return result;
     return result.then(r => {
