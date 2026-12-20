@@ -78,6 +78,8 @@ jobs:
                 export MCP_GATEWAY_API_KEYS="$(openssl rand -hex 24)"
               elif [ "$f" = examples/unreal-mcp-inventory/mcp-gateway.yml ]; then
                 export SIGILRAIL_UNREAL_INVENTORY_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
+              elif [ "$f" = examples/creative-mcp-inventory/mcp-gateway.yml ]; then
+                export SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
               fi
               node "$GITHUB_WORKSPACE/dist/cli.js" validate -c mcp-gateway.yml --strict
             )

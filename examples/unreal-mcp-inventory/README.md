@@ -78,6 +78,7 @@ Unreal ships separately under [Epic's terms](https://www.unrealengine.com/eula/u
 - **Unity:** [Unity's current documentation](https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli)
   replaces the older Editor assistant MCP with Unity CLI MCP Mode. Unity
   documents the CLI's [stdio connection](https://docs.unity.com/en-us/unity-cli/release-notes/2026/june).
-  Its own editor and package requirements apply; no Unity upstream was run
-  or bundled here. Version-specific community alternatives need separate
+  The [combined Unity and Unreal profile](../creative-mcp-inventory/README.md)
+  limits this path to CLI status. Its fixture tests do not qualify a live
+  Unity installation. Version-specific community alternatives need separate
   source, license and read-only testing before activation.
