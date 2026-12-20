@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { geminiModelId, ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
-import type { CompatibleChatStream } from '../providers/compatible-chat-stream.js';
+import { isDeepSeekHistoryModel, type CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
@@ -52,7 +52,7 @@ function singleUser(messages: readonly ChatMessage[]): string | undefined {
   return messages.length===1 && messages[0]!.role==='user' ? messages[0]!.content : undefined;
 }
 
-// Both transports for Gemini and Anthropic share one bounded,
+// Supported dialogue paths share one bounded,
 // ordered plain-text history. System text is caller input, not authorization.
 function nativeChatHistory(messages: readonly ChatMessage[]) {
   const system=messages[0]?.role==='system' ? messages[0].content : undefined;
@@ -110,10 +110,16 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const includeUsage=stream_options?.include_usage===true;
       const flat=singleUser(messages);
       if(flat!==undefined) return Object.freeze({provider,model,input:flat,stream:true,includeUsage});
-      if(provider!=='gemini'&&provider!=='anthropic') return undefined;
+      if(provider!=='gemini'&&provider!=='anthropic'&&provider!=='deepseek') return undefined;
       const history=nativeChatHistory(messages);
       if(!history) return undefined;
       if(provider==='anthropic') return Object.freeze({...anthropicHistory(model,history),stream:true,includeUsage});
+      if(provider==='deepseek'){
+        if(!isDeepSeekHistoryModel(model)) return undefined;
+        const input=history.system===undefined ? history.turns :
+          Object.freeze([Object.freeze({role:'system' as const,content:history.system}),...history.turns]);
+        return Object.freeze({provider,model,input,stream:true,includeUsage});
+      }
       return Object.freeze({provider,model,input:geminiHistory(history),stream:true,includeUsage});
     }
   }

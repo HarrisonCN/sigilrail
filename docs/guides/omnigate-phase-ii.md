@@ -336,7 +336,9 @@ a spending control. The same controlled SDK smoke command with
 ordered payload, streaming, an unconfirmed outcome, SI Key scope, persisted
 Token usage and revocation without vendor calls.
 
-## Single-turn DeepSeek Chat streaming (experimental)
+<a id="single-turn-deepseek-chat-streaming-experimental"></a>
+
+## DeepSeek Chat streaming (experimental)
 
 Enable `modelHub.deepseekChatStreaming: true` on an existing DeepSeek SDK
 relay and restart its local Gateway. The switch is independent of the other
@@ -350,6 +352,18 @@ and operator output cap. It forwards answer text only. Provider reasoning,
 tool data, raw errors and private metadata are never relayed or stored as
 usage; the ledger uses numeric counts only.
 
+For the exact configured `deepseek/deepseek-flash` and
+`deepseek/deepseek-v4-pro` aliases, the same switch also accepts the bounded
+plain-string Chat history: alternating `user` and `assistant` messages ending
+in `user` (up to eight user turns), an optional leading `system` message, and
+at most 8 KiB UTF-8 total. This path always sends the documented
+`thinking:{"type":"disabled"}` option so it does not depend on the
+provider's default or replay any private reasoning. A nonempty reasoning
+chunk or contradictory final reasoning count prevents a confirmed result.
+Caller-supplied thinking options, prior reasoning, tools and media are not
+accepted. The original single-message request shape is unchanged.
+Non-streaming DeepSeek still accepts flat text only.
+
 The stream must deliver one supported `stop` or `length` chunk, then the
 provider's `[DONE]` marker and clean EOF. `length` is an incomplete
 answer. A bare terminal marker, an error event or a partial response does
@@ -360,10 +374,11 @@ Use `stream_options:{"include_usage":true}` to receive a separate
 normalized Chat usage chunk. The Gateway reads only the confirmed provider
 terminal chunk and does not infer a missing terminal total. Unknown usage
 stays null; a request with an unknown outcome is not automatically
-retried. This preview does not qualify every vendor model; it does not add
-streamed history, tool execution, remote access or spending controls. The
-controlled SDK smoke above with `--deepseek-stream` tests both SDKs,
-including an unfinished stream, with no vendor calls.
+retried. This preview does not qualify every vendor model or enable tool
+execution, remote access or spending controls. Run the controlled SDK smoke
+with `--deepseek-dialogue-stream` (or `--deepseek-stream` for one turn).
+It verifies both SDKs, the exact outbound payload and an unfinished
+stream, without vendor calls.
 
 ## Single-turn Kimi Chat streaming (experimental)
 
@@ -482,7 +497,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
-| DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
+| DeepSeek Chat stream | Opt-in answer text; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |
 | Z.ai Chat stream | Opt-in single-turn general API preview; controlled SI Key, SDK, usage and cancellation tests |
