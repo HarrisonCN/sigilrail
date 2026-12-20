@@ -36,6 +36,7 @@ import { readSseStream } from './sse-parser.js';
 // envelope. This transport limit also applies when that policy is not enabled.
 const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
+const MAX_STANDALONE_RETRY_HINT_MS = 60_000;
 let responseReaders: Promise<typeof import('./bounded-json.js')> | undefined;
 const loadResponseReaders = () => responseReaders ??= import('./bounded-json.js');
 
@@ -57,6 +58,8 @@ export class StreamableHttpChannel implements UpstreamChannel {
   /** 13.6.0: standalone GET stream (unsolicited server messages). */
   private getStream?: AbortController;
   private lastEventId?: string;
+  private getRetryHintMs = 0;
+  private getRetryTimer?: ReturnType<typeof setTimeout>;
   /** Open POST requests, keyed by JSON-RPC request id when they carry one. */
   private readonly inflight = new Map<JsonRpcId | symbol, AbortController>();
 
@@ -193,14 +196,21 @@ export class StreamableHttpChannel implements UpstreamChannel {
 
   /** 13.6.0: open (or re-open after a drop) the standalone GET stream. Never throws. */
   private openGetStream(attempt: number): void {
-    if (this.closed || this.loss || this.getStream) return;
+    if (this.closed || this.loss || this.getStream || this.getRetryTimer) return;
     const abort = new AbortController();
     this.getStream = abort;
     const retry = () => {
       if (this.getStream === abort) this.getStream = undefined;
       if (this.closed || this.loss || abort.signal.aborted || attempt >= 5) return;
-      const t = setTimeout(() => this.openGetStream(attempt + 1), Math.min(5000, 250 * 2 ** attempt));
-      t.unref?.();
+      // Honor upstream pacing without arming an unbounded timer or retrying
+      // earlier than requested. The POST / tool dispatch path is unaffected.
+      if (this.getRetryHintMs > MAX_STANDALONE_RETRY_HINT_MS) return;
+      const delay = Math.max(this.getRetryHintMs, Math.min(5000, 250 * 2 ** attempt));
+      this.getRetryTimer = setTimeout(() => {
+        this.getRetryTimer = undefined;
+        this.openGetStream(attempt + 1);
+      }, delay);
+      this.getRetryTimer.unref?.();
     };
     void (async () => {
       let res: Response;
@@ -225,9 +235,11 @@ export class StreamableHttpChannel implements UpstreamChannel {
       }
       try {
         await readSseStream(res.body, (ev) => {
-          if (ev.id !== undefined) this.lastEventId = ev.id;
           attempt = 0;
           if ((ev.event === undefined || ev.event === 'message') && ev.data) this.deliver(ev.data);
+        }, {
+          onLastEventId: (id) => { this.lastEventId = id; },
+          onRetry: (ms) => { this.getRetryHintMs = ms; },
         });
       } catch (err) {
         if (!abort.signal.aborted) logger.debug(`[${this.config.id}] GET stream error: ${errMessage(err)}`);
@@ -256,6 +268,8 @@ export class StreamableHttpChannel implements UpstreamChannel {
   }
 
   private abortAll(): void {
+    clearTimeout(this.getRetryTimer);
+    this.getRetryTimer = undefined;
     this.getStream?.abort();
     this.getStream = undefined;
     for (const c of this.inflight.values()) c.abort();

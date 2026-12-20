@@ -91,7 +91,13 @@ function closeHttp(http: HttpServer): Promise<void> {
 
 // ─── Streamable HTTP ──────────────────────────────────────────────────────────
 
-export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions; buildServer?: () => McpServer; enableJsonResponse?: boolean } = {}): Promise<RemoteServer> {
+export async function startStreamableHttpServer(opts: {
+  requireHeader?: [string, string];
+  tls?: TlsOptions;
+  buildServer?: () => McpServer;
+  enableJsonResponse?: boolean;
+  onGet?: (req: express.Request, res: express.Response) => Promise<void> | void;
+} = {}): Promise<RemoteServer> {
   const app = express();
   app.use(express.json());
   const transports = new Map<string, StreamableHTTPServerTransport>();
@@ -111,7 +117,8 @@ export async function startStreamableHttpServer(opts: { requireHeader?: [string,
         res.status(404).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null });
         return;
       }
-      await t.handleRequest(req, res, req.body);
+      if (req.method === 'GET' && opts.onGet) await opts.onGet(req, res);
+      else await t.handleRequest(req, res, req.body);
       return;
     }
     // New session: must be initialize

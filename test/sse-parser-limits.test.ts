@@ -120,3 +120,22 @@ describe('readSseStream cleanup', () => {
     expect(body.locked).toBe(false);
   });
 });
+
+it('reports control-only cursors and retry hints without delivering data events', async () => {
+  const receive = vi.fn();
+  const ids = vi.fn();
+  const retry = vi.fn();
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of ['id: shot-1\r', '\nret', 'ry: 750\r\n\r', '\n', 'id:\nretry: -9\n\n', 'id: uncommitted\n']) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  await readSseStream(stream, receive, { onLastEventId: ids, onRetry: retry });
+  expect(receive).not.toHaveBeenCalled();
+  expect(ids.mock.calls).toEqual([['shot-1'], ['']]);
+  expect(retry).toHaveBeenCalledExactlyOnceWith(750);
+});

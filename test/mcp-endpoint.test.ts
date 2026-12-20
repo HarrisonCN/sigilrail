@@ -149,6 +149,67 @@ describe('/mcp with the official SDK client', () => {
     expect((await client.listResources()).resources).toEqual([]);
   });
 
+  it('resumes an upstream SSE GET from a control-only frame without replaying a media tool POST', async () => {
+    const resume = Promise.withResolvers<void>();
+    let editor: McpServer;
+    let calls = 0;
+    let firstClose = 0;
+    const gets: Array<{ time: number; token?: string }> = [];
+    const media = [
+      { type: 'text' as const, text: '画布 · Größenübersicht 🎨\n'.repeat(16_384) },
+      { type: 'image' as const, mimeType: 'image/png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDagAAAAASUVORK5CYII=' },
+    ];
+    const remote = await startStreamableHttpServer({
+      buildServer: () => {
+        editor = new McpServer({ name: 'creative-sse-fixture', version: '1' });
+        editor.registerTool('preview', { description: 'Read-only synthetic layout preview' }, async () => {
+          calls++;
+          return { content: media };
+        });
+        return editor;
+      },
+      onGet: async (req, res) => {
+        gets.push({ time: performance.now(), token: req.get('Last-Event-ID') });
+        res.setHeader('content-type', 'text/event-stream');
+        res.flushHeaders();
+        if (gets.length === 1) {
+          await resume.promise;
+          firstClose = performance.now();
+          res.end('id: scene-12\nretry: 600\n\n');
+          return;
+        }
+        editor.registerTool('inventory', { description: 'Read-only synthetic inventory' },
+          async () => ({ content: [{ type: 'text', text: 'inventory' }] }));
+        res.write('id: scene-13\ndata: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
+      },
+    });
+    remotes.push(remote);
+    try {
+      const url = await start({
+        ...base,
+        auth: { strategy: 'api-key', apiKeys: [{ key: 'preview-reader', servers: ['editor'], tools: ['editor/preview', 'editor/inventory'] }] },
+        mcp: { toolNaming: 'prefix' },
+        servers: [{ id: 'editor', name: 'Editor fixture', transport: 'streamable-http', url: remote.url, toolsOnly: true }],
+      });
+      const { client } = await sdkClient(url, { authorization: 'Bearer preview-reader' });
+      let changed = 0;
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });
+      expect((await client.listTools()).tools.map(t => t.name)).toEqual(['editor__preview']);
+      await waitFor(() => gets.length === 1 && (gw!.getMcpEndpoint()!.getSessions()[0]?.streams ?? 0) > 0);
+      const result = await client.callTool({ name: 'editor__preview', arguments: {} });
+      expect(result.content).toEqual(media);
+      resume.resolve();
+      await waitFor(() => changed > 0);
+      expect(gets).toHaveLength(2);
+      expect(gets[0]?.token).toBeUndefined();
+      expect(gets[1]?.token).toBe('scene-12');
+      expect(gets[1]!.time - firstClose).toBeGreaterThanOrEqual(575);
+      expect((await client.listTools()).tools.map(t => t.name)).toEqual(['editor__inventory', 'editor__preview']);
+      expect(calls).toBe(1);
+    } finally { resume.resolve(); }
+  });
+
   it('sends notifications/tools/list_changed when an upstream tool list changes', async () => {
     // (the SSE upstream delivers unsolicited list_changed; see streamable-http channel notes)
     const sse = await startSseServer();
