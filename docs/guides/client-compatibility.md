@@ -75,7 +75,11 @@ or the optional [multimodal content policy](multimodal.md).
 - Upstream Streamable HTTP servers: the gateway opens their standalone `GET` stream after `notifications/initialized`
   (13.6.0), so `tools/list_changed`, `resources/updated` and log messages they send without a related request reach
   downstream clients. A server that answers `405` simply has no such stream; a dropped stream is re-opened with
-  `Last-Event-ID` (up to 5 attempts, reset after each event).
+  `Last-Event-ID` (up to 5 attempts, reset after each event). A standalone frame
+  with only an event ID also sets the resume position once its blank line arrives.
+  An upstream `retry` hint can delay a reconnect beyond the local backoff, up to 60
+  seconds. A larger hint stops automatic reconnect rather than reconnecting early.
+  This resumes only the upstream GET stream; no tool POST is repeated.
 - Downstream `GET` streams keep a per-session event buffer (`mcp.eventBufferSize`, default 256) for `Last-Event-ID`
   replay.
 - `notifications/cancelled` from a client aborts the upstream call; a client-side timeout leaves the session usable.

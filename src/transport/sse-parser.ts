@@ -14,6 +14,13 @@ export interface SseEvent {
   id?: string;
 }
 
+interface SseControls {
+  /** Committed by a blank line, even when the frame has no data. */
+  onLastEventId?: (id: string) => void;
+  /** Decimal SSE reconnection hint in milliseconds, independent of data frames. */
+  onRetry?: (ms: number) => void;
+}
+
 export class SseParser {
   private buffer = '';
   private eventType = '';
@@ -26,6 +33,7 @@ export class SseParser {
     private readonly onEvent: (event: SseEvent) => void,
     // Bound both a complete / partial line and the joined data of one event, in UTF-16 code units.
     private readonly maxBufferChars = 16 * 1024 * 1024,
+    private readonly controls?: SseControls,
   ) {}
 
   push(chunk: string): void {
@@ -91,12 +99,16 @@ export class SseParser {
       case 'id':
         if (!value.includes('\0')) this.lastId = value;
         break;
+      case 'retry':
+        if (this.controls?.onRetry && /^[0-9]+$/.test(value)) this.controls.onRetry(Number(value));
+        break;
       default:
-        break; // "retry" and unknown fields are ignored
+        break;
     }
   }
 
   private dispatch(): void {
+    if (this.lastId !== undefined) this.controls?.onLastEventId?.(this.lastId);
     if (this.dataLines.length === 0) {
       this.eventType = '';
       return;
@@ -114,8 +126,9 @@ export class SseParser {
 export async function readSseStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: SseEvent) => void,
+  controls?: SseControls,
 ): Promise<void> {
-  const parser = new SseParser(onEvent);
+  const parser = new SseParser(onEvent, undefined, controls);
   const decoder = new TextDecoder();
   const reader = body.getReader();
   try {
