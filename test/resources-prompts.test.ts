@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   ResourceListChangedNotificationSchema,
   PromptListChangedNotificationSchema,
@@ -127,9 +128,11 @@ describe('resources & prompts on the REST API', () => {
 });
 
 describe('resources & prompts on /mcp', () => {
-  async function sdk(url: string) {
+  async function sdk(url: string, key?: string) {
     const c = new Client({ name: 't', version: '1' });
-    await c.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`)));
+    await c.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), key ? {
+      requestInit: { headers: { authorization: `Bearer ${key}` } },
+    } : {}));
     clients.push(c);
     return c;
   }
@@ -150,6 +153,125 @@ describe('resources & prompts on /mcp', () => {
     expect((got.messages[0]!.content as any).text).toBe('Hello, Bo!');
     await expect(c.getPrompt({ name: 'greet', arguments: { name: 'x' } })).rejects.toThrow(/Unknown prompt/);
     await expect(c.readResource({ uri: 'nope://1' })).rejects.toThrow(/Resource not found/);
+  });
+
+  it('reports per-read progress for an authorized resource link and cancels without another read', async () => {
+    const preview = 'scene://synthetic/preview';
+    const slow = 'scene://synthetic/slow';
+    const contents = '合成场景 · Layout 🎨';
+    const reads: Array<{ uri: string; token?: string | number }> = [];
+    const cancelled = Promise.withResolvers<void>();
+    const remote = await startStreamableHttpServer({
+      buildServer: () => {
+        const fixture = new McpServer({ name: 'scene-fixture', version: '1' });
+        fixture.registerTool('reference', { description: 'Read-only synthetic scene link' }, async () => ({
+          content: [{ type: 'resource_link', name: 'Preview', uri: preview, mimeType: 'text/plain' }],
+        }));
+        for (const [name, uri] of [['preview', preview], ['slow', slow]] as const) {
+          fixture.registerResource(name, uri, { mimeType: 'text/plain' }, async (resource, extra) => {
+            const progressToken = extra._meta?.progressToken;
+            reads.push({ uri, token: progressToken });
+            const end = Promise.withResolvers<void>();
+            if (uri === slow) extra.signal.addEventListener('abort', () => {
+              cancelled.resolve();
+              end.resolve();
+            }, { once: true });
+            if (progressToken !== undefined) {
+              await extra.sendNotification({ method: 'notifications/progress', params: {
+                progressToken, progress: 0.25, total: 1, message: name,
+              } });
+            }
+            if (uri === slow) await end.promise;
+            return { contents: [{ uri: resource.href, text: contents, mimeType: 'text/plain' }] };
+          });
+        }
+        return fixture;
+      },
+    });
+    remotes.push(remote);
+    gw = new Gateway({
+      port: 0, host: '127.0.0.1', logLevel: 'error',
+      monitor: { requestLog: false }, mcp: { toolNaming: 'prefix' },
+      auth: { strategy: 'api-key', apiKeys: [
+        { key: 'preview-reader', servers: ['editor'], tools: ['editor/reference'] },
+        { key: 'other-reader', servers: [] },
+      ] },
+      servers: [{ id: 'editor', name: 'Editor fixture', transport: 'streamable-http', url: remote.url, timeout: 5000 }],
+    });
+    await gw.start();
+    const url = `http://127.0.0.1:${gw.address()!.port}`;
+    const reader = await sdk(url, 'preview-reader');
+    const other = await sdk(url, 'other-reader');
+    const found = await reader.callTool({ name: 'editor__reference', arguments: {} });
+    const [link] = found.content as Array<{ type: string; uri: string }>;
+    expect(link).toMatchObject({ type: 'resource_link', uri: preview });
+    const updates: Array<{ progress: number; total?: number; message?: string }> = [];
+    await expect(reader.readResource({ uri: link!.uri }, { onprogress: p => { updates.push(p); } }))
+      .resolves.toMatchObject({ contents: [{ uri: preview, text: contents }] });
+    expect(updates).toEqual([{ progress: 0.25, total: 1, message: 'preview' }]);
+    expect(reads).toEqual([{ uri: preview, token: expect.stringMatching(/^mcp-gateway-/) }]);
+
+    let deniedUpdates = 0;
+    await expect(other.readResource({ uri: link!.uri }, { onprogress: () => { deniedUpdates++; } }))
+      .rejects.toThrow(/Resource not found/);
+    expect(deniedUpdates).toBe(0);
+    expect(reads).toHaveLength(1);
+    // Keep the existing opt-in: a client that does not request progress does not
+    // cause a progress token to be allocated upstream.
+    await reader.readResource({ uri: preview });
+    expect(reads[1]).toEqual({ uri: preview, token: undefined });
+
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = reader.readResource({ uri: slow }, {
+      signal: controller.signal, onprogress: () => { started.resolve(); },
+    });
+    try {
+      await Promise.race([started.promise, pending]);
+      expect(reads[2]).toMatchObject({ uri: slow, token: expect.stringMatching(/^mcp-gateway-/) });
+      expect(reads[2]?.token).not.toBe(reads[0]?.token);
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+      const observed = await Promise.race([
+        cancelled.promise.then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1500).unref()),
+      ]);
+      expect(observed).toBe(true);
+      await reader.ping();
+      expect(reads).toHaveLength(3);
+    } finally { controller.abort(); }
+
+    // The stateless revision uses the same scoped reader and keeps the
+    // caller's string progress token on the downstream wire.
+    const version = '2026-07-28';
+    const modern = await fetch(url + '/mcp', {
+      method: 'POST',
+      headers: {
+        ...H, authorization: 'Bearer preview-reader', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': version, 'mcp-method': 'resources/read', 'mcp-name': preview,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'resources/read', id: 31, params: { uri: preview, _meta: {
+        'io.modelcontextprotocol/protocolVersion': version,
+        'io.modelcontextprotocol/clientInfo': { name: 'read-progress-check', version: '1' },
+        'io.modelcontextprotocol/clientCapabilities': {},
+        progressToken: 'layout-progress',
+      } } }),
+    });
+    expect(modern.status).toBe(200);
+    expect(modern.headers.get('content-type')).toContain('text/event-stream');
+    expect(modern.headers.get('mcp-session-id')).toBeNull();
+    const packets = (await modern.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(packets).toEqual([
+      { jsonrpc: '2.0', method: 'notifications/progress', params: {
+        progressToken: 'layout-progress', progress: 0.25, total: 1, message: 'preview',
+      } },
+      expect.objectContaining({ id: 31, result: expect.objectContaining({
+        resultType: 'complete', contents: [{ uri: preview, mimeType: 'text/plain', text: contents }],
+      }) }),
+    ]);
+    expect(reads).toHaveLength(4);
+    expect(reads[3]).toMatchObject({ uri: preview, token: expect.stringMatching(/^mcp-gateway-/) });
+    expect(reads[3]?.token).not.toBe('layout-progress');
   });
 
   it('sends resources / prompts list_changed when an upstream changes', async () => {

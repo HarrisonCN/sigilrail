@@ -628,10 +628,12 @@ replay of each change. An unchanged view, including changes outside the client's
 scope, does not trigger a new notification. If the session has expired, open a
 new session and list tools again.
 
-**Progress.** A `tools/call` whose `params._meta.progressToken` is set, sent alone (not in a batch) by a client
-that accepts `text/event-stream`, is forwarded with a gateway-generated token; upstream
-`notifications/progress` are translated back to the client's token and the response switches to an SSE stream
-(progress events, then the result). Without progress the answer stays `application/json`.
+**Progress.** A `tools/call` or `resources/read` with `params._meta.progressToken`,
+sent alone (not in a batch) by a client accepting `text/event-stream`, is forwarded
+with a gateway-generated token. Upstream `notifications/progress` are translated
+back to the client's token and followed by the result on the same SSE stream.
+Without progress the answer stays `application/json`. Resource reads still use
+the existing URI routing and authorization; a progress token never grants access.
 
 **Tool names.** `toolNaming: auto` keeps names unless two (visible) servers share one; then each copy is
 `<serverId>__<tool>`. `prefix` always prefixes. In `auto` mode the prefixed alias is also accepted.
