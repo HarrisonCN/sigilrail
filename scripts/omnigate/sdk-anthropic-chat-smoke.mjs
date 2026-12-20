@@ -13,9 +13,10 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--gemini-dialogue|--deepseek-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
-const streaming=mode!==undefined&&mode!=='--gemini-dialogue', gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue', deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--gemini-dialogue|--gemini-dialogue-stream|--deepseek-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
+const geminiDialogueStream=mode==='--gemini-dialogue-stream';
+const streaming=mode!==undefined&&mode!=='--gemini-dialogue', gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue'||geminiDialogueStream, deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
 const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
 const providerModel=zai?'fixture-glm':qwen?'fixture-qwen':moonshot?'fixture-kimi':deepseek?'fixture-deepseek':gemini?'fixture-gemini':'fixture-claude';
 const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
@@ -32,7 +33,7 @@ const fixed=zai?'https://api.z.ai/api/paas/v4/chat/completions'
     :'https://api.anthropic.com/v1/messages';
 const upstream=new Map([[fixed,'/'+provider],['https://api.openai.com/v1/responses','/openai']]);
 const turns=[{role:'user',content:' One colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
-const messages=system=>streaming?[{role:'user',content:system}]:[{role:'system',content:system},...turns];
+const messages=system=>streaming&&!geminiDialogueStream?[{role:'user',content:system}]:[{role:'system',content:system},...turns];
 const requests=[];
 const server=createServer(async(req,res)=>{
   let raw='';
@@ -69,7 +70,7 @@ const server=createServer(async(req,res)=>{
     const frame=(candidate,usageMetadata)=>'data: '+JSON.stringify({...common,candidates:[candidate],usageMetadata})+'\n\n';
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.write(frame({content:{role:'model',parts:[{text:generatedText}]}},{totalTokenCount:30}));
-    if(body.contents?.[0]?.parts?.[0]?.text==='unknown fixture')return res.end();
+    if((body.systemInstruction?.parts?.[0]?.text ?? body.contents?.[0]?.parts?.[0]?.text)==='unknown fixture')return res.end();
     return res.end(frame({index:0,finishReason:'STOP'},{promptTokenCount:7,candidatesTokenCount:2,
       thoughtsTokenCount:1,cachedContentTokenCount:2,totalTokenCount:10}));
   }
@@ -159,7 +160,8 @@ try {
     'turns=[{"role":"user","content":" One colour. "},{"role":"assistant","content":"Teal."},{"role":"user","content":"它的色值？"}]',
     'stream=os.environ["SDK_STREAM"]=="1"',
     'def chat(model,messages):\n if not stream or not model.startswith(provider+"/"): return c.chat.completions.create(model=model,messages=messages)\n events=list(c.chat.completions.create(model=model,messages=messages,stream=True,stream_options={"include_usage":True}))\n assert any(e.choices and e.choices[0].finish_reason=="stop" for e in events)\n from types import SimpleNamespace as N\n text="".join(e.choices[0].delta.content or "" for e in events if e.choices)\n return N(model=events[0].model,choices=[N(message=N(content=text))],usage=events[-1].usage)',
-    'def history(system): return [{"role":"user","content":system}] if stream else [{"role":"system","content":system},*turns]',
+    'use_history=os.environ["SDK_HISTORY"]=="1"',
+    'def history(system): return [{"role":"user","content":system}] if stream and not use_history else [{"role":"system","content":system},*turns]',
     'def refusal(model, messages, status, code):\n try: chat(model,messages)\n except openai.APIError as failure:\n  assert failure.code==code\n  assert getattr(failure,"status_code",None)==(None if stream and status==502 else status)\n else: raise AssertionError("Expected refusal")',
     'assert sorted(row.id for row in c.models.list().data)==sorted([a,o])',
     'refusal(provider+"/not-granted",history("not authorized"),404,"model_not_found")',
@@ -168,7 +170,7 @@ try {
     'assert chat(o,[turns[0]]).choices[0].message.content=="OpenAI fixture"',
     'refusal(a,history("unknown fixture"),502,"provider_outcome_unknown")',
     'print("OpenAI Python SDK",openai.__version__)',
-  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey,SDK_STREAM:streaming?'1':'0',
+  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey,SDK_STREAM:streaming?'1':'0',SDK_HISTORY:geminiDialogueStream?'1':'0',
     SDK_MODEL:allowed[0],SDK_PROVIDER:provider,SDK_OUTPUT:generatedText},
     stdio:'inherit',timeout:30000});
   await new Promise((ok,fail)=>{py.on('error',fail);py.on('exit',code=>code===0?ok():fail(Error('Python SDK failed: '+code)));});
@@ -178,7 +180,7 @@ try {
       [moonshot?'max_completion_tokens':'max_tokens']:1024,stream:true,
       ...(zai?{}:{stream_options:{include_usage:true}})}}
     :gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
-    version:undefined,body:{...(streaming?{contents:[{role:'user',parts:[{text:system}]}]}:{
+    version:undefined,body:{...(streaming&&!geminiDialogueStream?{contents:[{role:'user',parts:[{text:system}]}]}:{
       contents:turns.map(turn=>({role:turn.role==='assistant'?'model':'user',parts:[{text:turn.content}]})),
       systemInstruction:{parts:[{text:system}]},
     }),generationConfig:{maxOutputTokens:1024,candidateCount:1}}}
@@ -210,7 +212,7 @@ try {
   for(const hidden of [...Object.values(keys),grant.apiKey,...turns.map(t=>t.content),generatedText,privateReasoning,'Reply briefly.']){
     assert(!JSON.stringify(events).includes(hidden));
   }
-  console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(streaming?'stream':'dialogue')+
+  console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(geminiDialogueStream?'dialogue stream':streaming?'stream':'dialogue')+
     '/OpenAI text), six durable observations, two null-use unknowns, no retry; scope, RPM and post-restart revocation refused.');
 } finally {
   globalThis.fetch=nativeFetch;

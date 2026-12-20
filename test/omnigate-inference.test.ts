@@ -383,7 +383,9 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
   expect(sdkInput('chat',{model,messages:bytes})).toBeDefined();
   expect(sdkInput('chat',{model,messages:[bytes[0],{...bytes[1],content:bytes[1]!.content+'a'}]})).toBeUndefined();
   expect(sdkInput('chat',{model:'gemini/not:an-id',messages:history})).toBeUndefined();
-  expect(sdkInput('chat',{model,messages:history,stream:true},true)).toBeUndefined();
+  const streaming=sdkInput('chat',{model,messages:history,stream:true,stream_options:{include_usage:true}},true);
+  expect(streaming).toEqual({...projected,stream:true,includeUsage:true});
+  expect(deepFrozen(streaming)).toBe(true);
 
   const checked=Response.json({modelVersion:'fixture-revision',candidates:[{finishReason:'STOP',content:{parts:[
     {text:'answer '+credential},{text:'not for client',thought:true},
@@ -394,7 +396,7 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
   const env='SIGILRAIL_PROVIDER_OMNIGATE_GEMINI';
   vi.stubEnv(env,credential);
   const url=await start({modelHub:{...hub,gemini:{apiKeyEnv:env,models:['fixture-gemini'],clientIds:['key:inference'],maxOutputTokens:64},
-    geminiChatStreaming:true}});
+  }}); // Streaming remains opt-in, independently of compatible Chat.
   const body={model,messages:history};
   for(const candidate of [ {...body,messages:history.slice(0,-1)}, {...body,messages:[...history,system]},
     {...body,messages:[{role:'user',content:[{type:'text',text:'not a plain string'}]}]}, {...body,stream:true},
