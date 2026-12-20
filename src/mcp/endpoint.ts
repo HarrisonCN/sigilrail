@@ -1217,17 +1217,17 @@ export class McpEndpoint {
         return this.listTools(session, msg);
       case 'tools/call':
         return this.callTool(session, req, res, msg, signal, single, stream);
-      case 'resources/list': {
-        const list = this.resources(session.auth);
-        if (isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
+      case 'resources/list':
+      case 'resources/templates/list': {
+        const list = msg.method === 'resources/list' ? this.resources(session.auth) : undefined;
+        if (list && isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
         const { listResourcePage } = await import('./tool-cursor.js');
         return { jsonrpc: '2.0', id, ...listResourcePage(
-          isObject(msg.params) ? msg.params.cursor : undefined, list.map(toMcpResource),
-          session.clientId, session.protocolVersion, this.cfg.pageSize,
+          isObject(msg.params) ? msg.params.cursor : undefined,
+          list ? list.map(toMcpResource) : this.templates(session.auth).map(toMcpResourceTemplate),
+          session.clientId, session.protocolVersion, this.cfg.pageSize, list ? 'resources' : 'resourceTemplates',
         ) };
       }
-      case 'resources/templates/list':
-        return this.paginate(msg, this.templates(session.auth).map(toMcpResourceTemplate), 'resourceTemplates');
       case 'resources/read':
         return this.readResource(session, req, res, msg, signal, single, stream);
       case 'prompts/list': {
