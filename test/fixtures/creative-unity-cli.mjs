@@ -6,7 +6,8 @@ if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['mcp', '--tools', 
   throw new Error('Fixture requires the exact status-only Unity CLI arguments');
 }
 const privacy = ['DO_NOT_TRACK', 'UNITY_NO_CLI_INVOKED_TELEMETRY', 'UNITY_NO_CRASH_REPORT', 'UNITY_NO_UPDATE_CHECK'];
-if (privacy.some(name => process.env[name] !== '1') || process.env.SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST !== undefined) {
+if (privacy.some(name => process.env[name] !== '1') || process.env.SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST !== undefined ||
+    process.env.SIGILRAIL_CREATIVE_LOCAL_ENGINES_KEY_DIGEST !== undefined) {
   throw new Error('Unexpected stdio environment');
 }
 
