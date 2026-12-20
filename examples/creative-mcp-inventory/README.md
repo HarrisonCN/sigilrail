@@ -79,3 +79,7 @@ instead to add bounded Blender object counts under a different credential.
 
 Use the [opt-in Godot profile](../creative-mcp-with-godot/README.md) instead
 to check an installed Godot version under a separate credential.
+
+Use the [combined local engine profile](../creative-mcp-with-local-engines/README.md)
+when the same local AI client needs both Blender scene counts and the Godot version
+alongside Unity and Unreal. The original two-editor credential keeps its original scope.
