@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -57,12 +57,12 @@ it.skipIf(process.platform==='win32')('checks an operator file without a databas
     const accepted=run(raw);
     expect(accepted.status).toBe(0);
     expect(accepted.stderr).toBe('');
-    expect(existsSync(budget)).toBe(false);
+    expect(readdirSync(dir)).toEqual(['gateway.json']);
     expect(JSON.parse(accepted.stdout)).toMatchObject({scope:'configuration-only',ledgerChecked:false,providerContacted:false,
       ok:true,status:'fits-empty-configured-caps',upperBound:{usd:exact,tokens},blockedBy:[]});
     const quote=raw.openaiTextAttemptQuote;
     // Provision only a synthetic sentinel file. The command must neither open nor replace it.
-    writeFileSync(budget,'untouched fixture',{mode:0o600});
+    writeFileSync(budget,'untouched fixture',{mode:0o600,flag:'wx'});
     const denied=run({...raw,openaiTextAttemptQuote:{...quote,maximumUsd:tooLow,
       lifetimeReservation:{...quote.lifetimeReservation,maximumUsd:tooLow,
         maximumReservedTokens:tokens-1,maximumReservedTokensPerMinute:tokens-1}}});
