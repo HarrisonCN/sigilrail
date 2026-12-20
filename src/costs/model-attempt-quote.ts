@@ -4,6 +4,7 @@ import type { TextBudgetTerms } from './model-budget.js';
 
 // This first policy deliberately does not follow a moving model alias.
 export const QUOTED_OPENAI_TEXT_MODEL = 'gpt-5.4-mini-2026-03-17';
+export const MODEL_HUB_DEFAULT_OUTPUT_TOKENS = 1024;
 const inputCeiling = 400_000; // entire documented context window, not a local token estimate
 const outputCeiling = 128_000;
 const maxAgeMs = 7 * 24 * 60 * 60_000;
@@ -47,10 +48,14 @@ export function openAiTextBudgetTerms(terms: OpenAiTextAttemptQuoteTerms, maxOut
     ceiling:valid ? {inputTokens:inputCeiling,outputTokens:maxOutputTokens} : null };
 }
 
+export function quoteOpenAiTextAttempt(terms:OpenAiTextAttemptQuoteTerms,maxOutputTokens:number,now:number) {
+  const {price,ceiling}=openAiTextBudgetTerms(terms,maxOutputTokens);
+  return price && ceiling ? quoteTextPrice(price,target,ceiling,now) : null;
+}
+
 export function admitOpenAiTextAttempt(terms: OpenAiTextAttemptQuoteTerms, maxOutputTokens: number, now: number):
   'approved' | 'over-limit' | 'unavailable' {
-  const {price,ceiling} = openAiTextBudgetTerms(terms,maxOutputTokens);
-  const quote = price && ceiling ? quoteTextPrice(price,target,ceiling,now) : null;
+  const quote=quoteOpenAiTextAttempt(terms,maxOutputTokens,now);
   if (!quote) return 'unavailable';
   try {
     return quote.maximum > parseModelMoney(terms.maximumUsd) ? 'over-limit' : 'approved';

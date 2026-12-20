@@ -18,7 +18,7 @@ import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/unive
 import { blocksNativeWindowsStorage, requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference, SdkInput, SdkStream } from './omnigate-inference.js';
-import { admitOpenAiTextAttempt, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
+import { admitOpenAiTextAttempt, MODEL_HUB_DEFAULT_OUTPUT_TOKENS, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
 const siKeyRpmWindowMs=60_000;
@@ -831,7 +831,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const grant = delegated.get(req);
-    const maxOutputTokens = current.maxOutputTokens ?? 1024;
+    const maxOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
     const terms = config?.openaiTextAttemptQuote;
     if (terms) {
       // The opt-in covers this Hub, not just one route callers could bypass.
