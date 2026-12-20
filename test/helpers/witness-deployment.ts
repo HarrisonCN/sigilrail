@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hybridKeygen } from '../../src/security/pq.js';
@@ -16,15 +16,37 @@ export async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>(resolve => { child.once('exit', () => resolve()); child.kill('SIGKILL'); });
 }
-export async function port() {
-  const net = createServer();
-  return new Promise<number>((resolve, reject) => {
-    net.once('error', reject);
-    net.listen(0, '127.0.0.1', () => {
-      const p = net.address();
-      if (p && typeof p !== 'string') net.close(() => resolve(p.port));
+function bindLoopback(server: Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      const address = server.address();
+      if (!address || typeof address === 'string') reject(new Error('Missing fixture loopback address'));
+      else resolve(address.port);
     });
   });
+}
+function releaseLoopback(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!server.listening) resolve();
+    else server.close(err => err ? reject(err) : resolve());
+  });
+}
+export async function port() {
+  const server = createServer();
+  try { return await bindLoopback(server); }
+  finally { await releaseLoopback(server); }
+}
+export async function distinctLoopbackPorts(): Promise<[number, number]> {
+  const first = createServer(), second = createServer();
+  try {
+    // Keep the first socket bound until the second gets a port. Consecutive
+    // bind-and-close calls can return the same port, even inside one fixture.
+    const a = await bindLoopback(first);
+    const b = await bindLoopback(second);
+    return [a, b];
+  } finally { await Promise.all([releaseLoopback(first), releaseLoopback(second)]); }
 }
 export function localCert(dir: string) {
   const certFile = join(dir, 'tls.crt'), keyFile = join(dir, 'tls.key');
@@ -40,7 +62,7 @@ export async function deployment() {
   const authority = directory('authority'), witness = directory('witness'), anchor = directory('anchor'), admin = directory('admin');
   const ac = join(authority, 'config'), wc = join(witness, 'config'), pinFile = join(admin, 'pin');
   const ats = localCert(authority), wts = localCert(witness);
-  const aPort = await port(), wPort = await port();
+  const [aPort, wPort] = await distinctLoopbackPorts();
   const signingKeyFile = join(authority, 'authority.pem');
   const ed = generateKeyPairSync('ed25519'), wk = hybridKeygen('ml-dsa-65', 'native');
   writeFileSync(signingKeyFile, ed.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
