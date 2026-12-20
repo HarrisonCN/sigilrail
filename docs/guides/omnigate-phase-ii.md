@@ -427,8 +427,11 @@ finish reasons are not translated into success. Only answer text is relayed.
 
 For `qwen/qwen-plus` and `qwen/qwen-plus-2025-12-01` only, the same switch
 also accepts alternating plain-string `user` and `assistant` history ending
-in `user`, up to eight user turns and an optional first `system` within the
-8 KiB UTF-8 total cap. This uses the documented non-thinking option
+in `user`, with an optional first `system`. No separate turn count or 8 KiB
+history-text cap applies to these Qwen dialogues. The full uncompressed JSON
+body (including roles, syntax and escapes) still must fit within 16 KiB or
+the operator's lower `security.maxBodyBytes` limit. Provider context limits
+still apply. This uses the documented non-thinking option
 `enable_thinking:false` on the same legacy Singapore DashScope endpoint.
 The Gateway rejects prior reasoning content, client thinking overrides,
 nonempty upstream reasoning chunks and contradictory reasoning counts

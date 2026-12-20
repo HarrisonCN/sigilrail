@@ -36,7 +36,12 @@ const fixed=zai?'https://api.z.ai/api/paas/v4/chat/completions'
     :'https://api.anthropic.com/v1/messages';
 const upstream=new Map([[fixed,'/'+provider],['https://api.openai.com/v1/responses','/openai']]);
 const turns=[{role:'user',content:' One colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
-const messages=system=>streaming&&!dialogueStream?[{role:'user',content:system}]:[{role:'system',content:system},...turns];
+const qwenHistory=qwenDialogueStream?Array.from({length:7},(_,i)=>[
+  {role:'user',content:i===0?'界'.repeat(2800):'Earlier user '+i},
+  {role:'assistant',content:'Earlier assistant '+i},
+]).flat():[];
+const messages=system=>streaming&&!dialogueStream?[{role:'user',content:system}]
+  :[{role:'system',content:system},...qwenHistory,...turns];
 const requests=[];
 const server=createServer(async(req,res)=>{
   let raw='';
@@ -164,7 +169,8 @@ try {
     'stream=os.environ["SDK_STREAM"]=="1"',
     'def chat(model,messages):\n if not stream or not model.startswith(provider+"/"): return c.chat.completions.create(model=model,messages=messages)\n events=list(c.chat.completions.create(model=model,messages=messages,stream=True,stream_options={"include_usage":True}))\n assert any(e.choices and e.choices[0].finish_reason=="stop" for e in events)\n from types import SimpleNamespace as N\n text="".join(e.choices[0].delta.content or "" for e in events if e.choices)\n return N(model=events[0].model,choices=[N(message=N(content=text))],usage=events[-1].usage)',
     'use_history=os.environ["SDK_HISTORY"]=="1"',
-    'def history(system): return [{"role":"user","content":system}] if stream and not use_history else [{"role":"system","content":system},*turns]',
+    'prefix=[row for i in range(7) for row in ({"role":"user","content":"界"*2800 if i==0 else f"Earlier user {i}"},{"role":"assistant","content":f"Earlier assistant {i}"})] if provider=="qwen" and use_history else []',
+    'def history(system): return [{"role":"user","content":system}] if stream and not use_history else [{"role":"system","content":system},*prefix,*turns]',
     'def refusal(model, messages, status, code):\n try: chat(model,messages)\n except openai.APIError as failure:\n  assert failure.code==code\n  assert getattr(failure,"status_code",None)==(None if stream and status==502 else status)\n else: raise AssertionError("Expected refusal")',
     'assert sorted(row.id for row in c.models.list().data)==sorted([a,o])',
     'refusal(os.environ["SDK_WITHHELD"],history("not authorized"),404,"model_not_found")',
@@ -214,7 +220,7 @@ try {
     row.cachedInputTokens===2&&row.cacheWriteTokens===1&&row.reasoningTokens===1));
   assert.equal(events.filter(row=>row.provider==='openai'&&row.status==='success'&&row.totalTokens===6).length,2);
   assert.equal(events.filter(row=>row.provider===provider&&row.status==='unknown'&&row.totalTokens===null).length,2);
-  for(const hidden of [...Object.values(keys),grant.apiKey,...turns.map(t=>t.content),generatedText,privateReasoning,'Reply briefly.']){
+  for(const hidden of [...Object.values(keys),grant.apiKey,...[...qwenHistory,...turns].map(t=>t.content),generatedText,privateReasoning,'Reply briefly.']){
     assert(!JSON.stringify(events).includes(hidden));
   }
   console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(dialogueStream?'dialogue stream':streaming?'stream':'dialogue')+
