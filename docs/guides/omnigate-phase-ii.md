@@ -119,8 +119,8 @@ is a separate opt-in; Gemini Responses still accepts only flat input.
 An SI Key can use both native provider and OpenAI aliases if individually granted.
 This does not change model grants, the loopback boundary, or the strict
 quote profile, which still permits only its specified flat OpenAI
-Responses request. Anthropic Responses stays flat. Streamed dialogue, tools,
-images and other non-text inputs are not enabled.
+Responses request. Anthropic Responses stays flat. [Anthropic Chat streaming](#bounded-anthropic-chat-streaming-experimental)
+remains a separate opt-in. Tools, images and other non-text inputs are not enabled.
 
 After building, run `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs`
 with the official JS and Python SDKs installed separately. Add `--gemini-dialogue`
@@ -257,7 +257,9 @@ observations are not bills or monetary budget enforcement. Append
 the exact same single turn and ordered parts, including non-ASCII text and
 whitespace, through the real streaming adapter.
 
-## Single-turn Anthropic Chat streaming (experimental)
+<a id="single-turn-anthropic-chat-streaming-experimental"></a>
+
+## Bounded Anthropic Chat streaming (experimental)
 
 With SDK catalog and inference enabled and the Anthropic provider configured,
 explicitly add `anthropicChatStreaming: true` within `modelHub` and restart
@@ -266,12 +268,16 @@ and cannot be combined with the strict OpenAI quote profile. The deployment
 must already authorize the exact Anthropic alias for the calling identity and
 SI Key. This is a local preview; do not use it as a billing control.
 
-Call `POST /v1/chat/completions` with the alias, `stream:true`, and exactly
-one nonblank, plain string `user` message (8 KiB UTF-8 maximum).
-`stream_options:{"include_usage":true}` is optional. No history, system or
-tool messages, tools, media, resume or other provider is enabled by this flag.
-The fixed upstream uses the existing Anthropic Messages API version,
-credential, output cap and timeout.
+Call `POST /v1/chat/completions` with the exact alias and `stream:true`.
+Use a nonblank plain-string `user` message or resend the bounded alternating
+`user` and `assistant` history ending in `user` (up to eight user turns).
+One leading `system` message is optional; the total is at most 8 KiB UTF-8.
+The [Messages API](https://platform.claude.com/docs/en/api/messages/create)
+receives ordered `messages` and optional top-level `system`. Anthropic assistant
+prefill, tool messages, tools, media, resumption and other providers are
+not enabled by this flag. `stream_options:{"include_usage":true}` is optional.
+The pinned upstream version, provider credential, output cap and timeout
+are unchanged.
 
 Sigilrail accepts one text block followed by a supported stop reason and
 `message_stop`, then confirms clean EOF. It uses the official
@@ -293,7 +299,8 @@ The preview does not qualify every Anthropic model, vendor account or
 non-text event shape.
 
 Reproduce with the official JS/Python SDKs using the Anthropic Chat smoke
-command above with `--stream`. It stays on a controlled loopback fixture.
+command above with `--anthropic-dialogue-stream` (or `--stream` for one
+turn). Both use controlled loopback fixtures, not a live vendor.
 
 <a id="single-turn-gemini-chat-streaming-experimental"></a>
 
@@ -473,7 +480,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | `sk-si-` issuance, rotation and scoped export | See the separately optional [local issuer](universal-model-keys.md); no remote Public Base URL |
 | OpenAI Responses stream | Single-turn text preview, controlled SDK and local Chromium fixtures only |
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
-| Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
+| Anthropic Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
 | DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |

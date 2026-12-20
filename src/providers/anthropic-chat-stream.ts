@@ -1,11 +1,10 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { anthropicMessagesEndpoint, anthropicMessagesVersion } from './anthropic-text.js';
+import { anthropicMessagesEndpoint, anthropicMessagesVersion, type AnthropicDialogue } from './anthropic-text.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
-export type AnthropicChatStream = Readonly<{
-  provider:'anthropic';model:string;input:string;stream:true;includeUsage:boolean;
-}>;
+export type AnthropicChatStream = (AnthropicDialogue|Readonly<{provider:'anthropic';model:string;input:string}>)
+  & Readonly<{stream:true;includeUsage:boolean}>;
 
 function check(condition:unknown):asserts condition {
   if(!condition)throw new Error('Unsupported Anthropic text event');
@@ -32,7 +31,9 @@ export function runAnthropicChatStream(req:AnthropicChatStream,secret:string,opt
   return exchangeTextStream({
     endpoint:anthropicMessagesEndpoint,
     headers:{'x-api-key':secret,'anthropic-version':anthropicMessagesVersion},
-    payload:{model:req.model,max_tokens:options.maxOutputTokens,messages:[{role:'user',content:req.input}],stream:true},
+    payload:{model:req.model,max_tokens:options.maxOutputTokens,
+      messages:typeof req.input==='string' ? [{role:'user',content:req.input}] : req.input,
+      ...('system' in req ? {system:req.system} : {}),stream:true},
   },options.signal,async body=>{
     const state:{phase:'start'|'message'|'text'|'block-end'|'ending'|'stop'}={phase:'start'};
     let actual:string|null=null, encoded=0, text='',held='';

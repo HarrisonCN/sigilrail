@@ -52,7 +52,7 @@ function singleUser(messages: readonly ChatMessage[]): string | undefined {
   return messages.length===1 && messages[0]!.role==='user' ? messages[0]!.content : undefined;
 }
 
-// Both Gemini transports and non-streaming Anthropic share one bounded,
+// Both transports for Gemini and Anthropic share one bounded,
 // ordered plain-text history. System text is caller input, not authorization.
 function nativeChatHistory(messages: readonly ChatMessage[]) {
   const system=messages[0]?.role==='system' ? messages[0].content : undefined;
@@ -66,6 +66,10 @@ function nativeChatHistory(messages: readonly ChatMessage[]) {
     turns.push(Object.freeze({role:turn.role,content:turn.content}));
   }
   return bytes<=8192 ? {turns:Object.freeze(turns),system} : undefined;
+}
+
+function anthropicHistory(model:string,{turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): AnthropicDialogue {
+  return Object.freeze({provider:'anthropic',model,input:turns,...(system===undefined?{}:{system})});
 }
 
 function geminiHistory({turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): GeminiDialogue['input'] {
@@ -106,9 +110,11 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const includeUsage=stream_options?.include_usage===true;
       const flat=singleUser(messages);
       if(flat!==undefined) return Object.freeze({provider,model,input:flat,stream:true,includeUsage});
-      if(provider!=='gemini') return undefined;
+      if(provider!=='gemini'&&provider!=='anthropic') return undefined;
       const history=nativeChatHistory(messages);
-      return history && Object.freeze({provider,model,input:geminiHistory(history),stream:true,includeUsage});
+      if(!history) return undefined;
+      if(provider==='anthropic') return Object.freeze({...anthropicHistory(model,history),stream:true,includeUsage});
+      return Object.freeze({provider,model,input:geminiHistory(history),stream:true,includeUsage});
     }
   }
   const request = (kind === 'chat' ? chat : responses).safeParse(body);
@@ -129,9 +135,7 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
     const history=nativeChatHistory(data.messages);
     if (!history) return undefined;
-    if (provider==='anthropic') {
-      return Object.freeze({provider,model,input:history.turns,...(history.system===undefined?{}:{system:history.system})});
-    }
+    if (provider==='anthropic') return anthropicHistory(model,history);
     return Object.freeze({provider,model,input:geminiHistory(history)});
   }
   if (provider !== 'openai') return undefined;
