@@ -61,6 +61,12 @@ sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.js
    Select a provider there to edit its slot. Switching slots clears any unsaved
    key entry; it does not request anything from a provider. The keys go into the
    encrypted vault, not into the config. A saved key is not proof of provider access.
+   For providers with catalog discovery, **Save and verify connection** is an explicit
+   shortcut: it saves the key, then lists models using the acknowledged credential
+   revision. Plain **Save or replace key** (including Enter in the key field) does
+   not contact the provider. If the save is not confirmed, refresh the slot before
+   trying again; the shortcut does not automatically retry or run verification.
+   A successful listing does not run inference or authorize any model.
    Use **Verify connection and list models** where supported; it does not grant
    model-inference permissions.
 2. Sign in as **SI Key issuer**. In **Universal API Keys**, explicitly choose

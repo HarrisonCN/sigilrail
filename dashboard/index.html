@@ -702,9 +702,11 @@ tbody tr:hover { background: var(--surface-2); }
         <label><span data-i18n="mcSecret">Provider API key</span><input id="mcSecret" class="input" type="password" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off" disabled aria-describedby="mcHelp"></label>
         <div class="row">
           <button id="mcSave" class="btn primary" type="submit" disabled data-i18n="mcSave">Save or replace key</button>
+          <button id="mcSaveVerify" class="btn" type="button" disabled hidden aria-describedby="mcSaveVerifyHelp" data-i18n="mcSaveVerify">Save and verify connection</button>
           <button id="mcRemove" class="btn ghost" type="button" disabled data-i18n="mcRemove">Remove key</button>
           <button id="mcRefresh" class="btn sm" type="button" data-i18n="refresh">Refresh</button>
         </div>
+        <p id="mcSaveVerifyHelp" class="muted" hidden data-i18n="mcSaveVerifyHelp">Verification uses the saved key to read the provider’s model directory. It does not run inference or authorize models.</p>
       </form>
       <section class="md-panel mh-form" aria-labelledby="mdTitle">
         <h3 id="mdTitle" data-i18n="mdTitle">Provider model discovery</h3>
@@ -1502,6 +1504,8 @@ const I18N = {
     ukScopeEmpty: "No effective model aliases.",
     ukScopeBoundary: "Read-only snapshot. This does not verify provider access or guarantee a future request.",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
+    mcSaveVerify: 'Save and verify connection',
+    mcSaveVerifyHelp: 'Verification uses the saved key to read the provider’s model directory. It does not run inference or authorize models.',
     mcLoading: 'Checking credential status…', mcWorking: 'Updating the key…', mcEmpty: 'No key is set for this slot.',
     mcDraft: 'Unsaved key. Save or clear this input before checking the catalog.',
     mdDraft: 'The new key has not been saved or verified.',
@@ -1840,6 +1844,8 @@ const I18N = {
     ukScopeEmpty: "没有有效的模型别名。",
     ukScopeBoundary: "只读快照，不验证供应商权限，也不保证后续请求成功。",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
+    mcSaveVerify: '保存并验证连接',
+    mcSaveVerifyHelp: '验证会使用已保存的密钥读取供应商模型目录，不会执行推理或为模型授权。',
     mcLoading: '正在检查密钥状态…', mcWorking: '正在更新密钥…', mcEmpty: '此槽位尚未设置密钥。',
     mcDraft: '密钥尚未保存。请先保存或清空输入，再查看目录。',
     mdDraft: '新密钥尚未保存或验证。',
@@ -3583,7 +3589,10 @@ function mcRender() {
   $('#mcHelp').textContent = t($('#mcHelp').dataset.i18n);
   $('#mcProvider').disabled = !!mc.op || !mc.slots.size;
   $('#mcSecret').disabled = !editable;
+  const supportsVerify = slot?.onboarding?.catalog === 'provider';
   $('#mcSave').disabled = !editable || !mcKeyPattern.test($('#mcSecret').value);
+  $('#mcSaveVerify').hidden = !supportsVerify;
+  $('#mcSaveVerifyHelp').hidden = !supportsVerify;
   $('#mcRemove').disabled = !editable || !slot?.configured;
   $('#mcRefresh').disabled = !!mc.op;
   const message = mc.status ?? ($('#mcSecret').value ? 'mcDraft' : slot?.configured ? 'mcConfigured' : 'mcEmpty');
@@ -3635,15 +3644,18 @@ async function mcLoad() {
     if (mc.op === op) { mc.op = null; mcRender(); }
   }
 }
-async function mcMutate(method) {
-  if (!mc.visible || mc.op || mc.status || window.__MCP_GATEWAY_DEMO__ || !getKey()) return;
+async function mcMutate(method, verify = false) {
+  const actor = getKey();
+  if (!mc.visible || mc.op || mc.status || window.__MCP_GATEWAY_DEMO__ || !actor) return;
   const slot = mc.slots.get($('#mcProvider').value);
-  if (!slot || (method === 'DELETE' && !slot.configured)) return;
+  if (!slot || (method === 'DELETE' && !slot.configured) ||
+      (verify && (method !== 'PUT' || slot.onboarding?.catalog !== 'provider' || md.op))) return;
   const field = $('#mcSecret');
   if (method === 'PUT' && !mcKeyPattern.test(field.value)) { field.value = ''; mcRender(); return; }
   const op = new AbortController();
   const timeout = setTimeout(() => op.abort(), 8000);
   mc.op = op; mc.status = 'mcWorking'; mdReset();
+  let saved;
   // Never retain an input value in view state, or read it again after submission.
   try {
     let pending;
@@ -3659,17 +3671,26 @@ async function mcMutate(method) {
     }
     const row = mcParse(await pending);
     if (mc.op !== op) return;
+    if (actor !== getKey() || mc.slots.get($('#mcProvider').value) !== slot) { mcReset(); return; }
     if (!row || row.provider !== slot.provider || row.revision === slot.revision || row.configured !== (method === 'PUT')) throw Error();
-    mc.slots.set(row.provider, {...row,onboarding:slot.onboarding}); mc.status = null;
+    saved = {...row,onboarding:slot.onboarding};
+    mc.slots.set(row.provider, saved); mc.status = null;
   } catch {
     // Includes stale revisions and unknown outcomes. Never replay a mutation.
-    if (mc.op === op) mc.status = 'mcRefreshNeeded';
+    if (mc.op === op && actor !== getKey()) mcReset();
+    else if (mc.op === op) mc.status = 'mcRefreshNeeded';
   } finally {
     clearTimeout(timeout);
     if (mc.op === op) { mc.op = null; mcRender(); }
   }
+  // This second request is opt-in and uses the existing revision-pinned metadata path.
+  // Never continue after a rejected, lost or stale mutation, or across an identity/slot change.
+  if (verify && saved && actor === getKey() && mc.slots.get($('#mcProvider').value) === saved) {
+    await mdLoad(true,0,'');
+  }
 }
 $('#mcForm').addEventListener('submit', event => { event.preventDefault(); mcMutate('PUT'); });
+$('#mcSaveVerify').addEventListener('click', () => mcMutate('PUT',true));
 $('#mcRemove').addEventListener('click', () => mcMutate('DELETE'));
 $('#mcRefresh').addEventListener('click', mcLoad);
 $('#mcRetry').addEventListener('click', mcLoad);
@@ -3875,6 +3896,7 @@ function mdRender() {
   const slot = mc.slots.get($('#mcProvider').value);
   const draft = !!$('#mcSecret').value;
   const unavailable = draft || !mc.visible || !slot?.configured || !!mc.status || !!mc.op || !!md.op;
+  $('#mcSaveVerify').disabled = $('#mcSaveVerify').hidden || $('#mcSave').disabled || !!md.op;
   for (const id of ['mdRefresh','mdSearchBtn','mdSearch']) $('#'+id).disabled = unavailable;
   $('#mdPrevious').disabled = unavailable || !md.offset;
   $('#mdNext').disabled = unavailable || md.next === null;
