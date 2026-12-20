@@ -54,7 +54,9 @@ prompts, or require an operator key.
 Exit **0** means an exact match; **2** means a completed listing differed;
 **1** means the check failed or could not complete. JSON reports only requested
 names that are missing and a count of extra tools, not their names or schemas.
-A partial or invalid catalog never passes. This checks discovery at that
+A partial or invalid catalog never passes. If the gateway changes the
+visible catalog during pagination, the check reports `catalog-changed`;
+run it again against the new first page. This checks discovery at that
 moment, not how the gateway would authorize an invocation later. A missing
 tool may reflect an unavailable or changed upstream, a naming change, or the
 caller's restricted scope. Do not widen a key just to make a check pass.

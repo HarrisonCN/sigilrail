@@ -43,6 +43,7 @@ import { canCall } from '../auth/tenants.js';
 import { logger } from '../utils/logger.js';
 import { VERSION } from '../utils/version.js';
 import { buildToolIndex, toMcpTool, type ToolIndex } from './naming.js';
+import { decodeToolCursor, encodeToolCursor, toolCatalogRevision, TOOL_CATALOG_CHANGED } from './tool-cursor.js';
 import { PROTOCOL_VERSIONS, adaptTool, adaptToolResult, negotiateVersion } from './compat.js';
 import { deprecate } from '../utils/deprecations.js';
 import { MCP_2024_11_05 } from '../config/v16-deprecations.js';
@@ -1387,22 +1388,35 @@ export class McpEndpoint {
 
   private listTools(session: DownstreamSession, msg: JsonRpcMessage): JsonRpcMessage {
     const params = isObject(msg.params) ? msg.params : {};
-    let offset = 0;
-    if (params.cursor !== undefined) {
-      const o = decodeCursor(params.cursor);
-      if (o === undefined) {
-        return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: 'Invalid cursor' });
-      }
-      offset = o;
+    const cursor = decodeToolCursor(params.cursor);
+    if (params.cursor !== undefined && !cursor) {
+      return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: 'Invalid tools cursor; restart listing without a cursor' });
     }
     const index = this.toolIndex(session.auth);
-    if (offset === 0) session.toolsFingerprint = this.fingerprint(index);
-    const page = index.list.slice(offset, offset + this.cfg.pageSize);
-    const result: Record<string, unknown> = { tools: page.map((t) => adaptTool(toMcpTool(t), session.protocolVersion)) };
+    const fingerprint = this.fingerprint(index);
+    if (!cursor) session.toolsFingerprint = fingerprint;
+    const pageSize = this.cfg.pageSize;
+    const offset = cursor?.offset ?? 0;
+    const chains = this.deps.chains?.tools(session.auth.scope) ?? [];
+    const revision = cursor || index.list.length > pageSize
+      ? toolCatalogRevision(session.clientId, session.protocolVersion, pageSize, fingerprint, chains)
+      : undefined;
+    if (cursor && (revision !== cursor.revision || offset >= index.list.length || offset % pageSize !== 0)) {
+      return rpcError(msg.id, {
+        code: JSONRPC_INVALID_PARAMS,
+        message: 'Tool catalog continuation is no longer current; restart listing without a cursor',
+        data: { reason: TOOL_CATALOG_CHANGED },
+      });
+    }
+    const page = index.list.slice(offset, offset + pageSize);
+    const tools = page.map(t => adaptTool(toMcpTool(t), session.protocolVersion));
     const next = offset + page.length;
-    if (next < index.list.length) result.nextCursor = encodeCursor(next);
-    else if (this.deps.chains) (result.tools as unknown[]).push(...this.deps.chains.tools(session.auth.scope));
-    return { jsonrpc: '2.0', id: msg.id as JsonRpcId, result };
+    return {
+      jsonrpc: '2.0', id: msg.id as JsonRpcId,
+      result: next < index.list.length && revision
+        ? { tools, nextCursor: encodeToolCursor(next, revision) }
+        : { tools: [...tools, ...chains] },
+    };
   }
 
   private async callTool(
