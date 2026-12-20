@@ -17,6 +17,10 @@ const firstSystem='Plain text only.';
 const history=[{role:'system',content:firstSystem},{role:'user',content:' Which colour? '},
   {role:'assistant',content:'Teal.'},...request.messages];
 const dialogue={...request,model:'qwen/qwen-plus',messages:history};
+const longHistory=[...history.slice(0,1),...Array.from({length:7},(_,i)=>[
+  {role:'user',content:i===0?'界'.repeat(2800):'Earlier user '+i},
+  {role:'assistant',content:'Earlier assistant '+i},
+]).flat(),...history.slice(1)];
 const settings={openaiCompatibleCatalog:true,openaiCompatibleInference:true,qwenChatStreaming:true,
   qwen:{apiKeyEnv:'SIGILRAIL_PROVIDER_QWEN_STREAM_TEST',clientIds:['key:owner'],models:['fixture-qwen','qwen-plus','qwen-plus-2025-12-01'],maxOutputTokens:64}};
 const answerCounts={prompt_tokens:9,completion_tokens:5,total_tokens:14,prompt_tokens_details:{cached_tokens:2,text_tokens:9}};
@@ -62,10 +66,11 @@ async function serve(reply:(res:ServerResponse,n:number)=>void){
     return native(local,init);
   });
 }
-async function start(modelHub:unknown=settings,file?:string){
+async function start(modelHub:unknown=settings,file?:string,maxBodyBytes?:number){
   vi.stubEnv(settings.qwen.apiKeyEnv,token);
   gateway=new Gateway({host:'127.0.0.1',port:0,servers:[],logLevel:'error',auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner}]},
-    modelHub:ModelHubSchema.parse(modelHub),...(file?{tokenIntelligence:{enabled:true,sqlitePath:file}}:{})});
+    modelHub:ModelHubSchema.parse(modelHub),...(file?{tokenIntelligence:{enabled:true,sqlitePath:file}}:{}),
+    ...(maxBodyBytes===undefined?{}:{security:{maxBodyBytes}})});
   await gateway.start();url='http://127.0.0.1:'+gateway.address()!.port;
 }
 const post=(body:unknown=request,signal?:AbortSignal,path='/v1/chat/completions',key=owner)=>native(url+path,{
@@ -108,7 +113,8 @@ it('requires its own opt-in and existing exact alias without a caller-controlled
     {enable_thinking:true},{reasoning_effort:'high'},{tools:[]},
     {messages:history.map((item,i)=>i===2?{...item,reasoning_content:hidden}:item)},
     {messages:history.slice(0,-1)},
-    {messages:[longSystem,{...longUser,content:longUser.content+'x'}]}]){
+    {messages:[{...request.messages[0],content:'界'.repeat(2800)}]},
+    {messages:history.map((item,i)=>i===1?{...item,content:'   '}:item)}]){
     expect((await post({...dialogue,...update})).status).toBe(400);
   }
   expect((await post({...dialogue,stream:false})).status).toBe(400);
@@ -119,7 +125,12 @@ it('requires its own opt-in and existing exact alias without a caller-controlled
 
 for(const historyModel of [undefined,'qwen-plus','qwen-plus-2025-12-01']) it.skipIf(
   !!historyModel&&process.platform==='win32')('confirms answer usage and scope ('+(historyModel??'single turn')+')',async()=>{
-  const selected=historyModel?{...dialogue,model:'qwen/'+historyModel}:request;
+  const selected=historyModel?{...dialogue,model:'qwen/'+historyModel,
+    messages:historyModel==='qwen-plus'?longHistory:longHistory.slice(1)}:request;
+  if(historyModel){
+    expect(selected.messages.filter(item=>item.role==='user')).toHaveLength(9);
+    expect(selected.messages.reduce((total,item)=>total+Buffer.byteLength(item.content),0)).toBeGreaterThan(8192);
+  }
   const ready=latch(),file=ledger();
   await serve(res=>{
     res.write(historyModel?openedText:opened);
@@ -179,6 +190,34 @@ for(const historyModel of [undefined,'qwen-plus','qwen-plus-2025-12-01']) it.ski
   expect(events[0]).toMatchObject({provider:'qwen',status:'success',totalTokens:14,cacheReadTokens:2,reasoningTokens:historyModel?null:1,cost:null});
   if(issuedId)expect(events[0]).toMatchObject({invocationSurface:'si-key',siKeyId:issuedId});
   for(const privateText of [hidden,token,common.id,'Visible 文字',...selected.messages.map(turn=>turn.content)])expect(JSON.stringify(events)).not.toContain(privateText);
+});
+
+it('keeps the existing wire-body guard and narrower limits on other paths',async()=>{
+  for(const other of ['deepseek/deepseek-flash','gemini/fixture-gemini','anthropic/fixture-claude',model]){
+    const sample={...dialogue,model:other,messages:history};
+    const manyShort=longHistory.map(item=>({...item,content:'Short'}));
+    expect(sdkInput('chat',{...sample,messages:manyShort},true)).toBeUndefined();
+    expect(sdkInput('chat',{...sample,messages:[...sample.messages.slice(0,-1),
+      {role:'user',content:'界'.repeat(2800)}]},true)).toBeUndefined();
+  }
+  await serve(res=>res.end(openedText+terminal+usage(answerCounts)+done));
+  for(const ceiling of [16*1024,10*1024]){
+    await start(settings,undefined,ceiling===16*1024?undefined:ceiling);
+    const last=(content:string)=>({...dialogue,messages:[...history.slice(0,-1),{role:'user',content}]});
+    // A quote takes two JSON bytes. Limit the wire size, not JS string length.
+    const extra=ceiling-Buffer.byteLength(JSON.stringify(last('')));
+    const exact=last('"'.repeat(Math.floor(extra/2))+'x'.repeat(extra%2));
+    expect(Buffer.byteLength(JSON.stringify(exact))).toBe(ceiling);
+    const response=await post(exact);
+    expect(response.status).toBe(200);
+    expect((await response.text()).trimEnd()).toMatch(/data: \[DONE\]$/u);
+    const over=await post(last(exact.messages.at(-1)!.content+'x'));
+    expect(over.status).toBe(413);
+    expect(await over.json()).toMatchObject({status:'not-dispatched'});
+    expect(calls.at(-1)).toMatchObject({body:{messages:exact.messages,enable_thinking:false}});
+    expect(calls).toHaveLength(ceiling===16*1024?1:2);
+    await gateway!.stop();gateway=undefined;
+  }
 });
 
 it('rejects unexpected reasoning content or a contradictory separate usage frame for dialogue',async()=>{

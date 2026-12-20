@@ -33,6 +33,12 @@ const streamingChat = z.object({
   model:base.model,stream:z.literal(true),messages:chatMessages,
   stream_options:z.object({include_usage:z.boolean()}).strict().optional(),
 }).strict();
+// Only the documented Qwen Plus dialogue aliases use the existing bounded
+// inference JSON envelope, instead of the other Chat paths' history caps.
+const qwenStreamingChat = streamingChat.extend({
+  messages:z.array(message.extend({content:z.string().min(1).max(16*1024)
+    .refine(value=>value.trim().length>0)})).min(1),
+});
 const chat = z.object({...base, messages:chatMessages}).strict();
 // Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
 const responsesMessage=z.discriminatedUnion('role',[
@@ -54,7 +60,7 @@ function singleUser(messages: readonly ChatMessage[]): string | undefined {
 
 // Supported dialogue paths share one bounded,
 // ordered plain-text history. System text is caller input, not authorization.
-function nativeChatHistory(messages: readonly ChatMessage[]) {
+function nativeChatHistory(messages: readonly ChatMessage[], maxBytes=8192) {
   const system=messages[0]?.role==='system' ? messages[0].content : undefined;
   const history=system===undefined ? messages : messages.slice(1);
   if(history.length%2!==1) return undefined;
@@ -63,9 +69,10 @@ function nativeChatHistory(messages: readonly ChatMessage[]) {
   for(const [i,turn] of history.entries()){
     if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
     bytes+=Buffer.byteLength(turn.content);
+    if(bytes>maxBytes) return undefined;
     turns.push(Object.freeze({role:turn.role,content:turn.content}));
   }
-  return bytes<=8192 ? {turns:Object.freeze(turns),system} : undefined;
+  return {turns:Object.freeze(turns),system};
 }
 
 function anthropicHistory(model:string,{turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): AnthropicDialogue {
@@ -101,7 +108,9 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     }
   }
   if(allowStream && kind==='chat'){
-    const candidate=streamingChat.safeParse(body);
+    const alias=body!==null&&typeof body==='object'&&'model' in body ? body.model : undefined;
+    const qwenDialogue=typeof alias==='string'&&alias.startsWith('qwen/')&&isQwenHistoryModel(alias.slice(5));
+    const candidate=(qwenDialogue?qwenStreamingChat:streamingChat).safeParse(body);
     if(candidate.success){
       const [provider,model,...extra]=candidate.data.model.split('/');
       if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek'&&provider!=='moonshot'&&provider!=='qwen'&&provider!=='zai')||!model||
@@ -109,9 +118,12 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const {messages,stream_options}=candidate.data;
       const includeUsage=stream_options?.include_usage===true;
       const flat=singleUser(messages);
-      if(flat!==undefined) return Object.freeze({provider,model,input:flat,stream:true,includeUsage});
+      if(flat!==undefined) return qwenDialogue&&!text.safeParse(flat).success ? undefined
+        : Object.freeze({provider,model,input:flat,stream:true,includeUsage});
       if(provider!=='gemini'&&provider!=='anthropic'&&provider!=='deepseek'&&provider!=='qwen') return undefined;
-      const history=nativeChatHistory(messages);
+      // The HTTP reader has already limited uncompressed JSON (including
+      // roles, syntax and escapes) to 16 KiB or the lower operator maximum.
+      const history=nativeChatHistory(messages,qwenDialogue?16*1024:8192);
       if(!history) return undefined;
       if(provider==='anthropic') return Object.freeze({...anthropicHistory(model,history),stream:true,includeUsage});
       if(provider==='deepseek'||provider==='qwen'){
