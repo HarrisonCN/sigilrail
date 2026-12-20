@@ -606,6 +606,15 @@ plus `logging` and `completions`.
 | `completion/complete` | `ref/prompt` (exposed prompt name, translated back to the upstream name) or `ref/resource` (template or URI) routed to the owning server; servers without the `completions` capability answer `{ values: [], hasMore: false }` |
 | `notifications/cancelled` | cancels the in-flight request; the upstream receives its own `notifications/cancelled` |
 
+For [MCP tool pagination](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/pagination),
+treat `nextCursor` as opaque and continue with the same credential. A cursor
+belongs to that caller's catalog view and page settings. If it is no longer
+current, `tools/list` returns JSON-RPC `-32602` with
+`data.reason: "tool-catalog-changed"`; discard partial results and start
+again without a cursor. Old cursor formats also require restarting the list.
+This applies to both session-based and stateless requests, and does not
+grant or preserve permission to call a tool.
+
 Notifications sent on the `GET` stream: `notifications/tools/list_changed`,
 `notifications/resources/list_changed`, `notifications/prompts/list_changed` — only when the list *that session
 sees* changed; `notifications/resources/updated` for subscribed URIs; `notifications/message` from upstream

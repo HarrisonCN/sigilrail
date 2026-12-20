@@ -134,7 +134,7 @@ it('does not follow even a same-host redirect while holding a caller credential'
   }
 });
 
-for (const failure of ['cursor', 'oversize'] as const) it('rejects a partial catalog: ' + failure, async ({ onTestFinished }) => {
+for (const failure of ['cursor', 'oversize', 'changed'] as const) it('rejects a partial catalog: ' + failure, async ({ onTestFinished }) => {
   const methods: string[] = [];
   const json = (id: number, result: unknown, headers: HeadersInit = {}) =>
     Response.json({ jsonrpc: '2.0', id, result }, { headers });
@@ -151,11 +151,15 @@ for (const failure of ['cursor', 'oversize'] as const) it('rejects a partial cat
     if (failure === 'oversize') {
       return json(rpc.id, { tools: [{ name: 'must-not-pass', inputSchema: { type: 'object' }, description: 'x'.repeat(1024 * 1024) }] });
     }
+    if (failure === 'changed' && rpc.params.cursor) {
+      return Response.json({ jsonrpc: '2.0', id: rpc.id,
+        error: { code: -32602, message: 'Restart tools/list', data: { reason: 'tool-catalog-changed' } } });
+    }
     return json(rpc.id, { tools: [{ name: rpc.params.cursor ? 'two' : 'one', inputSchema: { type: 'object' } }], nextCursor: 'loop' });
   }));
   onTestFinished(() => vi.unstubAllGlobals());
   expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', ['one']))
-    .toEqual({ status: 'error', reason: failure === 'oversize' ? 'limit-exceeded' : 'invalid-catalog' });
+    .toEqual({ status: 'error', reason: { oversize: 'limit-exceeded', cursor: 'invalid-catalog', changed: 'catalog-changed' }[failure] });
   expect(methods[0]).toBe('initialize');
   expect(methods.at(-1)).toBe('DELETE');
   expect(methods).not.toContain('tools/call');

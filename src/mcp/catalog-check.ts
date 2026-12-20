@@ -1,5 +1,6 @@
 /** Read-only point-in-time check of one running Sigilrail loopback MCP catalog. */
 import { PROTOCOL_VERSIONS } from './compat.js';
+import { TOOL_CATALOG_CHANGED } from './tool-cursor.js';
 
 const MAX_PAGES = 20;
 const MAX_TOOLS = 2048;
@@ -8,7 +9,7 @@ const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded';
+type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded' | 'catalog-changed';
 type Result =
   | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number }
   | { status: 'error'; reason: Reason };
@@ -91,7 +92,13 @@ export async function checkMcpToolCatalog(
     const sessionId = res.headers.get('mcp-session-id') ?? undefined;
     if (id === 1 && sessionId && /^[\x21-\x7e]{1,160}$/.test(sessionId)) session = sessionId;
     const value = await responseJson(res);
-    if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id || !record(value.result) || 'error' in value) {
+    if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id) {
+      throw new CheckError('invalid-catalog');
+    }
+    if (message.method === 'tools/list' && id > 2 && value.result === undefined &&
+        record(value.error) && value.error.code === -32602 && record(value.error.data) &&
+        value.error.data.reason === TOOL_CATALOG_CHANGED) throw new CheckError('catalog-changed');
+    if (!record(value.result) || 'error' in value) {
       throw new CheckError('invalid-catalog');
     }
     return { result: value.result };

@@ -1385,24 +1385,16 @@ export class McpEndpoint {
     return h.digest('hex');
   }
 
-  private listTools(session: DownstreamSession, msg: JsonRpcMessage): JsonRpcMessage {
-    const params = isObject(msg.params) ? msg.params : {};
-    let offset = 0;
-    if (params.cursor !== undefined) {
-      const o = decodeCursor(params.cursor);
-      if (o === undefined) {
-        return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: 'Invalid cursor' });
-      }
-      offset = o;
-    }
+  private async listTools(session: DownstreamSession, msg: JsonRpcMessage): Promise<JsonRpcMessage> {
+    const { listToolPage } = await import('./tool-cursor.js');
+    const cursor = isObject(msg.params) ? msg.params.cursor : undefined;
     const index = this.toolIndex(session.auth);
-    if (offset === 0) session.toolsFingerprint = this.fingerprint(index);
-    const page = index.list.slice(offset, offset + this.cfg.pageSize);
-    const result: Record<string, unknown> = { tools: page.map((t) => adaptTool(toMcpTool(t), session.protocolVersion)) };
-    const next = offset + page.length;
-    if (next < index.list.length) result.nextCursor = encodeCursor(next);
-    else if (this.deps.chains) (result.tools as unknown[]).push(...this.deps.chains.tools(session.auth.scope));
-    return { jsonrpc: '2.0', id: msg.id as JsonRpcId, result };
+    const fingerprint = this.fingerprint(index);
+    if (cursor === undefined) session.toolsFingerprint = fingerprint;
+    return { jsonrpc: '2.0', id: msg.id ?? null, ...listToolPage(
+      cursor, index, session.clientId, session.protocolVersion, this.cfg.pageSize, fingerprint,
+      this.deps.chains?.tools(session.auth.scope) ?? [],
+    ) };
   }
 
   private async callTool(
