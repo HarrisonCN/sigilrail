@@ -2061,7 +2061,17 @@
       "$comment": "unchanged from schema v11 (validated by the runtime schema)"
     },
     "servers": {
-      "$comment": "unchanged from schema v11 (validated by the runtime schema)"
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "toolsOnly": {
+            "type": "boolean",
+            "description": "Expose only tool capabilities from this upstream; default false."
+          }
+        }
+      },
+      "$comment": "Other server properties are validated by the runtime schema"
     },
     "store": {
       "$comment": "unchanged from schema v11 (validated by the runtime schema)"

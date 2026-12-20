@@ -32,12 +32,10 @@
  */
 
 import { EventEmitter } from 'events';
+import { ERR_FORBIDDEN } from '../auth/authorizer.js';
 import type {
   McpServerConfig,
-  PromptInfo,
   ProxyResponse,
-  ResourceInfo,
-  ResourceTemplateInfo,
   ServerCatalog,
   ToolInfo,
 } from '../utils/types.js';
@@ -287,13 +285,13 @@ export class McpProxy extends EventEmitter {
   }
 
   private relays(session: Session): readonly PassthroughMethod[] {
-    return session.config.passthrough === false ? [] : this.passthroughMethods();
+    return session.config.toolsOnly || session.config.passthrough === false ? [] : this.passthroughMethods();
   }
 
   /** Send a notification to every connected server (e.g. `notifications/roots/list_changed`). */
   async notifyAll(method: string, params?: unknown, filter: (serverId: string) => boolean = () => true): Promise<void> {
     await Promise.all(
-      [...this.sessions.values()].filter((s) => !s.closed && s.connectedAt && filter(s.config.id)).map((s) => this._notify(s, method, params)),
+      [...this.sessions.values()].filter((s) => !s.config.toolsOnly && !s.closed && s.connectedAt && filter(s.config.id)).map((s) => this._notify(s, method, params)),
     );
   }
 
@@ -533,7 +531,8 @@ export class McpProxy extends EventEmitter {
       serverInfo?: { name?: string; version?: string };
       capabilities?: unknown;
     };
-    session.capabilities = isPlainObject(init.capabilities) ? init.capabilities : {};
+    const caps = init.capabilities;
+    session.capabilities = isPlainObject(caps) ? config.toolsOnly ? { tools: caps.tools } : caps : {};
     if (typeof init.protocolVersion === 'string') {
       session.protocolVersion = init.protocolVersion;
       if (!SUPPORTED_PROTOCOL_VERSIONS.includes(init.protocolVersion)) {
@@ -569,48 +568,11 @@ export class McpProxy extends EventEmitter {
     return items;
   }
 
-  /** Resources, templates and prompts, for servers that announce those capabilities. */
   private async _listCatalog(session: Session): Promise<ServerCatalog> {
-    const { config } = session;
-    const caps = session.capabilities ?? {};
-    const pick = <T>(o: Record<string, unknown>, keys: string[]): Partial<T> => {
-      const out: Record<string, unknown> = {};
-      for (const k of keys) if (o[k] !== undefined) out[k] = o[k];
-      return out as Partial<T>;
-    };
-    const owner = { serverId: config.id, serverName: config.name };
-    const catalog: ServerCatalog = { resources: [], resourceTemplates: [], prompts: [] };
-    if (caps.resources) {
-      for (const r of await this._listAll(session, 'resources/list', 'resources')) {
-        if (typeof r.uri !== 'string') continue;
-        catalog.resources.push({
-          ...pick<ResourceInfo>(r, ['title', 'description', 'mimeType', 'size', 'annotations']),
-          uri: r.uri,
-          name: typeof r.name === 'string' ? r.name : r.uri,
-          ...owner,
-        });
-      }
-      for (const t of await this._listAll(session, 'resources/templates/list', 'resourceTemplates')) {
-        if (typeof t.uriTemplate !== 'string') continue;
-        catalog.resourceTemplates.push({
-          ...pick<ResourceTemplateInfo>(t, ['title', 'description', 'mimeType', 'annotations']),
-          uriTemplate: t.uriTemplate,
-          name: typeof t.name === 'string' ? t.name : t.uriTemplate,
-          ...owner,
-        });
-      }
-    }
-    if (caps.prompts) {
-      for (const p of await this._listAll(session, 'prompts/list', 'prompts')) {
-        if (typeof p.name !== 'string') continue;
-        catalog.prompts.push({
-          ...pick<PromptInfo>(p, ['title', 'description', 'arguments']),
-          name: p.name,
-          ...owner,
-        });
-      }
-    }
-    return catalog;
+    const caps = session.capabilities;
+    if (!caps?.resources && !caps?.prompts) return { resources: [], resourceTemplates: [], prompts: [] };
+    const { listServerCatalog } = await import('./catalog.js');
+    return listServerCatalog(session.config, caps, (method, key) => this._listAll(session, method, key));
   }
 
   /** Whether a connected server announced a capability (e.g. "resources"). */
@@ -728,6 +690,9 @@ export class McpProxy extends EventEmitter {
         error: { code: ERR_NOT_CONNECTED, message: `Server "${serverId}" is not connected` },
         durationMs: 0,
       }, 'not-connected', 'not-sent');
+    }
+    if (session.config.toolsOnly && method !== 'tools/call' && method !== 'tools/list' && method !== 'ping') {
+      return { success: false, error: { code: ERR_FORBIDDEN, message: 'Upstream is configured for tools only' }, durationMs: 0 };
     }
     return this._sendRequest(
       session,
@@ -881,7 +846,7 @@ export class McpProxy extends EventEmitter {
             logger.debug(`[${session.config.id}] progress handler failed: ${String(err)}`);
           }
         }
-      } else if (session.connectedAt && this.sessions.get(session.config.id) === session) {
+      } else if (!session.config.toolsOnly && session.connectedAt && this.sessions.get(session.config.id) === session) {
         this.emit('notification', session.config.id, msg);
       }
       return;
