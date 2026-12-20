@@ -17,6 +17,7 @@ Start with the project README: [English](../README.md) · [简体中文](../READ
 | [Client compatibility](guides/client-compatibility.md) | MCP client × revision test matrix (13.6), negotiation rules, Motionary E2E |
 | [Local Unreal MCP inventory](../examples/unreal-mcp-inventory/README.md) | Opinionated 5.9 toolset discovery with a local scoped credential and no generic tool dispatch |
 | [Local Unity and Unreal MCP inventory](../examples/creative-mcp-inventory/README.md) | One local MCP endpoint for Unity CLI status and Unreal toolset discovery over two upstream transports |
+| [Opt-in Figma desktop metadata](../examples/creative-mcp-with-figma/README.md) | Add Figma selection outlines to the same local MCP endpoint under a separately scoped key |
 | [Benchmarks](benchmarks.md) | kernel and gateway benchmarks |
 | [Roadmap](ROADMAP.md) | release plan (in Chinese) |
 | [Contributing](CONTRIBUTING.md) | development workflow |
