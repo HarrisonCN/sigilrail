@@ -1013,6 +1013,9 @@ export class McpEndpoint {
       if (missed.length) logger.debug(`MCP session ${session.id.slice(0, 8)} resumed: replayed ${missed.length} event(s)`);
     }
     session.streams.push(res);
+    // A disconnected session does not get scheduled list-change notifications.
+    // Reconcile its current authorized view once the GET stream is available again.
+    this.notifyToolListChanged(session);
     req.socket.setTimeout(0);
     res.on('close', () => {
       session.streams = session.streams.filter((s) => s !== res);
@@ -1723,6 +1726,13 @@ export class McpEndpoint {
     this.scheduleListChanged();
   }
 
+  private notifyToolListChanged(session: DownstreamSession): void {
+    const current = this.fingerprint(this.toolIndex(session.auth));
+    if (current === session.toolsFingerprint) return;
+    session.toolsFingerprint = current;
+    this.send(session, { jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+  }
+
   private sendListChanged(): void {
     for (const l of [...this.listeners.values()]) {
       const current = this.deps.resolveClient?.(l.auth.clientId);
@@ -1764,11 +1774,7 @@ export class McpEndpoint {
       }
       if (current) s.auth = { ...s.auth, scope: current.scope };
       if (s.streams.length === 0) continue;
-      const fp = this.fingerprint(this.toolIndex(s.auth));
-      if (fp !== s.toolsFingerprint) {
-        s.toolsFingerprint = fp;
-        this.send(s, { jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
-      }
+      this.notifyToolListChanged(s);
       const rfp = this.resourcesFingerprint(s.auth);
       if (rfp !== s.resourcesFingerprint) {
         s.resourcesFingerprint = rfp;

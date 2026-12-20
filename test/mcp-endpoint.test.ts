@@ -136,6 +136,79 @@ describe('/mcp with the official SDK client', () => {
     expect(tools.map((t) => t.name)).toContain('late');
   });
 
+  it('refreshes only the changed scoped tool catalog when SDK GET streams reconnect', async () => {
+    const remote = await startStreamableHttpServer();
+    remotes.push(remote);
+    const url = await start({
+      ...base,
+      auth: { strategy: 'api-key', apiKeys: [
+        { key: 'artist', name: 'artist', servers: ['remote'], tools: ['echo', 'slow', 'inventory'] },
+        { key: 'observer', name: 'observer', servers: ['local'], tools: ['echo'] },
+      ] },
+      mcp: { toolNaming: 'prefix' },
+      servers: [stdio('local'), { id: 'remote', name: 'Remote', transport: 'streamable-http', url: remote.url, timeout: 3000 }],
+    });
+    const resume = Promise.withResolvers<void>();
+    async function connect(key: string) {
+      const dropped = new AbortController();
+      let gets = 0;
+      const refreshed: string[][] = [];
+      const errors: Error[] = [];
+      const client = new Client({ name: 'test-client', version: '1.0.0' }, { listChanged: {
+        tools: { autoRefresh: true, onChanged: (err, tools) => {
+          if (err) errors.push(err);
+          if (tools) refreshed.push(tools.map(t => t.name));
+        } },
+      } });
+      clients.push(client);
+      const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${key}` } },
+        reconnectionOptions: { initialReconnectionDelay: 10, maxReconnectionDelay: 50, reconnectionDelayGrowFactor: 2, maxRetries: 3 },
+        fetch: async (input, init) => {
+          if (init?.method !== 'GET') return fetch(input, init);
+          if (++gets === 1) {
+            const signal = init.signal ? AbortSignal.any([dropped.signal, init.signal]) : dropped.signal;
+            return fetch(input, { ...init, signal });
+          }
+          await resume.promise;
+          return fetch(input, init);
+        },
+      });
+      await client.connect(transport);
+      return { client, id: transport.sessionId!, dropped, refreshed, errors, gets: () => gets };
+    }
+    const streams = (id: string) => gw!.getMcpEndpoint()!.getSessions().find(s => s.id === id)?.streams;
+    try {
+      const artist = await connect('artist');
+      const observer = await connect('observer');
+      const initial = (await artist.client.listTools()).tools.map(t => t.name);
+      expect(initial).toEqual(['remote__echo', 'remote__slow']);
+      expect((await observer.client.listTools()).tools.map(t => t.name)).toEqual(['local__echo']);
+      await waitFor(() => streams(artist.id) === 1 && streams(observer.id) === 1);
+      artist.dropped.abort();
+      observer.dropped.abort();
+      await waitFor(() => streams(artist.id) === 0 && streams(observer.id) === 0 && artist.gets() >= 2 && observer.gets() >= 2);
+
+      remote.servers.at(-1)!.registerTool('inventory', { description: 'Read-only fixture inventory' },
+        async () => ({ content: [{ type: 'text', text: 'inventory' }] }));
+      // A separate authorized client confirms discovery completed before either
+      // interrupted stream is restored. The interrupted clients do not re-list here.
+      const probe = await sdkClient(url, { authorization: 'Bearer artist' });
+      await waitFor(async () => (await probe.client.listTools()).tools.some(t => t.name === 'remote__inventory'));
+      // Allow the gateway's coalesced scheduler to run while both streams are closed.
+      await new Promise(resolve => setTimeout(resolve, 125));
+      resume.resolve();
+
+      await waitFor(() => streams(artist.id) === 1 && streams(observer.id) === 1);
+      await waitFor(() => artist.refreshed.length > 0);
+      expect(artist.refreshed).toEqual([['remote__echo', 'remote__inventory', 'remote__slow']]);
+      expect(observer.refreshed).toEqual([]);
+      expect([...artist.errors, ...observer.errors]).toEqual([]);
+    } finally {
+      resume.resolve();
+    }
+  });
+
   it('notifies when a server is removed by hot reload', async () => {
     const config: GatewayConfig = { ...base, servers: [stdio('a'), stdio('b')] };
     const url = await start(config);
