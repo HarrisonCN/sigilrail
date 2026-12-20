@@ -53,6 +53,28 @@ The gateway enforces the local quote under the operator's contract, not the
 supplier's billed amount. A rate assumption can still be wrong. The
 single-attempt check alone does not reserve anything.
 
+### Check the configured limits before initialization or restart
+
+```sh
+sigilrail check-model-budget --config /path/to/your-gateway.yml
+```
+
+This offline command computes the same conservative per-request USD and Token
+upper bound used by the Gateway and compares it with the configured single
+request, lifetime USD, lifetime Token, and rolling-minute Token limits. It
+lists every configured cap too small for one quoted request even if the stores
+were empty. An absent, expired, or not-yet-valid quote is reported separately.
+Exit status is 0 for `fits-empty-configured-caps`, 2 for a configuration
+without a usable quote or with an insufficient cap, and 1 for an invalid or
+unreadable configuration.
+
+A passing check is not dispatch authorization or a platform qualification. It
+does not open or initialize stores, validate credentials, check current
+reservations or restart protection, fetch provider prices, or contact the
+provider. The live Gateway still checks its current policy, authorization,
+store integrity, and reservations before dispatch. Prices remain operator
+inputs; the figures are local estimates, not provider bills.
+
 ### Optional durable lifetime allowance for local quotes
 
 Set `modelHub.openaiTextAttemptQuote.lifetimeReservation` only if you want

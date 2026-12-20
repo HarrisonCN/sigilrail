@@ -256,6 +256,22 @@ program.command('init-universal-model-keys')
     }
   });
 
+program.command('check-model-budget')
+  .description('Check whether the configured local model budget can fit one conservative quote, without opening the stores')
+  .requiredOption('-c, --config <path>', 'Path to the explicit local Model Hub budget configuration')
+  .action(async ({config}: {config:string})=>{
+    try {
+      const cfg=await loadConfig(config);
+      const {preflightModelBudget}=await import('./costs/model-budget-preflight.js');
+      const report=preflightModelBudget(cfg.modelHub,Date.now());
+      console.log(JSON.stringify(report,null,2));
+      if(!report.ok) process.exitCode=2;
+    } catch {
+      console.error('Could not check the local Model Hub budget. Validate the specified configuration first.');
+      process.exitCode=1;
+    }
+  });
+
 program.command('init-model-lifetime-hold')
   .description('Initialize a new private Model Hub lifetime quote ledger without overwriting an existing file')
   .requiredOption('-c, --config <path>', 'Path to the explicit lifetime reservation configuration')
