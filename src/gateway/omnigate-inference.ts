@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { Response } from 'express';
-import { geminiModelId, ModelInferenceSchema, type ModelInference, type NativeTextTurn } from '../providers/model-hub-config.js';
+import { geminiModelId, ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
 import type { CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
-import type { AnthropicDialogue } from '../providers/anthropic-text.js';
+import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
 import type { GeminiDialogue } from '../providers/gemini-text.js';
 import type { ResponsesTextStreamRequest } from '../providers/responses-text-stream.js';
 import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
@@ -95,15 +95,26 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     const history = system===undefined ? data.messages : data.messages.slice(1);
     if(history.length%2!==1) return undefined;
     let bytes = system===undefined ? 0 : Buffer.byteLength(system);
-    const turns:NativeTextTurn[]=[];
+    const turns:AnthropicTextTurn[]=[];
     for(const [i,turn] of history.entries()){
       if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
       bytes+=Buffer.byteLength(turn.content);
       turns.push(Object.freeze({role:turn.role,content:turn.content}));
     }
     if(bytes>8192) return undefined;
-    const dialogue={model,input:Object.freeze(turns),...(system===undefined?{}:{system})};
-    return provider==='anthropic' ? Object.freeze({provider,...dialogue}) : Object.freeze({provider,...dialogue});
+    if (provider==='anthropic') {
+      return Object.freeze({provider,model,input:Object.freeze(turns),...(system===undefined?{}:{system})});
+    }
+    // Project the native body only in this opt-in module. The adapter still
+    // sets the output cap and fixed URL; no asynchronous step precedes dispatch.
+    const parts=(text:string)=>Object.freeze([Object.freeze({text})]);
+    const contents=Object.freeze(turns.map(turn=>Object.freeze({
+      role:turn.role==='assistant' ? 'model' as const : 'user' as const,
+      parts:parts(turn.content),
+    })));
+    return Object.freeze({provider,model,input:Object.freeze({
+      contents,...(system===undefined ? {} : {systemInstruction:Object.freeze({parts:parts(system)})}),
+    })});
   }
   if (provider !== 'openai') return undefined;
 

@@ -372,8 +372,13 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
   const model='gemini/fixture-gemini';
   const history=[system,{role:'user',content:'  First '},...turns.slice(1)];
   const projected=sdkInput('chat',{model,messages:history});
-  expect(projected).toEqual({provider:'gemini',model:'fixture-gemini',input:history.slice(1),system:system.content});
-  expect(projected && Array.isArray(projected.input) && [projected,projected.input,...projected.input].every(Object.isFrozen)).toBe(true);
+  const expectedContents=[{role:'user',parts:[{text:'  First '}]},{role:'model',parts:[{text:'Hi'}]},
+    {role:'user',parts:[{text:'Next'}]}];
+  expect(projected).toEqual({provider:'gemini',model:'fixture-gemini',input:{
+    contents:expectedContents,systemInstruction:{parts:[{text:system.content}]}}});
+  const deepFrozen=(value:unknown):boolean=>value===null||typeof value!=='object'||
+    (Object.isFrozen(value)&&Object.values(value).every(deepFrozen));
+  expect(deepFrozen(projected)).toBe(true);
   const bytes=[{role:'system',content:'界'.repeat(1365)},{role:'user',content:'界'.repeat(1365)+'ok'}];
   expect(sdkInput('chat',{model,messages:bytes})).toBeDefined();
   expect(sdkInput('chat',{model,messages:[bytes[0],{...bytes[1],content:bytes[1]!.content+'a'}]})).toBeUndefined();
