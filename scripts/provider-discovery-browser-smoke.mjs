@@ -127,6 +127,7 @@ try {
   await page.locator('#mcProvider').selectOption('qwen');
   assert.match(await page.locator('#mdState').textContent(),/cannot verify/);
   await page.locator('#mcSecret').fill(manual);
+  assert(await page.locator('#mcSaveVerify').isHidden());
   await page.locator('#mcSave').click();
   await page.getByText(/Only a manual catalog is available/).waitFor();
   await page.getByRole('button',{name:'List configured models'}).click();

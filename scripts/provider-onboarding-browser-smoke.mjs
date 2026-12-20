@@ -125,7 +125,8 @@ try {
   const command='sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model deepseek/requires-review';
   assert(await offline.isHidden());
   await page.locator('#mcSecret').fill(directoryKey);
-  await page.locator('#mcSave').click();
+  // Pressing Enter keeps the original save-only behavior.
+  await page.locator('#mcSecret').press('Enter');
   await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
   assert.deepEqual(directoryCalls,[]);
   await page.locator('#mdRefresh').click();
@@ -185,10 +186,45 @@ try {
   assert.deepEqual(await kept(),['deepseek/requires-review','deepseek/other-unapproved']);
   await page.locator('#mcSecret').fill(secondDirectoryKey);
   assert.deepEqual(await kept(),[]);
-  await page.locator('#mcSave').click();
-  await page.getByText('Key saved. Provider metadata access has not been verified.',{exact:true}).waitFor();
-  await page.locator('#mdRefresh').click();
+  const saveAndVerify=page.getByRole('button',{name:'Save and verify connection',exact:true});
+  // Let the real Gateway commit the first write, but lose the browser's
+  // acknowledgement. The chained catalog request must never start.
+  const secondCredential=origin+'/api/v1/ai/credentials/anthropic';
+  let committed=false;
+  await page.route(secondCredential,async route=>{
+    const response=await route.fetch({maxRedirects:0});
+    committed=response.ok();
+    await route.abort('failed');
+  },{times:1});
+  await saveAndVerify.click();
+  await page.locator('#mcState').filter({hasText:'Refresh before making another change.'}).waitFor();
+  assert(committed);
+  assert(await saveAndVerify.isDisabled());
+  assert.deepEqual(secondDirectoryCalls,[]);
+  assert.equal(await page.locator('#mcSecret').inputValue(),'');
+  await page.locator('#mcRefresh').click();
+  await page.locator('#mcState').filter({hasText:'Key saved.'}).waitFor();
+  assert.deepEqual(secondDirectoryCalls,[]);
+  await page.locator('#mcSecret').fill(secondDirectoryKey);
+  let discoveryRevision;
+  const secondPath='/api/v1/ai/models/discovery/anthropic';
+  const observed=req=>{
+    if (new URL(req.url()).pathname===secondPath && req.method()==='POST') {
+      discoveryRevision=req.headers()['x-sigilrail-credential-revision'];
+      assert.equal(req.postData(),null);
+    }
+  };
+  page.on('request',observed);
+  const [saved]=await Promise.all([page.waitForResponse(res=>res.url()===secondCredential && res.request().method()==='PUT'),
+    saveAndVerify.click()]);
+  assert(saved.ok());
   const reviewOther=page.getByRole('button',{name:'Review authorization for anthropic/review-anthropic',exact:true});
+  await reviewOther.waitFor();
+  page.off('request',observed);
+  assert.equal(discoveryRevision,(await saved.json()).revision);
+  assert.deepEqual(secondDirectoryCalls,[true]);
+  assert.equal(await page.locator('#mcSecret').inputValue(),'');
+  assert.match(await page.locator('#mdState').textContent(),/Inference has not been verified/);
   await reviewOther.click();
   await keep.click();
   await page.locator('#mcProvider').selectOption('deepseek');
