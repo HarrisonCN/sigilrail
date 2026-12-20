@@ -43,7 +43,6 @@ import { canCall } from '../auth/tenants.js';
 import { logger } from '../utils/logger.js';
 import { VERSION } from '../utils/version.js';
 import { buildToolIndex, toMcpTool, type ToolIndex } from './naming.js';
-import { decodeToolCursor, encodeToolCursor, toolCatalogRevision, TOOL_CATALOG_CHANGED } from './tool-cursor.js';
 import { PROTOCOL_VERSIONS, adaptTool, adaptToolResult, negotiateVersion } from './compat.js';
 import { deprecate } from '../utils/deprecations.js';
 import { MCP_2024_11_05 } from '../config/v16-deprecations.js';
@@ -1386,37 +1385,16 @@ export class McpEndpoint {
     return h.digest('hex');
   }
 
-  private listTools(session: DownstreamSession, msg: JsonRpcMessage): JsonRpcMessage {
-    const params = isObject(msg.params) ? msg.params : {};
-    const cursor = decodeToolCursor(params.cursor);
-    if (params.cursor !== undefined && !cursor) {
-      return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: 'Invalid tools cursor; restart listing without a cursor' });
-    }
+  private async listTools(session: DownstreamSession, msg: JsonRpcMessage): Promise<JsonRpcMessage> {
+    const { listToolPage } = await import('./tool-cursor.js');
+    const cursor = isObject(msg.params) ? msg.params.cursor : undefined;
     const index = this.toolIndex(session.auth);
     const fingerprint = this.fingerprint(index);
-    if (!cursor) session.toolsFingerprint = fingerprint;
-    const pageSize = this.cfg.pageSize;
-    const offset = cursor?.offset ?? 0;
-    const chains = this.deps.chains?.tools(session.auth.scope) ?? [];
-    const revision = cursor || index.list.length > pageSize
-      ? toolCatalogRevision(session.clientId, session.protocolVersion, pageSize, fingerprint, chains)
-      : undefined;
-    if (cursor && (revision !== cursor.revision || offset >= index.list.length || offset % pageSize !== 0)) {
-      return rpcError(msg.id, {
-        code: JSONRPC_INVALID_PARAMS,
-        message: 'Tool catalog continuation is no longer current; restart listing without a cursor',
-        data: { reason: TOOL_CATALOG_CHANGED },
-      });
-    }
-    const page = index.list.slice(offset, offset + pageSize);
-    const tools = page.map(t => adaptTool(toMcpTool(t), session.protocolVersion));
-    const next = offset + page.length;
-    return {
-      jsonrpc: '2.0', id: msg.id as JsonRpcId,
-      result: next < index.list.length && revision
-        ? { tools, nextCursor: encodeToolCursor(next, revision) }
-        : { tools: [...tools, ...chains] },
-    };
+    if (cursor === undefined) session.toolsFingerprint = fingerprint;
+    return { jsonrpc: '2.0', id: msg.id ?? null, ...listToolPage(
+      cursor, index, session.clientId, session.protocolVersion, this.cfg.pageSize, fingerprint,
+      this.deps.chains?.tools(session.auth.scope) ?? [],
+    ) };
   }
 
   private async callTool(
