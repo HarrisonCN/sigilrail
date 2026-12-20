@@ -1,10 +1,10 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { geminiModelsEndpoint, geminiTextPayload } from './gemini-text.js';
+import { geminiModelsEndpoint, geminiTextPayload, type GeminiDialogue } from './gemini-text.js';
 import { geminiModelId } from './model-hub-config.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
-export type GeminiChatStream=Readonly<{provider:'gemini';model:string;input:string;stream:true;includeUsage:boolean}>;
+export type GeminiChatStream=Readonly<{provider:'gemini';model:string;input:string|GeminiDialogue['input'];stream:true;includeUsage:boolean}>;
 
 function check(ok:unknown):asserts ok {
   if(!ok)throw new Error('Unsupported Gemini stream frame');

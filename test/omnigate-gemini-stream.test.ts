@@ -17,6 +17,10 @@ const owner='gemini-stream-local-owner';
 const prompt='local fixture question';
 const model='gemini/fixture-gemini';
 const request={model,messages:[{role:'user',content:prompt}],stream:true,stream_options:{include_usage:true}};
+const system='Keep the answer short.';
+const history=[{role:'system',content:system},{role:'user',content:' Which colour? '},
+  {role:'assistant',content:'Teal.'},...request.messages];
+const dialogue={...request,messages:history};
 const settings={openaiCompatibleCatalog:true,openaiCompatibleInference:true,geminiChatStreaming:true,
   gemini:{apiKeyEnv:'SIGILRAIL_PROVIDER_GEMINI_STREAM_TEST',clientIds:['key:owner'],
     models:['fixture-gemini','withheld'],maxOutputTokens:64}};
@@ -71,16 +75,25 @@ const chunks=(raw:string)=>raw.split('\n').filter(l=>l.startsWith('data: ')&&l!=
 const expected={secret:credential,other:undefined,custom:undefined,accept:'text/event-stream',
   body:{contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:64,candidateCount:1}}};
 
-it('requires its own opt-in and one authorized string user on Chat only',async()=>{
+const expectedDialogue={...expected,body:{...expected.body,
+  contents:[{role:'user',parts:[{text:' Which colour? '}]},{role:'model',parts:[{text:'Teal.'}]},...expected.body.contents],
+  systemInstruction:{parts:[{text:system}]},
+}};
+
+it('requires its own opt-in and exact Chat text authorization',async()=>{
   for(const field of ['gemini','openaiCompatibleCatalog','openaiCompatibleInference']){
     expect(ModelHubSchema.safeParse({...settings,[field]:undefined}).success).toBe(false);
   }
   expect(sdkInput('chat',request)).toBeUndefined();
+  expect(sdkInput('chat',dialogue)).toBeUndefined();
+  expect(sdkInput('chat',{...dialogue,model:'anthropic/fixture-other'},true)).toBeUndefined();
   expect(Object.isFrozen(sdkInput('chat',request,true))).toBe(true);
   await serve(res=>res.end());
   await start({...settings,geminiChatStreaming:undefined,anthropicChatStreaming:true,
     anthropic:{apiKeyEnv:'SIGILRAIL_PROVIDER_SWITCH_OTHER',models:['fixture-other'],clientIds:['key:owner']}});
   expect((await post()).status).toBe(400);
+  expect((await post(dialogue)).status).toBe(400);
+  expect((await post({...dialogue,model:'anthropic/fixture-other'})).status).toBe(400);
   await gateway!.stop();
   await start();
   for(const fields of [{model:'openai/fixture'},{messages:[...request.messages,...request.messages]},
@@ -88,14 +101,20 @@ it('requires its own opt-in and one authorized string user on Chat only',async()
     {tools:[]},{max_tokens:1000},{model:'gemini/fixture:beta'},{stream_options:{include_usage:true,extra:true}}]){
     expect((await post({...request,...fields})).status).toBe(400);
   }
-  expect((await post(request,owner,'/v1/chat/completions?resume=1')).status).toBe(400);
+  const systemBytes={role:'system',content:'界'.repeat(1365)}, userBytes={role:'user',content:'界'.repeat(1365)+'ok'};
+  expect(sdkInput('chat',{...dialogue,messages:[systemBytes,userBytes]},true)).toBeDefined();
+  expect((await post({...dialogue,messages:[systemBytes,{...userBytes,content:userBytes.content+'a'}]})).status).toBe(400);
+  expect((await post({...dialogue,messages:history.slice(0,-1)})).status).toBe(400);
+  expect((await post({...dialogue,messages:[...history,history[0]]})).status).toBe(400);
+  expect((await post({...dialogue,messages:[...Array.from({length:8},()=>history.slice(1,3)).flat(),...request.messages]})).status).toBe(400);
+  expect((await post(dialogue,owner,'/v1/chat/completions?resume=1')).status).toBe(400);
   expect((await post(request,owner,undefined,undefined,{'Last-Event-ID':'0'})).status).toBe(400);
   expect((await post({model,input:prompt,stream:true},owner,'/v1/responses')).status).toBe(400);
   expect((await post({...request,model:'gemini/absent'})).status).toBe(404);
   expect(calls).toHaveLength(0);
 });
 
-it.skipIf(process.platform==='win32')('uses one real SI Key, releases text before a confirmed finish, persists one private usage event and revokes across restart',async()=>{
+it.skipIf(process.platform==='win32')('streams ordered dialogue through one real SI Key, persists one private usage event and revokes across restart',async()=>{
   dir=mkdtempSync(join(tmpdir(),'gemini-sse-'));
   const keys={file:join(dir,'keys.sqlite'),storeId:randomUUID(),
     integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_GEMINI_STREAM',issuerClientIds:['key:owner']};
@@ -117,9 +136,9 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
   const issued=await post({models:[model],rpm:3,concurrency:1,ttlSeconds:60},owner,'/api/v1/ai/keys');
   expect(issued.status).toBe(201);
   const {key,apiKey}=await issued.json();
-  expect((await post({...request,model:'gemini/withheld'},apiKey)).status).toBe(404);
+  expect((await post({...dialogue,model:'gemini/withheld'},apiKey)).status).toBe(404);
   expect(calls).toHaveLength(0);
-  const response=await post(request,apiKey);
+  const response=await post(dialogue,apiKey);
   expect(response.status).toBe(200);
   expect(response.headers.get('x-should-retry')).toBe('false');
   expect(response.headers.get('x-private')).toBeNull();
@@ -132,7 +151,7 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
       wire+=decoder.decode(item.value,{stream:true});
     }
     expect(wire).not.toContain('[DONE]');
-    expect((await post(request,apiKey)).status).toBe(429);
+    expect((await post(dialogue,apiKey)).status).toBe(429);
   } finally {go.open();}
   for(;;){
     const item=await reader.read();
@@ -148,16 +167,16 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
   expect(frames.at(-2)).toMatchObject({choices:[{finish_reason:'stop'}]});
   expect(frames.at(-1)).toMatchObject({choices:[],usage:{prompt_tokens:9,completion_tokens:5,total_tokens:14,
     prompt_tokens_details:{cached_tokens:2},completion_tokens_details:{reasoning_tokens:1}}});
-  expect(calls).toEqual([expected]);
+  expect(calls).toEqual([expectedDialogue]);
   expect((await local(localURL+'/api/v1/ai/keys/'+key.id,{method:'DELETE',headers:{authorization:'Bearer '+owner}})).status).toBe(204);
   await gateway!.stop();await start(hub,file);
-  expect((await post(request,apiKey)).status).toBe(401);
+  expect((await post(dialogue,apiKey)).status).toBe(401);
   expect(calls).toHaveLength(1);
   const events=(await (await read('/api/v1/token-usage')).json()).events;
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({provider:'gemini',invocationSurface:'si-key',siKeyId:key.id,
     attemptId:response.headers.get('x-request-id'),status:'success',totalTokens:14,cachedInputTokens:2,reasoningTokens:1,cost:null});
-  expect(JSON.stringify(events)).not.toContain(prompt);
+  for(const item of history) expect(JSON.stringify(events)).not.toContain(item.content);
   expect(JSON.stringify(events)).not.toContain('Hi, 彩色');
 });
 
@@ -213,11 +232,11 @@ it('propagates client cancellation and rejects a provisional STOP followed by a 
   });
   await start({...settings,gemini:{...settings.gemini,timeoutMs:1000}},file);
   const ac=new AbortController();
-  const active=await post(request,owner,undefined,ac.signal);
+  const active=await post(dialogue,owner,undefined,ac.signal);
   await active.body!.getReader().read();
   ac.abort();
   await closed[0]!.wait;
-  const timed=await post();
+  const timed=await post(dialogue);
   const reader=timed.body!.getReader(), decoder=new TextDecoder();let wire='';
   await expect((async()=>{
     for(;;){
@@ -236,5 +255,5 @@ it('propagates client cancellation and rejects a provisional STOP followed by a 
     expect(rows).toContainEqual(expect.objectContaining({attemptId:response.headers.get('x-request-id'),
       status,totalTokens:null,cost:null}));
   }
-  expect(calls).toHaveLength(2);
+  expect(calls).toEqual([expectedDialogue,expectedDialogue]);
 });

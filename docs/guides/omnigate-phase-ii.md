@@ -113,8 +113,8 @@ non-streaming Chat history. The existing pinned Gemini
 [generateContent endpoint](https://aistudio.google.com/api-reference/generate-content/generate-content)
 receives `user` and `model` roles in `contents`, with optional leading
 system text in `systemInstruction`. The client resends the precise history;
-this is not provider-side continuation or streamed dialogue. Gemini Responses
-still accepts only flat input.
+this is not provider-side continuation. [Gemini Chat streaming](#bounded-gemini-chat-streaming-experimental)
+is a separate opt-in; Gemini Responses still accepts only flat input.
 
 An SI Key can use both native provider and OpenAI aliases if individually granted.
 This does not change model grants, the loopback boundary, or the strict
@@ -295,15 +295,21 @@ non-text event shape.
 Reproduce with the official JS/Python SDKs using the Anthropic Chat smoke
 command above with `--stream`. It stays on a controlled loopback fixture.
 
-## Single-turn Gemini Chat streaming (experimental)
+<a id="single-turn-gemini-chat-streaming-experimental"></a>
+
+## Bounded Gemini Chat streaming (experimental)
 
 Enable `modelHub.geminiChatStreaming: true` on an existing Gemini SDK relay
 and restart its local Gateway. The switch is independent of the Anthropic
 and OpenAI switches. An exact alias must already be authorized, and the
 strict OpenAI quote profile does not allow this mode.
 
-Send the same single plain-string user Chat request as for Anthropic, with
-a configured `gemini/<model-id>` alias and `stream:true`. Gemini uses
+Use a configured `gemini/<model-id>` alias and `stream:true` with a
+single plain-string `user` message or the same bounded Chat history as in
+the non-streaming Gemini endpoint. The caller resends the full alternating
+`user` and `assistant` list ending in `user` (up to eight user turns), with
+an optional first `system` message, under the same 8 KiB UTF-8 total budget.
+Gemini uses
 [its Developer API's streaming method](https://aistudio.google.com/api-reference/generate-content/stream-generate-content),
 with the stored key in the provider header and the operator's output cap.
 The local preview accepts one text candidate and requires `STOP` or
@@ -317,10 +323,11 @@ provisional usage, and does not infer a missing terminal total. Missing
 counts remain null. The `MAX_TOKENS` finish maps to `length`, and an
 unconfirmed outcome must not be replayed automatically. Canceling the
 caller closes the local upstream connection, not necessarily provider work.
-This mode has no remote, streamed-history, multimodal or live-vendor
-qualification. It is not a spending control. The same controlled SDK smoke
-command with `--gemini-stream` tests streaming, an unconfirmed outcome,
-exact SI Key scope, persisted Token usage and revocation without vendor calls.
+This mode has no remote, multimodal or live-vendor qualification and is not
+a spending control. The same controlled SDK smoke command with
+`--gemini-dialogue-stream` (or `--gemini-stream` for one turn) tests exact
+ordered payload, streaming, an unconfirmed outcome, SI Key scope, persisted
+Token usage and revocation without vendor calls.
 
 ## Single-turn DeepSeek Chat streaming (experimental)
 
@@ -467,7 +474,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | OpenAI Responses stream | Single-turn text preview, controlled SDK and local Chromium fixtures only |
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK and cancellation tests |
-| Gemini Chat stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
+| Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
 | DeepSeek Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |

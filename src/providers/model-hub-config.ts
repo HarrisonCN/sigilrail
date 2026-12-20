@@ -52,7 +52,7 @@ export const ModelHubSchema = z.object({
   xaiResponsesStreaming: z.literal(true).optional(),
   /** Independent, single-turn Anthropic text preview on SDK-compatible Chat. */
   anthropicChatStreaming: z.literal(true).optional(),
-  /** Independent, single-turn Gemini text preview on SDK-compatible Chat. */
+  /** Independent, bounded Gemini text preview on SDK-compatible Chat. */
   geminiChatStreaming: z.literal(true).optional(),
   /** Independent, single-turn DeepSeek text preview on SDK-compatible Chat. */
   deepseekChatStreaming: z.literal(true).optional(),

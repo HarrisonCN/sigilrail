@@ -27,13 +27,13 @@ const streaming = z.object({model:base.model,stream:z.literal(true),store:z.lite
   input:z.union([text,z.tuple([z.object({role:z.literal('user'),type:z.literal('message').optional(),
     content:inputTextParts}).strict()])]),
 }).strict();
+const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
+const chatMessages = z.array(message).min(1).max(16);
 const streamingChat = z.object({
-  model:base.model,stream:z.literal(true),
-  messages:z.tuple([z.object({role:z.literal('user'),content:text}).strict()]),
+  model:base.model,stream:z.literal(true),messages:chatMessages,
   stream_options:z.object({include_usage:z.boolean()}).strict().optional(),
 }).strict();
-const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
-const chat = z.object({...base, messages:z.array(message).min(1).max(16)}).strict();
+const chat = z.object({...base, messages:chatMessages}).strict();
 // Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
 const responsesMessage=z.discriminatedUnion('role',[
   z.object({role:z.literal('user'),type:z.literal('message').optional(),
@@ -45,6 +45,39 @@ const responses = z.object({
   ...base, store:z.literal(false).optional(), instructions:text.optional(),
   input:z.union([text, z.array(responsesMessage).min(1).max(16)]),
 }).strict();
+
+type ChatMessage = z.infer<typeof message>;
+
+function singleUser(messages: readonly ChatMessage[]): string | undefined {
+  return messages.length===1 && messages[0]!.role==='user' ? messages[0]!.content : undefined;
+}
+
+// Both Gemini transports and non-streaming Anthropic share one bounded,
+// ordered plain-text history. System text is caller input, not authorization.
+function nativeChatHistory(messages: readonly ChatMessage[]) {
+  const system=messages[0]?.role==='system' ? messages[0].content : undefined;
+  const history=system===undefined ? messages : messages.slice(1);
+  if(history.length%2!==1) return undefined;
+  let bytes=system===undefined ? 0 : Buffer.byteLength(system);
+  const turns:AnthropicTextTurn[]=[];
+  for(const [i,turn] of history.entries()){
+    if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
+    bytes+=Buffer.byteLength(turn.content);
+    turns.push(Object.freeze({role:turn.role,content:turn.content}));
+  }
+  return bytes<=8192 ? {turns:Object.freeze(turns),system} : undefined;
+}
+
+function geminiHistory({turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): GeminiDialogue['input'] {
+  // Keep the projection in this opt-in module. No asynchronous step is
+  // introduced between the existing final authorization and dispatch.
+  const parts=(text:string)=>Object.freeze([Object.freeze({text})]);
+  const contents=Object.freeze(turns.map(turn=>Object.freeze({
+    role:turn.role==='assistant' ? 'model' as const : 'user' as const,
+    parts:parts(turn.content),
+  })));
+  return Object.freeze({contents,...(system===undefined ? {} : {systemInstruction:Object.freeze({parts:parts(system)})})});
+}
 
 /** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
 export function sdkInput(kind: SdkInference, body: unknown, allowStream = false): SdkInput | undefined {
@@ -69,8 +102,13 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const [provider,model,...extra]=candidate.data.model.split('/');
       if(extra.length||(provider!=='anthropic'&&provider!=='gemini'&&provider!=='deepseek'&&provider!=='moonshot'&&provider!=='qwen'&&provider!=='zai')||!model||
         !(provider==='gemini'?geminiModelId.test(model):ModelInferenceSchema.shape.model.safeParse(model).success))return undefined;
-      return Object.freeze({provider,model,input:candidate.data.messages[0].content,stream:true,
-        includeUsage:candidate.data.stream_options?.include_usage===true});
+      const {messages,stream_options}=candidate.data;
+      const includeUsage=stream_options?.include_usage===true;
+      const flat=singleUser(messages);
+      if(flat!==undefined) return Object.freeze({provider,model,input:flat,stream:true,includeUsage});
+      if(provider!=='gemini') return undefined;
+      const history=nativeChatHistory(messages);
+      return history && Object.freeze({provider,model,input:geminiHistory(history),stream:true,includeUsage});
     }
   }
   const request = (kind === 'chat' ? chat : responses).safeParse(body);
@@ -80,7 +118,7 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   const data = request.data;
   const instructions = 'instructions' in data ? data.instructions : undefined;
   const input = 'messages' in data
-    ? data.messages.length === 1 && data.messages[0]!.role === 'user' ? data.messages[0]!.content : data.messages
+    ? (singleUser(data.messages) ?? data.messages)
     : data.input;
   if (typeof input === 'string' && instructions === undefined) {
     const parsed = ModelInferenceSchema.safeParse({provider, model, input});
@@ -89,32 +127,12 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   if (!model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
   if ((provider==='anthropic' || provider==='gemini') && 'messages' in data) {
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
-    // Keep leading system text separate for the native Chat adapters.
-    // No implicit flattening or forwarding past the single supported role sequence.
-    const system = data.messages[0]?.role==='system' ? data.messages[0].content : undefined;
-    const history = system===undefined ? data.messages : data.messages.slice(1);
-    if(history.length%2!==1) return undefined;
-    let bytes = system===undefined ? 0 : Buffer.byteLength(system);
-    const turns:AnthropicTextTurn[]=[];
-    for(const [i,turn] of history.entries()){
-      if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
-      bytes+=Buffer.byteLength(turn.content);
-      turns.push(Object.freeze({role:turn.role,content:turn.content}));
-    }
-    if(bytes>8192) return undefined;
+    const history=nativeChatHistory(data.messages);
+    if (!history) return undefined;
     if (provider==='anthropic') {
-      return Object.freeze({provider,model,input:Object.freeze(turns),...(system===undefined?{}:{system})});
+      return Object.freeze({provider,model,input:history.turns,...(history.system===undefined?{}:{system:history.system})});
     }
-    // Project the native body only in this opt-in module. The adapter still
-    // sets the output cap and fixed URL; no asynchronous step precedes dispatch.
-    const parts=(text:string)=>Object.freeze([Object.freeze({text})]);
-    const contents=Object.freeze(turns.map(turn=>Object.freeze({
-      role:turn.role==='assistant' ? 'model' as const : 'user' as const,
-      parts:parts(turn.content),
-    })));
-    return Object.freeze({provider,model,input:Object.freeze({
-      contents,...(system===undefined ? {} : {systemInstruction:Object.freeze({parts:parts(system)})}),
-    })});
+    return Object.freeze({provider,model,input:geminiHistory(history)});
   }
   if (provider !== 'openai') return undefined;
 
