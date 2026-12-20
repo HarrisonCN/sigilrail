@@ -17,6 +17,9 @@ const owner='anthropic-stream-local-owner';
 const prompt='local fixture question';
 const model='anthropic/fixture-claude';
 const request={model,messages:[{role:'user',content:prompt}],stream:true,stream_options:{include_usage:true}};
+const system='Keep this response short.';
+const turns=[{role:'user',content:' Which colour? '},{role:'assistant',content:'Teal.'},...request.messages];
+const dialogue={...request,messages:[{role:'system',content:system},...turns]};
 const settings={openaiCompatibleCatalog:true,openaiCompatibleInference:true,anthropicChatStreaming:true,
   anthropic:{apiKeyEnv:'SIGILRAIL_PROVIDER_ANTHROPIC_STREAM_TEST',clientIds:['key:owner'],
     models:['fixture-claude','withheld'],maxOutputTokens:64}};
@@ -74,15 +77,23 @@ const chunks=(raw:string)=>raw.split('\n').filter(l=>l.startsWith('data: ')&&l!=
 const expected={secret:credential,version:'2023-06-01',other:undefined,custom:undefined,accept:'text/event-stream',
   body:{model:'fixture-claude',max_tokens:64,messages:request.messages,stream:true}};
 
-it('requires its own opt-in and one authorized string user on Chat only',async()=>{
+const expectedDialogue={...expected,body:{...expected.body,messages:turns,system}};
+
+it('requires its own opt-in, bounded history and exact Chat text authorization',async()=>{
   for(const field of ['anthropic','openaiCompatibleCatalog','openaiCompatibleInference']){
     expect(ModelHubSchema.safeParse({...settings,[field]:undefined}).success).toBe(false);
   }
   expect(sdkInput('chat',request)).toBeUndefined();
+  expect(sdkInput('chat',dialogue)).toBeUndefined();
+  const projected=sdkInput('chat',dialogue,true);
+  expect(projected).toEqual({provider:'anthropic',model:'fixture-claude',input:turns,system,stream:true,includeUsage:true});
+  expect(projected && Array.isArray(projected.input) && [projected,projected.input,...projected.input].every(Object.isFrozen)).toBe(true);
+  expect(sdkInput('chat',{...dialogue,messages:turns},true)).not.toHaveProperty('system');
   expect(Object.isFrozen(sdkInput('chat',request,true))).toBe(true);
   await serve(res=>res.end());
   await start({...settings,anthropicChatStreaming:undefined});
   expect((await post()).status).toBe(400);
+  expect((await post(dialogue)).status).toBe(400);
   await gateway!.stop();
   await start();
   for(const fields of [{model:'openai/fixture'},{messages:[...request.messages,...request.messages]},
@@ -90,14 +101,20 @@ it('requires its own opt-in and one authorized string user on Chat only',async()
     {tools:[]},{max_tokens:1000},{stream_options:{include_usage:true,extra:true}}]){
     expect((await post({...request,...fields})).status).toBe(400);
   }
-  expect((await post(request,owner,'/v1/chat/completions?resume=1')).status).toBe(400);
+  const systemBytes={role:'system',content:'界'.repeat(1365)}, userBytes={role:'user',content:'界'.repeat(1365)+'ok'};
+  expect(sdkInput('chat',{...dialogue,messages:[systemBytes,userBytes]},true)).toBeDefined();
+  expect((await post({...dialogue,messages:[systemBytes,{...userBytes,content:userBytes.content+'a'}]})).status).toBe(400);
+  expect((await post({...dialogue,messages:dialogue.messages.slice(0,-1)})).status).toBe(400); // No assistant prefill.
+  expect((await post({...dialogue,messages:[...dialogue.messages,dialogue.messages[0]]})).status).toBe(400);
+  expect((await post({...dialogue,messages:[...Array.from({length:8},()=>turns.slice(0,2)).flat(),...request.messages]})).status).toBe(400);
+  expect((await post(dialogue,owner,'/v1/chat/completions?resume=1')).status).toBe(400);
   expect((await post(request,owner,undefined,undefined,{'Last-Event-ID':'0'})).status).toBe(400);
   expect((await post({model,input:prompt,stream:true},owner,'/v1/responses')).status).toBe(400);
   expect((await post({...request,model:'anthropic/absent'})).status).toBe(404);
   expect(calls).toHaveLength(0);
 });
 
-it.skipIf(process.platform==='win32')('uses one real SI Key, releases text before a confirmed finish, persists one private usage event and revokes across restart',async()=>{
+it.skipIf(process.platform==='win32')('streams ordered dialogue through one real SI Key, persists one private usage event and revokes across restart',async()=>{
   dir=mkdtempSync(join(tmpdir(),'anthropic-sse-'));
   const keys={file:join(dir,'keys.sqlite'),storeId:randomUUID(),
     integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_ANTHROPIC_STREAM',issuerClientIds:['key:owner']};
@@ -119,9 +136,9 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
   const issued=await post({models:[model],rpm:3,concurrency:1,ttlSeconds:60},owner,'/api/v1/ai/keys');
   expect(issued.status).toBe(201);
   const {key,apiKey}=await issued.json();
-  expect((await post({...request,model:'anthropic/withheld'},apiKey)).status).toBe(404);
+  expect((await post({...dialogue,model:'anthropic/withheld'},apiKey)).status).toBe(404);
   expect(calls).toHaveLength(0);
-  const response=await post(request,apiKey);
+  const response=await post(dialogue,apiKey);
   expect(response.status).toBe(200);
   expect(response.headers.get('x-should-retry')).toBe('false');
   expect(response.headers.get('x-private')).toBeNull();
@@ -134,7 +151,7 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
       wire+=decoder.decode(item.value,{stream:true});
     }
     expect(wire).not.toContain('[DONE]');
-    expect((await post(request,apiKey)).status).toBe(429);
+    expect((await post(dialogue,apiKey)).status).toBe(429);
   } finally {go.open();}
   for(;;){
     const item=await reader.read();
@@ -150,16 +167,16 @@ it.skipIf(process.platform==='win32')('uses one real SI Key, releases text befor
   expect(frames.at(-2)).toMatchObject({choices:[{finish_reason:'stop'}]});
   expect(frames.at(-1)).toMatchObject({choices:[],usage:{prompt_tokens:9,completion_tokens:5,total_tokens:14,
     prompt_tokens_details:{cached_tokens:2}}});
-  expect(calls).toEqual([expected]);
+  expect(calls).toEqual([expectedDialogue]);
   expect((await local(localURL+'/api/v1/ai/keys/'+key.id,{method:'DELETE',headers:{authorization:'Bearer '+owner}})).status).toBe(204);
   await gateway!.stop();await start(hub,file);
-  expect((await post(request,apiKey)).status).toBe(401);
+  expect((await post(dialogue,apiKey)).status).toBe(401);
   expect(calls).toHaveLength(1);
   const events=(await (await read('/api/v1/token-usage')).json()).events;
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({provider:'anthropic',invocationSurface:'si-key',siKeyId:key.id,
     attemptId:response.headers.get('x-request-id'),status:'success',totalTokens:14,cacheReadTokens:2,cacheWriteTokens:3,cost:null});
-  expect(JSON.stringify(events)).not.toContain(prompt);
+  for(const item of dialogue.messages) expect(JSON.stringify(events)).not.toContain(item.content);
   expect(JSON.stringify(events)).not.toContain('Hi, 彩色');
 });
 
@@ -175,7 +192,7 @@ it('does not finish on EOF without message_stop; omitted final usage is null, ma
     startFrame+event('content_block_start',{index:0,content_block:{type:'thinking',thinking:''}}),
   ][n-1]));
   await start(settings,file);
-  const cut=await (await post()).text();
+  const cut=await (await post(dialogue)).text();
   expect(chunks(cut).at(-1)).toMatchObject({error:{code:'provider_outcome_unknown'}});
   expect(cut).not.toContain('[DONE]');
   const noUsage=await (await post()).text();
@@ -197,7 +214,7 @@ it('does not finish on EOF without message_stop; omitted final usage is null, ma
   for(const [status,totalTokens] of [['unknown',null],['success',null],['incomplete',14]]){
     expect(events).toContainEqual(expect.objectContaining({status,totalTokens,cost:null}));
   }
-  expect(calls).toEqual(Array(5).fill(expected));
+  expect(calls).toEqual([expectedDialogue,...Array(4).fill(expected)]);
 });
 
 it('propagates client cancellation and rejects a provisional message_stop followed by a timeout',async()=>{
@@ -211,11 +228,11 @@ it('propagates client cancellation and rejects a provisional message_stop follow
   });
   await start({...settings,anthropic:{...settings.anthropic,timeoutMs:1000}},file);
   const ac=new AbortController();
-  const active=await post(request,owner,undefined,ac.signal);
+  const active=await post(dialogue,owner,undefined,ac.signal);
   await active.body!.getReader().read();
   ac.abort();
   await closed[0]!.wait;
-  const timed=await post();
+  const timed=await post(dialogue);
   const reader=timed.body!.getReader(), decoder=new TextDecoder();let wire='';
   await expect((async()=>{
     for(;;){
@@ -234,5 +251,5 @@ it('propagates client cancellation and rejects a provisional message_stop follow
     expect(rows).toContainEqual(expect.objectContaining({attemptId:response.headers.get('x-request-id'),
       status,totalTokens:null,cost:null}));
   }
-  expect(calls).toHaveLength(2);
+  expect(calls).toEqual([expectedDialogue,expectedDialogue]);
 });

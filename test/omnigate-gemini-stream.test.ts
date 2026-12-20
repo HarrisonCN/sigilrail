@@ -86,14 +86,14 @@ it('requires its own opt-in and exact Chat text authorization',async()=>{
   }
   expect(sdkInput('chat',request)).toBeUndefined();
   expect(sdkInput('chat',dialogue)).toBeUndefined();
-  expect(sdkInput('chat',{...dialogue,model:'anthropic/fixture-other'},true)).toBeUndefined();
+  expect(sdkInput('chat',{...dialogue,model:'deepseek/fixture-other'},true)).toBeUndefined();
   expect(Object.isFrozen(sdkInput('chat',request,true))).toBe(true);
   await serve(res=>res.end());
-  await start({...settings,geminiChatStreaming:undefined,anthropicChatStreaming:true,
-    anthropic:{apiKeyEnv:'SIGILRAIL_PROVIDER_SWITCH_OTHER',models:['fixture-other'],clientIds:['key:owner']}});
+  await start({...settings,geminiChatStreaming:undefined,deepseekChatStreaming:true,
+    deepseek:{apiKeyEnv:'SIGILRAIL_PROVIDER_SWITCH_OTHER',models:['fixture-other'],clientIds:['key:owner']}});
   expect((await post()).status).toBe(400);
   expect((await post(dialogue)).status).toBe(400);
-  expect((await post({...dialogue,model:'anthropic/fixture-other'})).status).toBe(400);
+  expect((await post({...dialogue,model:'deepseek/fixture-other'})).status).toBe(400);
   await gateway!.stop();
   await start();
   for(const fields of [{model:'openai/fixture'},{messages:[...request.messages,...request.messages]},

@@ -50,7 +50,7 @@ export const ModelHubSchema = z.object({
   openaiResponsesStreaming: z.literal(true).optional(),
   /** Independent, single-turn Grok text preview on SDK-compatible Responses. */
   xaiResponsesStreaming: z.literal(true).optional(),
-  /** Independent, single-turn Anthropic text preview on SDK-compatible Chat. */
+  /** Independent, bounded Anthropic text preview on SDK-compatible Chat. */
   anthropicChatStreaming: z.literal(true).optional(),
   /** Independent, bounded Gemini text preview on SDK-compatible Chat. */
   geminiChatStreaming: z.literal(true).optional(),
