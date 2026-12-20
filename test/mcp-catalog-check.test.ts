@@ -1,0 +1,162 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { expect, it, vi } from 'vitest';
+import { Gateway } from '../src/gateway/index.js';
+import { validateConfig } from '../src/config/loader.js';
+import { checkMcpToolCatalog } from '../src/mcp/catalog-check.js';
+import { startStreamableHttpServer } from './fixtures/remote-servers.js';
+
+const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+const run = promisify(execFile);
+const digest = (key: string) => 'sha256:' + createHash('sha256').update(key).digest('hex');
+
+it('checks the exact paginated catalog with existing gateway scope and leaves tools untouched', async () => {
+  const ordinary = randomBytes(32).toString('base64url');
+  const wider = randomBytes(32).toString('base64url');
+  let dispatches = 0;
+  let gateway: Gateway | undefined;
+  const fixtures: Awaited<ReturnType<typeof startStreamableHttpServer>>[] = [];
+
+  async function startFixture(name: string) {
+    const fixture = await startStreamableHttpServer({
+      buildServer: () => {
+        const server = new McpServer({ name: 'catalog-check-fixture', version: '1.0.0' });
+        server.registerTool(name, { description: 'Private fixture description' }, async () => {
+          dispatches++;
+          return { content: [{ type: 'text', text: 'Not called by this check' }] };
+        });
+        return server;
+      },
+    });
+    fixtures.push(fixture);
+    return fixture.url;
+  }
+  async function execute(key: string, url: string, args: string[]) {
+    const env = { ...process.env, SIGILRAIL_MCP_CLIENT_KEY: key };
+    let stdout: string;
+    let stderr: string;
+    let status = 0;
+    try {
+      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...args], { env, timeout: 10_000 }));
+    } catch (error) {
+      const result = error as { code?: number; stdout?: string; stderr?: string };
+      if (typeof result.code !== 'number' || typeof result.stdout !== 'string') throw error;
+      ({ code: status, stdout, stderr = '' } = result);
+    }
+    const display = stdout + stderr;
+    expect(display).not.toContain(key);
+    expect(display).not.toContain('Private fixture description');
+    return { status, display, body: JSON.parse(stdout) };
+  }
+
+  try {
+    const [unity, unreal] = await Promise.all([startFixture('unity-cli-status'), startFixture('list_toolsets')]);
+    gateway = new Gateway({ ...validateConfig({
+      version: 13,
+      host: '127.0.0.1',
+      auth: { strategy: 'api-key', apiKeys: [
+        { name: 'unity', key: digest(ordinary), scope: { servers: ['unity'], tools: ['unity/unity-cli-status'] } },
+        { name: 'both', key: digest(wider), scope: { servers: ['unity', 'unreal'], tools: ['unity/unity-cli-status', 'unreal/list_toolsets'] } },
+      ] },
+      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [] },
+      servers: [
+        { id: 'unity', name: 'Unity fixture', transport: 'streamable-http', url: unity, toolsOnly: true },
+        { id: 'unreal', name: 'Unreal fixture', transport: 'streamable-http', url: unreal, toolsOnly: true },
+      ],
+    }), port: 0, logLevel: 'error' });
+    await gateway.start();
+    const url = 'http://127.0.0.1:' + gateway.address()!.port + '/mcp';
+    const unityName = 'unity__unity-cli-status';
+    const unrealName = 'unreal__list_toolsets';
+    const both = await execute(wider, url, ['--expect', unityName, unrealName]);
+    expect(both).toMatchObject({ status: 0, body: { status: 'match', toolCount: 2, missing: [], unexpectedCount: 0 } });
+
+    const missing = await execute(ordinary, url, ['--expect', unityName, unrealName]);
+    expect(missing).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 1, missing: [unrealName], unexpectedCount: 0 } });
+
+    const extras = await execute(wider, url, ['--expect', unityName]);
+    expect(extras).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 2, missing: [], unexpectedCount: 1 } });
+    expect(extras.display).not.toContain(unrealName);
+
+    expect(await execute(randomBytes(32).toString('base64url'), url, ['--expect-empty']))
+      .toMatchObject({ status: 1, body: { status: 'error', reason: 'authentication-refused' } });
+    expect(dispatches).toBe(0);
+    expect(fixtures.every(fixture => fixture.seenHeaders.every(headers => headers.authorization === undefined))).toBe(true);
+  } finally {
+    await gateway?.stop();
+    await Promise.all(fixtures.map(fixture => fixture.close()));
+  }
+}, 30_000);
+
+it('refuses non-loopback, ambiguous inputs and absent credentials before network access', async ({ onTestFinished }) => {
+  const spy = vi.fn();
+  vi.stubGlobal('fetch', spy);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const local = 'http://127.0.0.1:4071/mcp';
+  for (const [url, key, expected, empty] of [
+    ['http://example.test:4071/mcp', 'fixture', ['one'], false],
+    ['http://127.1:4071/mcp', 'fixture', ['one'], false],
+    ['http://127.0.0.1:4071/mcp?alt=1', 'fixture', ['one'], false],
+    [local, undefined, ['one'], false],
+    [local, 'fixture\n', ['one'], false],
+    [local, 'fixture', ['one', 'one'], false],
+    [local, 'fixture', ['one'], true],
+  ] as const) {
+    expect(await checkMcpToolCatalog(url, key, expected, empty)).toEqual({ status: 'error', reason: 'invalid-input' });
+  }
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it('does not follow even a same-host redirect while holding a caller credential', async () => {
+  let redirected = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/mcp') {
+      res.writeHead(307, { location: '/elsewhere' }).end();
+    } else {
+      redirected++;
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    expect(await checkMcpToolCatalog('http://127.0.0.1:' + port + '/mcp', 'fixture', ['one']))
+      .toEqual({ status: 'error', reason: 'unavailable' });
+    expect(redirected).toBe(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+for (const failure of ['cursor', 'oversize'] as const) it('rejects a partial catalog: ' + failure, async ({ onTestFinished }) => {
+  const methods: string[] = [];
+  const json = (id: number, result: unknown, headers: HeadersInit = {}) =>
+    Response.json({ jsonrpc: '2.0', id, result }, { headers });
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+    if (request.method === 'DELETE') {
+      methods.push('DELETE');
+      return new Response(null, { status: 204 });
+    }
+    const rpc = JSON.parse(String(request.body));
+    methods.push(rpc.method);
+    if (rpc.method === 'initialize') return json(rpc.id,
+      { protocolVersion: '2025-11-25', capabilities: { tools: {} } }, { 'mcp-session-id': 'local-fixture' });
+    if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (failure === 'oversize') {
+      return json(rpc.id, { tools: [{ name: 'must-not-pass', inputSchema: { type: 'object' }, description: 'x'.repeat(1024 * 1024) }] });
+    }
+    return json(rpc.id, { tools: [{ name: rpc.params.cursor ? 'two' : 'one', inputSchema: { type: 'object' } }], nextCursor: 'loop' });
+  }));
+  onTestFinished(() => vi.unstubAllGlobals());
+  expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', ['one']))
+    .toEqual({ status: 'error', reason: failure === 'oversize' ? 'limit-exceeded' : 'invalid-catalog' });
+  expect(methods[0]).toBe('initialize');
+  expect(methods.at(-1)).toBe('DELETE');
+  expect(methods).not.toContain('tools/call');
+});

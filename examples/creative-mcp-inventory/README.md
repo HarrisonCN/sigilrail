@@ -54,6 +54,10 @@ sandbox. Trust the CLI binary and its runtime context; a status response can
 contain local details. Keep both listeners on loopback. Do not expose them
 through a tunnel, public listener or reverse proxy.
 
+Before handing the endpoint to another client, use the
+[read-only scoped catalog check](../../docs/guides/conformance.md#check-a-callers-exact-local-tool-catalog)
+with that client's credential to detect missing or extra tool exposure.
+
 ## Verification scope
 
 `test/creative-mcp-inventory.test.ts` loads this exact YAML and tests an official

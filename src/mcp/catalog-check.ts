@@ -1,0 +1,148 @@
+/** Read-only point-in-time check of one running Sigilrail loopback MCP catalog. */
+import { PROTOCOL_VERSIONS } from './compat.js';
+
+const MAX_PAGES = 20;
+const MAX_TOOLS = 2048;
+const MAX_BYTES = 1024 * 1024;
+const NAME = /^[A-Za-z0-9._-]{1,128}$/;
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded';
+type Result =
+  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number }
+  | { status: 'error'; reason: Reason };
+
+class CheckError extends Error {
+  constructor(readonly reason: Reason) { super(reason); }
+}
+
+export async function checkMcpToolCatalog(
+  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false,
+): Promise<Result> {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(address);
+  if (!match || Number(match[1]) > 65535 || !key || !/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(key) ||
+      (expectEmpty ? expected.length !== 0 : expected.length === 0) || expected.length > 64 ||
+      new Set(expected).size !== expected.length || expected.some(name => !NAME.test(name))) {
+    return { status: 'error', reason: 'invalid-input' };
+  }
+
+  const signal = AbortSignal.timeout(6000);
+  let remaining = MAX_BYTES;
+  let session: string | undefined;
+  let version: string | undefined;
+
+  const headers = (): Record<string, string> => ({
+    authorization: 'Bearer ' + key,
+    accept: 'application/json, text/event-stream',
+    'cache-control': 'no-store',
+    ...(session ? { 'mcp-session-id': session } : {}),
+    ...(version ? { 'mcp-protocol-version': version } : {}),
+  });
+
+  async function responseJson(res: Response): Promise<unknown> {
+    // The local Sigilrail Gateway answers these operations in JSON. Do not
+    // connect a background event stream or parse an arbitrary upstream reply.
+    const body = res.body;
+    if (!body || res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      void body?.cancel().catch(() => undefined);
+      throw new CheckError('invalid-catalog');
+    }
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let text = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        remaining -= value.byteLength;
+        if (remaining < 0) throw new CheckError('limit-exceeded');
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      return JSON.parse(text);
+    } catch (error) {
+      void reader.cancel().catch(() => undefined);
+      if (error instanceof CheckError) throw error;
+      throw new CheckError(signal.aborted ? 'unavailable' : 'invalid-catalog');
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const post = async (message: Record<string, unknown>, id?: number): Promise<{ result?: Record<string, unknown> }> => {
+    const res = await fetch(address, {
+      method: 'POST', headers: { ...headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), ...message }),
+      signal, redirect: 'error',
+    });
+    if (res.status !== (id === undefined ? 202 : 200)) {
+      void res.body?.cancel().catch(() => undefined);
+      if (res.status === 401 || res.status === 403) throw new CheckError('authentication-refused');
+      if (res.status === 429) throw new CheckError('rate-limited');
+      throw new CheckError('unavailable');
+    }
+    if (id === undefined) {
+      void res.body?.cancel().catch(() => undefined);
+      return {};
+    }
+    // Adopt a well-formed session even if its initialization response is malformed:
+    // the finally block will attempt to close it without logging the identifier.
+    const sessionId = res.headers.get('mcp-session-id') ?? undefined;
+    if (id === 1 && sessionId && /^[\x21-\x7e]{1,160}$/.test(sessionId)) session = sessionId;
+    const value = await responseJson(res);
+    if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id || !record(value.result) || 'error' in value) {
+      throw new CheckError('invalid-catalog');
+    }
+    return { result: value.result };
+  };
+
+  try {
+    const { result } = await post({
+      method: 'initialize',
+      params: { protocolVersion: PROTOCOL_VERSIONS[0], capabilities: {}, clientInfo: { name: 'sigilrail-tool-check', version: '1' } },
+    }, 1);
+    const negotiated = result?.protocolVersion;
+    if (!session || typeof negotiated !== 'string' || !(PROTOCOL_VERSIONS as readonly string[]).includes(negotiated) ||
+        !record(result?.capabilities) || !record(result.capabilities.tools)) throw new CheckError('invalid-catalog');
+    version = negotiated;
+    await post({ method: 'notifications/initialized' });
+
+    const names = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { result: listing } = await post({ method: 'tools/list', params: cursor === undefined ? {} : { cursor } }, page + 2);
+      if (!Array.isArray(listing?.tools)) throw new CheckError('invalid-catalog');
+      for (const tool of listing.tools) {
+        if (!record(tool) || typeof tool.name !== 'string' || !NAME.test(tool.name) || names.has(tool.name) ||
+            !record(tool.inputSchema) || tool.inputSchema.type !== 'object') throw new CheckError('invalid-catalog');
+        names.add(tool.name);
+        if (names.size > MAX_TOOLS) throw new CheckError('limit-exceeded');
+      }
+      const next = listing.nextCursor;
+      if (next === undefined) {
+        const missing = expected.filter(name => !names.has(name)).sort();
+        const unexpectedCount = names.size - expected.length + missing.length;
+        return { status: missing.length || unexpectedCount ? 'mismatch' : 'match', toolCount: names.size, missing, unexpectedCount };
+      }
+      if (typeof next !== 'string' || next.length === 0 || next.length > 256 || cursors.has(next) || !listing.tools.length) {
+        throw new CheckError('invalid-catalog');
+      }
+      cursors.add(next);
+      cursor = next;
+    }
+    throw new CheckError('limit-exceeded');
+  } catch (error) {
+    return { status: 'error', reason: error instanceof CheckError ? error.reason : 'unavailable' };
+  } finally {
+    if (session) {
+      try {
+        const res = await fetch(address, { method: 'DELETE', headers: headers(), redirect: 'error', signal: AbortSignal.timeout(500) });
+        void res.body?.cancel().catch(() => undefined);
+      } catch {
+        // Cleanup is best effort; the Gateway also expires abandoned sessions.
+      }
+    }
+  }
+}
