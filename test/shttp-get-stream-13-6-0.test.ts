@@ -52,6 +52,7 @@ describe('Streamable HTTP upstream: standalone GET stream', () => {
     try {
       await channel.start();
       await channel.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+      await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(60_002);
       expect(fetcher.mock.calls.map(([, options]) => options?.method)).toEqual(['POST', 'GET']);
       expect(vi.getTimerCount()).toBe(0);

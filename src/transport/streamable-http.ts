@@ -31,12 +31,12 @@ import {
   type UpstreamChannel,
 } from './channel.js';
 import { readSseStream } from './sse-parser.js';
+import type { StandaloneGetStream } from './streamable-http-get.js';
 
 // Fits the default 16 MiB decoded multimodal policy plus base64 and the RPC
 // envelope. This transport limit also applies when that policy is not enabled.
 const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
-const MAX_STANDALONE_RETRY_HINT_MS = 60_000;
 let responseReaders: Promise<typeof import('./bounded-json.js')> | undefined;
 const loadResponseReaders = () => responseReaders ??= import('./bounded-json.js');
 
@@ -55,11 +55,8 @@ export class StreamableHttpChannel implements UpstreamChannel {
   get closeReason(): Error | undefined {
     return this.loss;
   }
-  /** 13.6.0: standalone GET stream (unsolicited server messages). */
-  private getStream?: AbortController;
-  private lastEventId?: string;
-  private getRetryHintMs = 0;
-  private getRetryTimer?: ReturnType<typeof setTimeout>;
+  /** 13.6.0: standalone GET stream, loaded only when the upstream session is initialized. */
+  private standaloneGet?: StandaloneGetStream;
   /** Open POST requests, keyed by JSON-RPC request id when they carry one. */
   private readonly inflight = new Map<JsonRpcId | symbol, AbortController>();
 
@@ -149,7 +146,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
     if (res.status === 202 || !res.body) {
       done();
       await res.body?.cancel().catch(() => {});
-      if (message.method === 'notifications/initialized') this.openGetStream(0);
+      if (message.method === 'notifications/initialized') this.openGetStream();
       return;
     }
 
@@ -194,58 +191,17 @@ export class StreamableHttpChannel implements UpstreamChannel {
     for (const m of toMessages(parsed)) this.onmessage?.(m);
   }
 
-  /** 13.6.0: open (or re-open after a drop) the standalone GET stream. Never throws. */
-  private openGetStream(attempt: number): void {
-    if (this.closed || this.loss || this.getStream || this.getRetryTimer) return;
-    const abort = new AbortController();
-    this.getStream = abort;
-    const retry = () => {
-      if (this.getStream === abort) this.getStream = undefined;
-      if (this.closed || this.loss || abort.signal.aborted || attempt >= 5) return;
-      // Honor upstream pacing without arming an unbounded timer or retrying
-      // earlier than requested. The POST / tool dispatch path is unaffected.
-      if (this.getRetryHintMs > MAX_STANDALONE_RETRY_HINT_MS) return;
-      const delay = Math.max(this.getRetryHintMs, Math.min(5000, 250 * 2 ** attempt));
-      this.getRetryTimer = setTimeout(() => {
-        this.getRetryTimer = undefined;
-        this.openGetStream(attempt + 1);
-      }, delay);
-      this.getRetryTimer.unref?.();
-    };
-    void (async () => {
-      let res: Response;
-      try {
-        res = await this.fetch(this.url, {
-          method: 'GET',
-          headers: this.requestHeaders({ Accept: 'text/event-stream', ...(this.lastEventId ? { 'Last-Event-ID': this.lastEventId } : {}) }),
-          redirect: 'error',
-          signal: abort.signal,
-        });
-      } catch (err) {
-        if (!abort.signal.aborted) logger.debug(`[${this.config.id}] GET stream failed: ${errMessage(err)}`);
-        return retry();
-      }
-      const ct = res.headers.get('content-type') ?? '';
-      if (!res.ok || !res.body || !ct.includes('text/event-stream')) {
-        // 405 = the server offers no standalone stream (allowed by the spec); anything else: give up quietly.
-        await res.body?.cancel().catch(() => {});
-        if (this.getStream === abort) this.getStream = undefined;
-        if (res.status !== 405) logger.debug(`[${this.config.id}] no GET stream (HTTP ${res.status})`);
-        return;
-      }
-      try {
-        await readSseStream(res.body, (ev) => {
-          attempt = 0;
-          if ((ev.event === undefined || ev.event === 'message') && ev.data) this.deliver(ev.data);
-        }, {
-          onLastEventId: (id) => { this.lastEventId = id; },
-          onRetry: (ms) => { this.getRetryHintMs = ms; },
-        });
-      } catch (err) {
-        if (!abort.signal.aborted) logger.debug(`[${this.config.id}] GET stream error: ${errMessage(err)}`);
-      }
-      retry();
-    })();
+  /** 13.6.0: open the independent notification stream without touching active POSTs. */
+  private openGetStream(): void {
+    void import('./streamable-http-get.js').then(({ StandaloneGetStream }) => {
+      if (this.closed || this.loss || this.standaloneGet) return;
+      this.standaloneGet = new StandaloneGetStream(
+        this.config.id, this.url, this.fetch,
+        (headers) => this.requestHeaders(headers),
+        (data) => this.deliver(data),
+      );
+      this.standaloneGet.open();
+    }).catch((err) => logger.debug(`[${this.config.id}] GET stream failed: ${errMessage(err)}`));
   }
 
   abandon(id: JsonRpcId): void {
@@ -268,10 +224,8 @@ export class StreamableHttpChannel implements UpstreamChannel {
   }
 
   private abortAll(): void {
-    clearTimeout(this.getRetryTimer);
-    this.getRetryTimer = undefined;
-    this.getStream?.abort();
-    this.getStream = undefined;
+    this.standaloneGet?.close();
+    this.standaloneGet = undefined;
     for (const c of this.inflight.values()) c.abort();
     this.inflight.clear();
   }
