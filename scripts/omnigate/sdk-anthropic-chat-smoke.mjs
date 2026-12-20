@@ -13,20 +13,22 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--anthropic-dialogue-stream|--gemini-stream|--gemini-dialogue|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--qwen-dialogue-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream|--anthropic-dialogue-stream|--gemini-stream|--gemini-dialogue|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--qwen-dialogue-stream|--zai-stream]');
 const deepseekDialogueStream=mode==='--deepseek-dialogue-stream';
-const dialogueStream=mode==='--gemini-dialogue-stream'||mode==='--anthropic-dialogue-stream'||deepseekDialogueStream;
-const streaming=mode!==undefined&&mode!=='--gemini-dialogue', gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
+const qwenDialogueStream=mode==='--qwen-dialogue-stream';
+const nonThinkingDialogue=deepseekDialogueStream||qwenDialogueStream;
+const dialogueStream=mode==='--gemini-dialogue-stream'||mode==='--anthropic-dialogue-stream'||nonThinkingDialogue;
+const streaming=mode!==undefined&&mode!=='--gemini-dialogue', gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream'||qwenDialogueStream, zai=mode==='--zai-stream';
 const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
-const providerModel=zai?'fixture-glm':qwen?'fixture-qwen':moonshot?'fixture-kimi':deepseek?(deepseekDialogueStream?'deepseek-flash':'fixture-deepseek'):gemini?'fixture-gemini':'fixture-claude';
+const providerModel=zai?'fixture-glm':qwen?(qwenDialogueStream?'qwen-plus':'fixture-qwen'):moonshot?'fixture-kimi':deepseek?(deepseekDialogueStream?'deepseek-flash':'fixture-deepseek'):gemini?'fixture-gemini':'fixture-claude';
 const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
 const privateReasoning='fixture-reasoning-not-for-clients';
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
 const nativeFetch=globalThis.fetch;
 const secret=()=>randomBytes(32).toString('base64url');
 const keys={[provider]:secret(),openai:secret()};
-const allowed=[provider+'/'+providerModel,'openai/fixture-gpt'], withheld=provider+'/'+(deepseekDialogueStream?'deepseek-v4-pro':'not-granted');
+const allowed=[provider+'/'+providerModel,'openai/fixture-gpt'], withheld=provider+'/'+(deepseekDialogueStream?'deepseek-v4-pro':qwenDialogueStream?'qwen-plus-2025-12-01':'not-granted');
 const fixed=zai?'https://api.z.ai/api/paas/v4/chat/completions'
   :qwen?'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions'
   :moonshot?'https://api.moonshot.ai/v1/chat/completions':deepseek?'https://api.deepseek.com/chat/completions'
@@ -50,9 +52,9 @@ const server=createServer(async(req,res)=>{
       delta:qwen?{function_call:null,tool_calls:null,refusal:null,...delta}:delta}],usage});
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.write(frame({role:'assistant'}));
-    if(!deepseekDialogueStream)res.write(frame({reasoning_content:privateReasoning}));
+    if(!nonThinkingDialogue)res.write(frame({reasoning_content:privateReasoning}));
     res.write(frame({content:generatedText}));
-    const usage={prompt_tokens:7,completion_tokens:3,total_tokens:10,...(!deepseekDialogueStream?{completion_tokens_details:{reasoning_tokens:1}}:{}),
+    const usage={prompt_tokens:7,completion_tokens:3,total_tokens:10,...(!nonThinkingDialogue?{completion_tokens_details:{reasoning_tokens:1}}:{}),
       ...(moonshot?{cached_tokens:2,prompt_tokens_details:{cached_tokens:2,cache_write_tokens:1}}:qwen||zai?{prompt_tokens_details:{cached_tokens:2}}:{prompt_cache_hit_tokens:2})};
     const ending=moonshot||qwen?frame({},'stop')+event({choices:[],usage}):frame(zai?{role:'assistant',content:''}:{},'stop',usage);
     if(body.messages?.[0]?.content==='unknown fixture')return res.end(ending);
@@ -179,7 +181,7 @@ try {
   const aa=system=>deepseek||moonshot||qwen||zai?{path:'/'+provider,auth:'Bearer '+keys[provider],credential:undefined,googleCredential:undefined,
     version:undefined,body:{model:providerModel,messages:messages(system),
       [moonshot?'max_completion_tokens':'max_tokens']:1024,stream:true,
-      ...(deepseekDialogueStream?{thinking:{type:'disabled'}}:{}),
+      ...(deepseekDialogueStream?{thinking:{type:'disabled'}}:{}),...(qwenDialogueStream?{enable_thinking:false}:{}),
       ...(zai?{}:{stream_options:{include_usage:true}})}}
     :gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
     version:undefined,body:{...(streaming&&!dialogueStream?{contents:[{role:'user',parts:[{text:system}]}]}:{

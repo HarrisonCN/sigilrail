@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -5,15 +6,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
+import { sdkInput } from '../src/gateway/omnigate-inference.js';
+import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
 import { TokenUsageLedger } from '../src/observability/token-usage.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 
 const native=globalThis.fetch, token='qwen-credential-local-fixture', model='qwen/fixture-qwen', owner='qwen-local-owner';
 const request={model,messages:[{role:'user',content:'Fixture prompt.'}],stream:true,stream_options:{include_usage:true}};
+const firstSystem='Plain text only.';
+const history=[{role:'system',content:firstSystem},{role:'user',content:' Which colour? '},
+  {role:'assistant',content:'Teal.'},...request.messages];
+const dialogue={...request,model:'qwen/qwen-plus',messages:history};
 const settings={openaiCompatibleCatalog:true,openaiCompatibleInference:true,qwenChatStreaming:true,
-  qwen:{apiKeyEnv:'SIGILRAIL_PROVIDER_QWEN_STREAM_TEST',clientIds:['key:owner'],models:['fixture-qwen'],maxOutputTokens:64}};
-const counts={prompt_tokens:9,completion_tokens:5,total_tokens:14,
-  prompt_tokens_details:{cached_tokens:2,text_tokens:9},completion_tokens_details:{reasoning_tokens:1,text_tokens:5}};
+  qwen:{apiKeyEnv:'SIGILRAIL_PROVIDER_QWEN_STREAM_TEST',clientIds:['key:owner'],models:['fixture-qwen','qwen-plus','qwen-plus-2025-12-01'],maxOutputTokens:64}};
+const answerCounts={prompt_tokens:9,completion_tokens:5,total_tokens:14,prompt_tokens_details:{cached_tokens:2,text_tokens:9}};
+const counts={...answerCounts,completion_tokens_details:{reasoning_tokens:1,text_tokens:5}};
 const hidden='hidden reasoning text in local fixture';
 const common={id:'vendor_fixture_private',object:'chat.completion.chunk',model:'fixture-qwen'};
 const data=(value:unknown)=>'data: '+JSON.stringify(value)+'\n\n';
@@ -22,8 +29,10 @@ const choice=(delta:unknown,finish_reason:string|null=null,usage:unknown=null)=>
 const usage=(report:unknown,other={})=>data({...common,choices:[],usage:report,...other});
 const done='data: [DONE]\n\n';
 const empty={content:'',function_call:null,tool_calls:null,refusal:null};
-const opened=choice({...empty,role:'assistant'})+choice({content:'',reasoning_content:hidden})+
-  choice({...empty,content:'Visible ',role:null})+choice({content:'文字',role:'assistant'});
+const role=choice({...empty,role:'assistant'});
+const answer=choice({...empty,content:'Visible ',role:null})+choice({content:'文字',role:'assistant'});
+const opened=role+choice({content:'',reasoning_content:hidden})+answer;
+const openedText=role+answer;
 const terminal=choice({...empty,role:null},'stop');
 const complete=terminal+usage(counts)+done;
 const latch=()=>{let open!:()=>void; const wait=new Promise<void>(resolve=>{open=resolve;});return {open,wait};};
@@ -59,8 +68,8 @@ async function start(modelHub:unknown=settings,file?:string){
     modelHub:ModelHubSchema.parse(modelHub),...(file?{tokenIntelligence:{enabled:true,sqlitePath:file}}:{})});
   await gateway.start();url='http://127.0.0.1:'+gateway.address()!.port;
 }
-const post=(body:unknown=request,signal?:AbortSignal,path='/v1/chat/completions')=>native(url+path,{
-  method:'POST',headers:{authorization:'Bearer '+owner,'content-type':'application/json'},body:JSON.stringify(body),signal,
+const post=(body:unknown=request,signal?:AbortSignal,path='/v1/chat/completions',key=owner)=>native(url+path,{
+  method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(body),signal,
 });
 const get=(path:string)=>native(url+path,{headers:{authorization:'Bearer '+owner}});
 const frames=(wire:string)=>wire.split('\n').filter(l=>l.startsWith('data: ')&&l!=='data: [DONE]').map(l=>JSON.parse(l.slice(6)));
@@ -78,6 +87,7 @@ it('requires its own opt-in and existing exact alias without a caller-controlled
   await serve(res=>res.end());
   await start({...settings,qwenChatStreaming:undefined});
   expect((await post()).status).toBe(400);
+  expect((await post(dialogue)).status).toBe(400);
   const control=await (await get('/api/v1/admin/feature-control')).json();
   expect(control.features.find((f:{id:string})=>f.id==='qwen-chat-sse')).toMatchObject({
     effective:false,action:'deployment',restartRequired:true,
@@ -87,21 +97,55 @@ it('requires its own opt-in and existing exact alias without a caller-controlled
     {messages:[...request.messages,...request.messages]}]){
     expect((await post({...request,...update})).status).toBe(400);
   }
+  for(const name of ['qwen-plus','qwen-plus-2025-12-01']){
+    const parsed=sdkInput('chat',{...dialogue,model:'qwen/'+name},true);
+    expect(parsed).toEqual({provider:'qwen',model:name,input:history,stream:true,includeUsage:true});
+    expect(parsed && Array.isArray(parsed.input) && [parsed,parsed.input,...parsed.input].every(Object.isFrozen)).toBe(true);
+  }
+  const longSystem={role:'system',content:'界'.repeat(1365)}, longUser={role:'user',content:'界'.repeat(1365)+'ok'};
+  expect(sdkInput('chat',{...dialogue,messages:[longSystem,longUser]},true)).toBeDefined();
+  for(const update of [{model},{model:'qwen/qwen-plus-latest'},{model:'qwen/qwen3.8-max'},
+    {enable_thinking:true},{reasoning_effort:'high'},{tools:[]},
+    {messages:history.map((item,i)=>i===2?{...item,reasoning_content:hidden}:item)},
+    {messages:history.slice(0,-1)},
+    {messages:[longSystem,{...longUser,content:longUser.content+'x'}]}]){
+    expect((await post({...dialogue,...update})).status).toBe(400);
+  }
+  expect((await post({...dialogue,stream:false})).status).toBe(400);
   expect((await post({...request,model:'qwen/not-granted'})).status).toBe(404);
   expect((await post({model,input:'Fixture prompt.',stream:true},undefined,'/v1/responses')).status).toBe(400);
   expect(calls).toHaveLength(0);
 });
 
-it('relays only answer text before termination; counts just the final explicit usage',async()=>{
+for(const historyModel of [undefined,'qwen-plus','qwen-plus-2025-12-01']) it.skipIf(
+  !!historyModel&&process.platform==='win32')('confirms answer usage and scope ('+(historyModel??'single turn')+')',async()=>{
+  const selected=historyModel?{...dialogue,model:'qwen/'+historyModel}:request;
   const ready=latch(),file=ledger();
   await serve(res=>{
-    res.write(opened);
-    void ready.wait.then(()=>res.end(complete));
+    res.write(historyModel?openedText:opened);
+    void ready.wait.then(()=>res.end(historyModel?terminal+usage(answerCounts)+done:complete));
   });
-  await start(settings,file);
+  const keys=historyModel?{file:join(dir!,'keys.sqlite'),storeId:randomUUID(),
+    integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_QWEN_HISTORY',issuerClientIds:['key:owner']}:undefined;
+  if(keys){
+    vi.stubEnv(keys.integrityKeyEnv,randomBytes(32).toString('base64url'));
+    UniversalModelKeys.open(keys,true).clear();
+  }
+  const hub={...settings,universalKeys:keys};
+  await start(hub,file);
+  let bearer=owner, issuedId:string|undefined;
+  if(keys){
+    const issued=await post({models:[selected.model],rpm:3,concurrency:1,ttlSeconds:240},undefined,'/api/v1/ai/keys');
+    expect(issued.status).toBe(201);
+    const grant=await issued.json();
+    bearer=grant.apiKey; issuedId=grant.key.id;
+    const ungranted=historyModel==='qwen-plus'?'qwen/qwen-plus-2025-12-01':'qwen/qwen-plus';
+    expect((await post({...selected,model:ungranted},undefined,undefined,bearer)).status).toBe(404);
+    expect(calls).toHaveLength(0);
+  }
   let wire='';
   try {
-    const response=await post();
+    const response=await post(selected,undefined,undefined,bearer);
     expect(response.status).toBe(200);
     const reader=response.body!.getReader(),decoder=new TextDecoder();
     while(!wire.includes('Visible ')){
@@ -119,15 +163,42 @@ it('relays only answer text before termination; counts just the final explicit u
   expect(wire.trimEnd().endsWith('data: [DONE]')).toBe(true);
   for(const privateText of [hidden,token,common.id,'tool_calls'])expect(wire).not.toContain(privateText);
   expect(frames(wire).map(e=>e.choices[0]?.delta?.content??'').join('')).toBe('Visible 文字');
-  expect(frames(wire).at(-2)).toMatchObject({model,choices:[{finish_reason:'stop'}]});
+  expect(frames(wire).at(-2)).toMatchObject({model:selected.model,choices:[{finish_reason:'stop'}]});
   expect(frames(wire).at(-1)).toMatchObject({choices:[],usage:{total_tokens:14,prompt_tokens_details:{cached_tokens:2}}});
   expect(calls).toEqual([{authorization:'Bearer '+token,accept:'text/event-stream',
-    body:{model:'fixture-qwen',messages:request.messages,max_tokens:64,stream:true,stream_options:{include_usage:true}}}]);
-  await gateway!.stop();await start(settings,file);
+    body:{model:historyModel??'fixture-qwen',messages:selected.messages,max_tokens:64,stream:true,stream_options:{include_usage:true},
+      ...(historyModel?{enable_thinking:false}:{})}}]);
+  if(issuedId){
+    expect((await native(url+'/api/v1/ai/keys/'+issuedId,{method:'DELETE',headers:{authorization:'Bearer '+owner}})).status).toBe(204);
+  }
+  await gateway!.stop();await start(hub,file);
+  if(issuedId)expect((await post(selected,undefined,undefined,bearer)).status).toBe(401);
+  expect(calls).toHaveLength(1);
   const {events}=await (await get('/api/v1/token-usage')).json();
   expect(events).toHaveLength(1);
-  expect(events[0]).toMatchObject({provider:'qwen',status:'success',totalTokens:14,cacheReadTokens:2,reasoningTokens:1,cost:null});
-  for(const privateText of [hidden,token,common.id,'Visible 文字','Fixture prompt.'])expect(JSON.stringify(events)).not.toContain(privateText);
+  expect(events[0]).toMatchObject({provider:'qwen',status:'success',totalTokens:14,cacheReadTokens:2,reasoningTokens:historyModel?null:1,cost:null});
+  if(issuedId)expect(events[0]).toMatchObject({invocationSurface:'si-key',siKeyId:issuedId});
+  for(const privateText of [hidden,token,common.id,'Visible 文字',...selected.messages.map(turn=>turn.content)])expect(JSON.stringify(events)).not.toContain(privateText);
+});
+
+it('rejects unexpected reasoning content or a contradictory separate usage frame for dialogue',async()=>{
+  const file=ledger();
+  await serve((res,n)=>res.end(n===1?opened+complete:openedText+complete));
+  await start(settings,file);
+  const early=await post(dialogue);
+  expect(early.status).toBe(502);
+  const error=await early.text();
+  expect(error).toContain('provider_outcome_unknown');
+  expect(error).not.toContain(hidden);
+  const wire=await (await post(dialogue)).text();
+  expect(frames(wire).at(-1)).toMatchObject({error:{code:'provider_outcome_unknown'}});
+  expect(wire).not.toContain('[DONE]');
+  expect(wire).not.toContain(hidden);
+  expect(calls).toHaveLength(2);
+  await gateway!.stop();await start(settings,file);
+  const {events}=await (await get('/api/v1/token-usage')).json();
+  expect(events).toHaveLength(2);
+  for(const row of events)expect(row).toMatchObject({status:'unknown',totalTokens:null,reasoningTokens:null});
 });
 
 it('rejects unknown finish, wrong response ID and opaque content; absent use stays unknown',async()=>{
@@ -162,14 +233,14 @@ it('aborts upstream on disconnect and does not settle a sentinel without clean E
   const closed=[latch(),latch()],file=ledger();
   await serve((res,n)=>{
     res.once('close',()=>closed[n-1]!.open());
-    res.write(n===1?opened:opened+complete);
+    res.write(n===1?openedText:openedText+terminal+usage(answerCounts)+done);
   });
   await start({...settings,qwen:{...settings.qwen,timeoutMs:1000}},file);
   const abort=new AbortController();
-  const active=await post(request,abort.signal);
+  const active=await post(dialogue,abort.signal);
   await active.body!.getReader().read(); abort.abort();
   await closed[0]!.wait;
-  const timed=await post();
+  const timed=await post(dialogue);
   const reader=timed.body!.getReader(),decoder=new TextDecoder();let wire='';
   await expect((async()=>{
     for(;;){
