@@ -15,7 +15,8 @@ Security fixes are released for the **latest published version** on npm only. Pl
 
 **Please do not open a public issue, discussion or pull request for security problems.**
 
-Report privately through GitHub:
+GitHub private vulnerability reporting is enabled for this repository.
+Use the [private reporting form](https://github.com/HarrisonCN/sigilrail/security/advisories/new) or follow these steps:
 
 1. Open this repository's **Security** tab.
 2. Click **Report a vulnerability**.
@@ -66,3 +67,39 @@ Please test only against your own local or self-hosted instances. Do not test ag
 - Always enable authentication (`auth.strategy` set to API key or JWT) when the gateway is reachable from outside your machine.
 - Set `corsOrigins` to the exact origins you need rather than allowing all origins.
 - Keep Sigilrail updated to the latest release.
+
+## Security advisories
+
+Published fixes below are historical reference, not a list of supported releases.
+For current disclosure, see [GitHub Security Advisories](https://github.com/HarrisonCN/sigilrail/security/advisories).
+
+| ID | Severity | Fixed in |
+| --- | --- | --- |
+| MGW-2026-001 | High | 13.1.0, 12.0.1, 10.9.2 |
+| MGW-2026-002 | High | 13.1.0 |
+| MGW-2026-003 | Medium | 13.1.0 |
+| MGW-2026-004 | Medium | 13.1.0 |
+| MGW-2026-005 | Medium | 13.1.1, 12.0.2, 10.9.3 |
+| MGW-2026-006 | Low | 13.1.1 |
+| MGW-2026-007 | High | 13.1.2, 12.0.3, 10.9.4 |
+| MGW-2026-008 | Medium | 13.1.2, 12.0.3, 10.9.4 |
+| MGW-2026-009 | High | 13.1.3, 12.0.4, 10.9.5 |
+| MGW-2026-010 | Medium | 13.1.3, 12.0.4, 10.9.5 |
+| MGW-2026-011 | Medium | 13.2.0, 12.0.5, 10.9.6 |
+| MGW-2026-012 | Medium | 13.3.0, 12.0.6, 10.9.7 |
+| MGW-2026-013 | High | 13.5.0, 12.0.8, 10.9.9 |
+| MGW-2026-014 | Low | 13.7.0, 12.0.10, 10.9.11 |
+| MGW-2026-015 | Medium | 14.2.0, 13.9.1, 12.0.11, 10.9.12 |
+| MGW-2026-016 | Medium | 14.3.0, 13.9.2, 12.0.12, 10.9.13 |
+| MGW-2026-017 | Low | 14.4.0, 13.9.3, 12.0.13, 10.9.14 |
+| MGW-2026-018 | Low | 14.6.0, 13.9.4, 12.0.14, 10.9.15 |
+| MGW-2026-019 | High | 14.7.0, 13.9.5, 12.0.15, 10.9.16 |
+
+## Security assurance and operations
+
+No independent third-party security audit is documented for Sigilrail.
+Maintainer review and automated CI checks are not independent audits.
+
+- [Threat model](docs/security/threat-model.md)
+- [Incident response](docs/security/incident-response.md)
+- [Supply chain integrity and verification](docs/security/supply-chain.md)
