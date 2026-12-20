@@ -22,11 +22,6 @@ const text = ModelInferenceSchema.shape.input;
 const inputTextParts=z.array(z.object({type:z.literal('input_text'),text}).strict()).min(1).max(8);
 const freezeTextParts = (parts:readonly OpenAiInputTextPart[]) =>
   Object.freeze(parts.map(part=>Object.freeze(part)));
-const streaming = z.object({model:base.model,stream:z.literal(true),store:z.literal(false).optional(),
-  // One user turn only. Never accept instructions, dialogue or media through this preview.
-  input:z.union([text,z.tuple([z.object({role:z.literal('user'),type:z.literal('message').optional(),
-    content:inputTextParts}).strict()])]),
-}).strict();
 const message = z.object({role:z.enum(['user','assistant','system']), content:text}).strict();
 const chatMessages = z.array(message).min(1).max(16);
 const streamingChat = z.object({
@@ -51,6 +46,9 @@ const responses = z.object({
   ...base, store:z.literal(false).optional(), instructions:text.optional(),
   input:z.union([text, z.array(responsesMessage).min(1).max(16)]),
 }).strict();
+// A leading system message is caller text; this subset still rejects a
+// separate instructions field, stored continuation, and other item types.
+const streaming = responses.omit({instructions:true}).extend({stream:z.literal(true)});
 
 type ChatMessage = z.infer<typeof message>;
 
@@ -90,6 +88,25 @@ function geminiHistory({turns,system}:NonNullable<ReturnType<typeof nativeChatHi
   return Object.freeze({contents,...(system===undefined ? {} : {systemInstruction:Object.freeze({parts:parts(system)})})});
 }
 
+function boundedOpenAiInput(input:OpenAiDialogue['input'], instructions?:string):OpenAiDialogue['input']|undefined {
+  // One optional leading system message OR Responses instructions. Only complete
+  // user/assistant pairs followed by the current user request are accepted.
+  let bytes = instructions === undefined ? 0 : Buffer.byteLength(instructions);
+  if (typeof input === 'string') return bytes+Buffer.byteLength(input)<=8192 ? input : undefined;
+  const first = input[0]?.role === 'system' ? 1 : 0;
+  if ((first && instructions !== undefined) || (input.length - first) % 2 !== 1) return undefined;
+  for (const [i, item] of input.entries()) {
+    if (i >= first && item.role !== ((i - first) % 2 === 0 ? 'user' : 'assistant')) return undefined;
+    if (typeof item.content==='string') bytes+=Buffer.byteLength(item.content);
+    else for(const part of item.content) bytes+=Buffer.byteLength(part.text);
+    if(bytes>8192) return undefined;
+  }
+  // Keep the array even for one user message: its encoding is not the
+  // strict quote profile's flat input.
+  return Object.freeze(input.map(item=>typeof item.content==='string' ? Object.freeze(item)
+    : Object.freeze({...item,content:freezeTextParts(item.content)})));
+}
+
 /** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
 export function sdkInput(kind: SdkInference, body: unknown, allowStream = false): SdkInput | undefined {
   if (allowStream && kind === 'responses') {
@@ -101,10 +118,8 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const input = candidate.data.input;
       if (typeof input === 'string') return Object.freeze({provider, model, input, stream:true});
       if (provider!=='openai') return undefined;
-      const [turn] = input;
-      if (turn.content.reduce((bytes,part)=>bytes+Buffer.byteLength(part.text),0)>8192) return undefined;
-      const frozen = Object.freeze([Object.freeze({...turn,content:freezeTextParts(turn.content)})] as const);
-      return Object.freeze({provider, model, input:frozen, stream:true});
+      const history=boundedOpenAiInput(input);
+      return history===undefined ? undefined : Object.freeze({provider,model,input:history,stream:true});
     }
   }
   if(allowStream && kind==='chat'){
@@ -159,30 +174,9 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   }
   if (provider !== 'openai') return undefined;
 
-  // One optional leading system message OR Responses instructions. Only complete
-  // user/assistant pairs followed by the current user request are accepted.
-  let bytes = instructions === undefined ? 0 : Buffer.byteLength(instructions);
-  if (typeof input === 'string') {
-    bytes += Buffer.byteLength(input);
-  } else {
-    const first = input[0]!.role === 'system' ? 1 : 0;
-    if ((first && instructions !== undefined) || (input.length - first) % 2 !== 1) return undefined;
-    for (const [i, item] of input.entries()) {
-      if (i >= first && item.role !== ((i - first) % 2 === 0 ? 'user' : 'assistant')) return undefined;
-      if (typeof item.content==='string') bytes+=Buffer.byteLength(item.content);
-      else for(const part of item.content) bytes+=Buffer.byteLength(part.text);
-    }
-  }
-  if (bytes > 8192) return undefined;
-  return Object.freeze({
-    provider, model, input:typeof input === 'string' ? input : Object.freeze(input.map(item => {
-      // Preserve the array (including a single user item) so the strict quoted
-      // flat-input grant cannot be reached by changing the client's encoding.
-      if(item.role==='user'&&Array.isArray(item.content))
-        return Object.freeze({...item,content:freezeTextParts(item.content)});
-      return Object.freeze(item);
-    })),
-    ...(instructions === undefined ? {} : {instructions}),
+  const bounded=boundedOpenAiInput(input,instructions);
+  return bounded===undefined ? undefined : Object.freeze({
+    provider,model,input:bounded,...(instructions===undefined?{}:{instructions}),
   });
 }
 

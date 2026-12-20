@@ -214,7 +214,10 @@ it('bounds and deeply freezes text parts without changing role, flat-input or st
     expect(sdkInput('responses',{model,input:[{...typedUser,content:candidate}]})).toBeUndefined();
   }
   expect(sdkInput('responses',{model,input:[typedUser],stream:true})).toBeUndefined();
-  for(const body of [{model,input:[...turns.slice(0,2),typedUser],stream:true},{model:'gemini/fixture',input:[typedUser]},
+  const dialogue={model,input:[...turns.slice(0,2),typedUser],stream:true};
+  expect(sdkInput('responses',dialogue)).toBeUndefined();
+  expect(sdkInput('responses',dialogue,true)).toMatchObject({input:dialogue.input,stream:true});
+  for(const body of [{model:'gemini/fixture',input:[typedUser]},
     {model,input:[{...typedUser,role:'system'},...turns]},
     {model,input:[turns[0],{...typedUser,role:'assistant'},turns[2]]}]){
     expect(sdkInput('responses',body,true)).toBeUndefined();

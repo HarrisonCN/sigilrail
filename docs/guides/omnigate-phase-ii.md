@@ -79,7 +79,7 @@ That flag does not attest to provider retention. No role grants permissions,
 tool execution or additional aliases. Existing SI Key scope, model checks
 and shared dispatch limits apply to the entire request.
 
-For non-streaming OpenAI Responses only, a `user` item may use one to
+For OpenAI Responses, a `user` item may use one to
 eight ordered text parts, e.g.
 ```json
 {"role":"user","type":"message","content":[{"type":"input_text","text":"Offer two colours."},{"type":"input_text","text":"Include their hex values."}]}
@@ -89,12 +89,12 @@ UTF-8 budget with all other messages and instructions. Historical assistant
 and system items remain string-only. This shape remains distinct from flat
 input even if it is the only item, so it is refused by the strict
 flat-text quote profile. Chat, the native preview, and other providers do not
-accept this typed form. OpenAI streaming accepts only its narrower single-turn
-subset described below.
+accept this typed form. The OpenAI streaming subset below uses the same
+history bounds without a separate `instructions` field.
 
 Other roles, images, files, tools, storage, previous-response references,
-unknown fields, query parameters, sampling options and streamed dialogue
-return errors rather than being silently dropped.
+unknown fields, query parameters and sampling options return errors rather
+than being silently dropped.
 
 ### Bounded Chat dialogue for Anthropic and Gemini aliases
 
@@ -144,7 +144,9 @@ written by the new adapter into the usage ledger or ops audit. The public
 response model is the requested Sigilrail alias, not a provider revision or
 an assertion of model entitlement.
 
-## Single-turn OpenAI Responses streaming (experimental)
+<a id="single-turn-openai-responses-streaming-experimental"></a>
+
+## OpenAI Responses streaming (experimental)
 
 Add `openaiResponsesStreaming: true` **under `modelHub`**, alongside the two
 opt-ins above and an existing authorized OpenAI connection, then restart.
@@ -175,23 +177,36 @@ uses the existing SDK usage observation; the browser adds no ledger entry.
 The public demo never offers this operation.
 
 Only `POST /v1/responses` accepts this strict subset: a configured
-`openai/<model>`, `stream:true` and optional `store:false`. The `input`
-is either one nonblank string or one `user` message with 1–8 nonblank
-`input_text` parts. The same 8 KiB UTF-8 text limit applies across all parts;
-part boundaries and order are preserved. For example, a structured input is:
+`openai/<model>`, `stream:true` and optional `store:false`. Send a nonblank
+string or a caller-supplied text history: one optional leading `system`,
+alternating `user`/`assistant` messages ending in `user`, and up to eight
+user turns. System and assistant content are strings; each user message
+may contain a string or 1–8 `input_text` parts. All texts including the
+system message share the 8 KiB UTF-8 bound; the original JSON body and
+output limits also apply. For example, a structured input is:
 
 ```json
 [{"role":"user","content":[{"type":"input_text","text":"Name two colors."},{"type":"input_text","text":"Include their hex values."}]}]
 ```
 
-This does not enable conversation history, instruction overrides, media,
-tools, query parameters, Last-Event-ID or resume. For example, with the local
-client above and an authorized model
-(**this can incur a provider charge**):
+This is [manually supplied stateless text history](https://developers.openai.com/api/docs/guides/conversation-state#manually-manage-conversation-state),
+not a stored session or a replay of provider output items. It does not
+accept top-level `instructions`, a previous response ID, assistant item
+IDs or phases, encrypted reasoning, media, tools, query parameters,
+Last-Event-ID or resume. The existing text-only output dialect is unchanged;
+models that require provider item replay or additional events are not
+qualified by this change. For example, with the local client above and
+an authorized model (**this can incur a provider charge**):
 
 ```python
+history = [
+    {"role": "system", "content": "Answer briefly."},
+    {"role": "user", "content": "Suggest a colour."},
+    {"role": "assistant", "content": "Teal."},
+    {"role": "user", "content": "What is its hex value?"},
+]
 stream = client.responses.create(model=os.environ["SIGILRAIL_MODEL_ALIAS"],
-                                 input="Hello", stream=True, store=False)
+                                 input=history, stream=True, store=False)
 completed = False
 for event in stream:
     if event.type == "response.output_text.delta":
@@ -252,8 +267,9 @@ provider dispatch, and one durable usage event per admitted attempt. Revoked
 keys remain unusable after restart. The run is a controlled fixture, not a
 claim of vendor, third-party GUI client, Windows or remote compatibility. The
 existing strict quote profile still refuses streaming; fixture Token
-observations are not bills or monetary budget enforcement. Append
-`--text-parts` (with or without `--si-key`) to verify that both SDKs send
+observations are not bills or monetary budget enforcement. Use
+`--dialogue` (optionally with `--si-key`) to verify stateless multi-turn text.
+Use `--text-parts` (with or without `--si-key`) to verify that both SDKs send
 the exact same single turn and ordered parts, including non-ASCII text and
 whitespace, through the real streaming adapter.
 

@@ -127,6 +127,9 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
       expect(outbound).toEqual([]);
     }
     expect((await call('/v1/responses',key,{...text,stream:true})).status).toBe(400);
+    expect((await call('/v1/responses',key,{...text,stream:true,input:[
+      {role:'user',content:'First'},{role:'assistant',content:'Answer'},{role:'user',content:'Next'},
+    ]})).status).toBe(400);
     expect((await call('/v1/responses',key,{...text,service_tier:'priority'})).status).toBe(400);
     expect((await call('/v1/responses',key,{...text,model:'openai/gpt-5.4-mini'})).status).toBe(404);
     const downgrade = {...config,modelHub:{...config.modelHub!,openaiTextAttemptQuote:undefined}};

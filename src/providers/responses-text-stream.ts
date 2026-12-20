@@ -1,13 +1,13 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
 import type { SseEvent } from '../transport/sse-parser.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
-import { openAiResponsesEndpoint, type OpenAiUserTextPartsMessage } from './openai-text.js';
+import { openAiResponsesEndpoint, type OpenAiDialogue } from './openai-text.js';
 import { xaiResponsesEndpoint } from './xai-text.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
 type Delta = (safe: string) => Promise<void>;
 export type OpenAiStreamRequest = Readonly<{
-  provider:'openai';model:string;input:string|readonly [OpenAiUserTextPartsMessage];stream:true;
+  provider:'openai';model:string;input:OpenAiDialogue['input'];stream:true;
 }>;
 export type ResponsesTextStreamRequest = OpenAiStreamRequest | Readonly<{
   provider:'xai';model:string;input:string;stream:true;
@@ -21,8 +21,8 @@ const identifier = (v: unknown): v is string => typeof v === 'string' && /^[a-zA
 const single = (value: unknown) => Array.isArray(value) && value.length === 1 ? value[0] as unknown : undefined;
 const textPart = (part: unknown, text: string) => object(part) && part.type === 'output_text' && part.text === text;
 
-// This is a deliberately narrow single-message dialect. Never proxy an event
-// object. In particular, instructions, tool calls and reasoning are not text.
+// Output accepts a single assistant message even with multiple input turns.
+// Never proxy an event object or treat tool calls or reasoning as answer text.
 async function readEvents(body: ReadableStream<Uint8Array>, secret: string, model: string,
   signal: AbortSignal, send: Delta, xai:boolean): Promise<InferenceResult> {
   let sequence: number | undefined, phase = 'start';

@@ -24,6 +24,14 @@ const request = {model,input,stream:true};
 const typedContents = [{type:'input_text',text:'split-输入-1'},{type:'input_text',text:'  preserve-part-2  '}];
 const typedInput = [{type:'message',role:'user',content:typedContents}];
 const typedRequest = {...request,input:typedInput,store:false};
+const prior = [
+  {role:'system',content:'Fixture system text.'},
+  {role:'user',content:'Fixture prior question.'},
+  {type:'message',role:'assistant',content:'Fixture earlier answer.'},
+];
+const dialogueRequest = {...typedRequest,input:[...prior,...typedInput]};
+const streamCases=[['flat input',request],['ordered text parts',typedRequest],
+  ['caller-supplied dialogue',dialogueRequest]] as const;
 const args = {provider:'openai',model:'fixture',input,stream:true} as const;
 const provider = {apiKeyEnv:'SIGILRAIL_PROVIDER_RESPONSES_TEST',clientIds:['key:owner'],models:['fixture'],maxOutputTokens:64};
 const settings = {openai:provider,openaiCompatibleCatalog:true,openaiCompatibleInference:true,openaiResponsesStreaming:true};
@@ -112,9 +120,10 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
   await start({...settings,openaiResponsesStreaming:undefined});
   expect((await call()).status).toBe(400);
   expect((await call(undefined,typedRequest)).status).toBe(400);
+  expect((await call(undefined,dialogueRequest)).status).toBe(400);
   await gw!.stop();
   await start();
-  for(const values of [{model:'anthropic/fixture'},{input:[{role:'user',content:'hi'}]},{instructions:'a'},
+  for(const values of [{model:'anthropic/fixture'},{instructions:'a'},
     {tools:[]},{store:true},{input:'界'.repeat(2731)},{previous_response_id:'response'},{stream_options:{}}]){
     expect((await call(undefined,{...request,...values})).status).toBe(400);
   }
@@ -131,6 +140,14 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
     {...typedRequest,input:[{...typedInput[0],content:[{type:'input_text',text:'界'.repeat(2730)},
       {type:'input_text',text:'界'}]}]},
     {...typedRequest,instructions:'unsupported'},
+    {...dialogueRequest,input:dialogueRequest.input.slice(0,-1)},
+    {...dialogueRequest,input:[...prior,{role:'system',content:'Duplicate system'},...typedInput]},
+    {...dialogueRequest,input:[{...prior[0],role:'developer'},...prior.slice(1),...typedInput]},
+    {...dialogueRequest,input:[...prior.slice(0,-1),{...prior[2],id:'previous_output'},...typedInput]},
+    {...dialogueRequest,input:[...prior.slice(0,-1),{...prior[2],phase:'final_answer'},...typedInput]},
+    {...dialogueRequest,input:[...prior.slice(0,-1),{type:'reasoning',encrypted_content:'not text'},...typedInput]},
+    {...dialogueRequest,input:[...Array.from({length:17},(_,i)=>({role:i%2?'assistant':'user',content:'x'}))]},
+    {...dialogueRequest,input:[{...prior[0],content:'界'.repeat(2730)},...prior.slice(1),...typedInput]},
   ])expect((await call(undefined,body)).status).toBe(400);
   const atBound=Array.from({length:8},()=>({type:'input_text',text:'界'.repeat(341)+'x'}));
   const parsed=sdkInput('responses',{...typedRequest,input:[{role:'user',content:atBound}]},true);
@@ -138,6 +155,13 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
   expect(parsed && typeof parsed.input!=='string' && Object.isFrozen(parsed.input) &&
     Object.isFrozen(parsed.input[0]) && Object.isFrozen(parsed.input[0]?.content) &&
     Array.isArray(parsed.input[0]?.content) && parsed.input[0].content.every(Object.isFrozen)).toBe(true);
+  const atHistoryBound=[{role:'system',content:'界'.repeat(2727)}, {role:'user',content:'abcde'},
+    {role:'assistant',content:'xy'},{role:'user',content:[{type:'input_text',text:'OK'},{type:'input_text',text:'!!'}]}];
+  expect(sdkInput('responses',{...dialogueRequest,input:atHistoryBound},true)?.input).toEqual(atHistoryBound);
+  expect(sdkInput('responses',{...dialogueRequest,input:[{role:'user',content:'hi'}]},true)?.input)
+    .toEqual([{role:'user',content:'hi'}]);
+  const maxTurns=[prior[0],...Array.from({length:15},(_,i)=>({role:i%2?'assistant':'user',content:'x'}))];
+  expect(sdkInput('responses',{...dialogueRequest,input:maxTurns},true)?.input).toEqual(maxTurns);
   expect((await call('/v1/chat/completions',{model,stream:true,messages:[{role:'user',content:'hi'}]})).status).toBe(400);
   expect((await call('/api/v1/ai/inference',args)).status).toBe(400);
   expect((await call(undefined,request,caller,{'Last-Event-ID':'2'})).status).toBe(400);
@@ -146,11 +170,13 @@ it('requires all opt-ins, current authority and an exact alias; no widening to C
   expect((await call(undefined,request,caller,{origin:'https://outside.invalid'})).status).toBe(403);
   expect((await call(undefined,{...request,model:'openai/missing'})).status).toBe(404);
   expect((await call(undefined,{...typedRequest,model:'openai/missing'})).status).toBe(404);
+  expect((await call(undefined,{...dialogueRequest,model:'openai/missing'})).status).toBe(404);
+  expect((await call(undefined,dialogueRequest,caller,{'Last-Event-ID':'2'})).status).toBe(400);
   expect((await call(undefined,typedRequest,caller,{'Last-Event-ID':'2'})).status).toBe(400);
   expect(outbound).toBe(0);
 });
 
-it.each([['flat input',request],['ordered text parts',typedRequest]])(
+it.each(streamCases)(
   'streams %s before completion, retains SI limits, persists one private observation and rechecks revocation',
   async(_label,payload)=>{
   dir=mkdtempSync(join(tmpdir(),'responses-stream-'));
@@ -217,7 +243,8 @@ it.each([['flat input',request],['ordered text parts',typedRequest]])(
     const rows=db.prepare('SELECT metadata FROM token_usage_v1').all();
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(answer);
-    for(const hidden of [caller,apiKey,secret,input,...typedContents.map(part=>part.text),message.id,meta.id]){
+    for(const hidden of [caller,apiKey,secret,input,...typedContents.map(part=>part.text),
+      ...prior.map(turn=>turn.content),message.id,meta.id]){
       expect(wire).not.toContain(hidden);
       expect(JSON.stringify(rows)).not.toContain(hidden);
     }
@@ -264,7 +291,7 @@ it('does not send credentials, raw errors or success after ambiguous EOF, and pr
   expect(outbound).toBe(6);
 });
 
-it.each([['flat input',request],['ordered text parts',typedRequest]])(
+it.each(streamCases)(
   'distinguishes cancellation from timeout for %s without retry or provisional counts',async(_label,payload)=>{
   const closed=[latch(),latch(),latch()];
   await serve((res,n)=>{
