@@ -1,0 +1,94 @@
+# Opt-in Linux profile; run in place of the two-editor example.
+# Use distinct caller digests and approved absolute Blender executable and scene paths.
+version: 13
+host: 127.0.0.1
+port: 4071
+logLevel: info
+
+auth:
+  strategy: api-key
+  apiKeys:
+    - name: creative-inventory
+      key: "${SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST}"
+      scope:
+        servers: [unity, unreal]
+        tools: [unity/unity-cli-status, unreal/list_toolsets]
+        rateLimit: {limit: 12, windowSeconds: 60}
+
+    - name: creative-blender-inventory
+      key: "${SIGILRAIL_CREATIVE_BLENDER_KEY_DIGEST}"
+      scope:
+        servers: [unity, unreal, blender]
+        tools: [unity/unity-cli-status, unreal/list_toolsets, blender/get_scene_inventory]
+        rateLimit: {limit: 12, windowSeconds: 60}
+
+security:
+  authLockout: true
+  dnsRebindingProtection: true
+
+mcp:
+  toolNaming: prefix
+  allowedOrigins: []
+
+policy:
+  default: deny
+  rules:
+    - name: Unity CLI status only
+      effect: allow
+      clients: ["key:creative-inventory", "key:creative-blender-inventory"]
+      servers: [unity]
+      tools: [unity-cli-status]
+    - name: Unreal toolset inventory only
+      effect: allow
+      clients: ["key:creative-inventory", "key:creative-blender-inventory"]
+      servers: [unreal]
+      tools: [list_toolsets]
+
+    - name: Blender object counts only
+      effect: allow
+      clients: ["key:creative-blender-inventory"]
+      servers: [blender]
+      tools: [get_scene_inventory]
+
+servers:
+  - id: unity
+    name: Unity CLI status
+    transport: stdio
+    # Prefer the absolute path to the trusted, already installed Unity CLI.
+    command: unity
+    args: [mcp, --tools, unity-cli-status]
+    env:
+      DO_NOT_TRACK: "1"
+      UNITY_NO_CLI_INVOKED_TELEMETRY: "1"
+      UNITY_NO_CRASH_REPORT: "1"
+      UNITY_NO_UPDATE_CHECK: "1"
+    timeoutMs: 5000
+    maxConcurrency: 1
+    maxQueue: 0
+    toolsOnly: true
+    tools:
+      allow: [unity-cli-status]
+  - id: unreal
+    name: Unreal Editor 5.9
+    transport: streamable-http
+    url: http://127.0.0.1:8000/mcp
+    timeoutMs: 5000
+    maxConcurrency: 1
+    maxQueue: 0
+    toolsOnly: true
+    tools:
+      allow: [list_toolsets]
+
+  - id: blender
+    name: Blender local snapshot inventory
+    transport: stdio
+    command: node
+    args: ["./scene-inventory.mjs", "${SIGILRAIL_BLENDER_EXECUTABLE}", "${SIGILRAIL_BLENDER_SCENE}"]
+    isolation:
+      cwd: .
+    timeoutMs: 8000
+    maxConcurrency: 1
+    maxQueue: 0
+    toolsOnly: true
+    tools:
+      allow: [get_scene_inventory]

@@ -69,3 +69,6 @@ To also read a Figma selection outline under a separate credential, use the
 [opt-in Figma profile](../creative-mcp-with-figma/README.md) in place of this
 configuration. It uses the same local endpoint and preserves the existing
 Unity/Unreal-only key scope.
+
+Use the [opt-in Blender profile](../creative-mcp-with-blender/README.md)
+instead to add bounded Blender object counts under a different credential.
