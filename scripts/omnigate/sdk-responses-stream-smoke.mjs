@@ -14,13 +14,20 @@ import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local
 import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 
 const [entry,...flags]=process.argv.slice(2);
-assert(entry && flags.every(x=>x==='--si-key'||x==='--text-parts'||x==='--xai') && flags.length===new Set(flags).size,
-  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key] [--text-parts|--xai]');
-const viaSI=flags.includes('--si-key'), viaParts=flags.includes('--text-parts'), xai=flags.includes('--xai');
-assert(!xai||!viaParts,'Grok Responses stream accepts a single flat text input');
+assert(entry && flags.every(x=>x==='--si-key'||x==='--text-parts'||x==='--dialogue'||x==='--xai') &&
+  flags.length===new Set(flags).size,
+  'Usage: node scripts/omnigate/sdk-responses-stream-smoke.mjs /path/to/openai/index.mjs [--si-key] [--text-parts|--dialogue|--xai]');
+const viaSI=flags.includes('--si-key'), viaParts=flags.includes('--text-parts'),
+  viaDialogue=flags.includes('--dialogue'), xai=flags.includes('--xai');
+assert(Number(viaParts)+Number(viaDialogue)+Number(xai)<=1,'Choose at most one stream dialect');
 const provider=xai?'xai':'openai', optIn=xai?'xaiResponsesStreaming':'openaiResponsesStreaming';
 const modes=['barrier','helper','truncated'];
-const prompt=mode=>viaParts ? [{role:'user',type:'message',content:[
+const history=viaDialogue?[
+  {role:'system',content:'Fixture system text.'},
+  {role:'user',content:'Fixture prior question.'},
+  {role:'assistant',content:'Fixture earlier answer.'},
+]:[];
+const prompt=mode=>viaParts||viaDialogue ? [...history,{role:'user',type:'message',content:[
   {type:'input_text',text:mode},{type:'input_text',text:' preserved 中文 '},
 ]}] : mode;
 const {default:OpenAI}=await import(pathToFileURL(entry).href);
@@ -35,7 +42,7 @@ const fixture=createServer(async(req,res)=>{
   const body=JSON.parse(raw);
   assert(req.headers.authorization==='Bearer '+secret,'Controlled provider received the wrong credential');
   assert.equal(req.headers.accept,'text/event-stream');
-  const mode=viaParts ? body.input?.[0]?.content?.[0]?.text : body.input;
+  const mode=viaParts||viaDialogue ? body.input?.at(-1)?.content?.[0]?.text : body.input;
   assert(modes.includes(mode),'Unexpected upstream request');
   assert.deepEqual(body,{model:'fixture',input:prompt(mode),stream:true,store:false,max_output_tokens:128});
   requests.push(body.input);
@@ -182,10 +189,16 @@ c = OpenAI(api_key=os.environ["SDK_KEY"], base_url=os.environ["SDK_BASE"], max_r
 m = os.environ["SDK_MODEL"]
 delegated = os.environ.get("SDK_SI_MODE") == "1"
 parts = os.environ.get("SDK_PARTS_MODE") == "1"
+dialogue = os.environ.get("SDK_DIALOGUE_MODE") == "1"
+history = [
+    {"role": "system", "content": "Fixture system text."},
+    {"role": "user", "content": "Fixture prior question."},
+    {"role": "assistant", "content": "Fixture earlier answer."},
+] if dialogue else []
 def prompt(mode):
-    if not parts:
+    if not parts and not dialogue:
         return mode
-    return [{"role": "user", "type": "message", "content": [
+    return [*history, {"role": "user", "type": "message", "content": [
         {"type": "input_text", "text": mode},
         {"type": "input_text", "text": " preserved 中文 "},
     ]}]
@@ -217,7 +230,7 @@ assert not any(e.type == "response.completed" for e in truncated)
 if delegated:
     refuse(m, 429)
 print("OpenAI Python SDK", openai.__version__)
-`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_MODEL:model,SDK_WITHHELD:withheld,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0',SDK_PARTS_MODE:viaParts?'1':'0'},
+`],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:baseURL,SDK_MODEL:model,SDK_WITHHELD:withheld,SDK_KEY:viaSI?clients[1].apiKey:token,SDK_SI_MODE:viaSI?'1':'0',SDK_PARTS_MODE:viaParts?'1':'0',SDK_DIALOGUE_MODE:viaDialogue?'1':'0'},
     stdio:['ignore','pipe','inherit'],timeout:30000});
   createInterface({input:py.stdout}).on('line',line=>line==='first-delta'?proceed():console.log(line));
   await new Promise((resolve,reject)=>{
@@ -229,7 +242,7 @@ print("OpenAI Python SDK", openai.__version__)
   function verifyUsage(rows) {
     assert.equal(rows.length,6);
     assert(rows.every(x=>x.provider===provider));
-    assert(!JSON.stringify(rows).includes(hidden));
+    for(const text of [hidden,...history.map(turn=>turn.content)])assert(!JSON.stringify(rows).includes(text));
     assert.equal(new Set(rows.map(x=>x.attemptId)).size,6);
     assert.equal(rows.filter(x=>x.status==='success'&&x.totalTokens===6&&x.cost===null).length,4);
     assert.equal(rows.filter(x=>x.status==='unknown'&&x.totalTokens===null&&x.cost===null).length,2);

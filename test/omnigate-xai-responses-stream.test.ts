@@ -102,7 +102,8 @@ it('keeps its own Responses opt-in, exact alias and flat single-turn, with no to
   });
   await gateway!.stop();await start();
   for(const update of [{store:true},{tools:[]},{max_output_tokens:1024},{previous_response_id:'existing'},
-    {input:[{role:'user',content:[{type:'input_text',text:'not in the flat subset'}]}]}]){
+    {input:[{role:'user',content:[{type:'input_text',text:'not in the flat subset'}]}]},
+    {input:[{role:'user',content:'hello'},{role:'assistant',content:'hi'},{role:'user',content:'follow-up'}]}]){
     expect((await post({...request,...update})).status).toBe(400);
   }
   expect((await post({...request,model:'xai/not-granted'})).status).toBe(404);
