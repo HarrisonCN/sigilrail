@@ -18,17 +18,20 @@ const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
 const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key(), secondDirectoryKey=key();
-const calls = [], directoryCalls=[], secondDirectoryCalls=[];
+const calls = [], directoryCalls=[], secondDirectoryCalls=[], requestedGeminiLimits=[];
 const quoteProviderSecret = key(), quoteProviderEnv = 'SIGILRAIL_PROVIDER_QUOTE_BROWSER';
 const budgetObserver = key();
 const quoteBudgetEnv = 'SIGILRAIL_MODEL_BUDGET_QUOTE_BROWSER';
-const quotedCalls = [];
+const quotedCalls = [], requestedQuotedLimits=[];
 const fixture = createServer((req, res) => {
   if (req.url==='/quoted-response') {
     assert.equal(req.method,'POST');
     assert.equal(req.headers.authorization,'Bearer '+quoteProviderSecret);
-    req.resume();
+    let body='';
+    req.setEncoding('utf8');
+    req.on('data',chunk=>{body+=chunk;});
     req.once('end',()=>{
+      requestedQuotedLimits.push(JSON.parse(body).max_output_tokens);
       quotedCalls.push('dispatched');
       // Deliberately omit a completion. The Gateway cannot rule out upstream work
       // or charges and must keep the whole conservative hold.
@@ -56,10 +59,17 @@ const fixture = createServer((req, res) => {
     : req.method === 'POST' && req.url === '/models/gemini-fixture:generateContent' ? 'infer' : null;
   if (!operation || req.headers['x-goog-api-key'] !== provider) return res.writeHead(400).end();
   calls.push(operation);
-  res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(operation === 'list'
-    ? {models:['gemini-fixture','discovered-only',...Array.from({length:10},(_,i)=>'other-'+i),'extra-allowed'].map(id=>({name:'models/'+id}))}
-    : {candidates:[{finishReason:'STOP',content:{parts:[{text:'fixture response'}]}}],
+  if (operation === 'list') return res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(
+    {models:['gemini-fixture','discovered-only',...Array.from({length:10},(_,i)=>'other-'+i),'extra-allowed'].map(id=>({name:'models/'+id}))}));
+  let body='';
+  req.setEncoding('utf8');
+  req.on('data',chunk=>{body+=chunk;});
+  req.once('end',()=>{
+    requestedGeminiLimits.push(JSON.parse(body).generationConfig.maxOutputTokens);
+    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(
+      {candidates:[{finishReason:'STOP',content:{parts:[{text:'fixture response'}]}}],
        usageMetadata:{promptTokenCount:2,candidatesTokenCount:4,totalTokenCount:6}}));
+  });
 });
 const nativeFetch = fetch;
 const dir = await mkdtemp(join(tmpdir(),'provider-onboarding-'));
@@ -396,8 +406,10 @@ try {
   await page.locator('#ukUseLocalBase').click();
   assert.equal(await page.locator('#ukBase').inputValue(),origin+'/v1');
   await page.locator('#ukRpm').fill('3');
+  await page.locator('#ukOutputTokens').fill('64');
   await page.locator('#ukCreate').click();
   await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukList').getByText(/Key output limit: 64 tokens/).waitFor();
   const token = await page.locator('#ukSecret').inputValue();
   assert.match(token,/^sk-si-[A-Za-z0-9_-]{43}$/);
   // Drafting the next key must not change the grant shown for this secret.
@@ -442,6 +454,7 @@ try {
   assert.deepEqual(calls,['list']);
   assert.equal((await invoke('gemini/gemini-fixture')).status,200);
   assert.deepEqual(calls,['list','infer']);
+  assert.deepEqual(requestedGeminiLimits,[64]);
   await page.locator('#ukRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
   // This gateway has only process-local counters. Do not substitute them for history.
@@ -714,6 +727,7 @@ try {
     await remember(page,issuer);
     await grants.selectOption('openai/'+target);
     await page.locator('#ukUseLocalBase').click();
+    await page.locator('#ukOutputTokens').fill('16');
     await page.locator('#ukCreate').click();
     await page.locator('#ukOnce').waitFor();
     await page.locator('#ukTest').click();
@@ -747,6 +761,7 @@ try {
   await prepareQuoted();
   await submitQuoted(402,'model_lifetime_hold_exhausted','This test was not sent. The Gateway’s lifetime amount allowance is exhausted. This limit is not a provider bill.');
   assert.deepEqual(quotedCalls,['dispatched']);
+  assert.deepEqual(requestedQuotedLimits,[16]); // Both deployment reservations still include the configured 32.
   assert.deepEqual(errors,[]);
   console.log('SI Key test diagnostics: a dispatched unknown outcome is not called free; the persisted lifetime quote then rejects before provider dispatch after restart, with no retry.');
 

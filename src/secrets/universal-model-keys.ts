@@ -23,6 +23,7 @@ export const keyGrant = z.object({
   note: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional(),
   rpm: z.number().int().min(1).max(6),
   concurrency: z.number().int().min(1).max(2),
+  maxOutputTokens: z.number().int().min(16).max(4096).optional(),
 }).strict();
 const rowSchema = keyGrant.extend({
   id: z.uuid(),
@@ -186,8 +187,8 @@ export class UniversalModelKeys {
       const binding = this.#owner(owner,ownerVerifier);
       const old = rows.find(row=>row.owner===owner && row.id===id && row.ownerBinding===binding);
       if (!old || !this.#current(old) || old.issuedAt>now || old.expiresAt<=now || !stillAllowed(old.models)) return undefined;
-      const {models,rpm,concurrency,name,note,paused}=old;
-      return this.#mint(rows.filter(row=>row.id!==id),owner,binding,{models,rpm,concurrency,name,note},old.expiresAt,now,paused);
+      const {models,rpm,concurrency,name,note,paused,maxOutputTokens}=old;
+      return this.#mint(rows.filter(row=>row.id!==id),owner,binding,{models,rpm,concurrency,name,note,maxOutputTokens},old.expiresAt,now,paused);
     });
   }
 

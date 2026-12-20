@@ -831,7 +831,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       return sdkHandlers!.sdkError(res, 400, 'unsupported_request', 'Text streaming unavailable');
     }
     const grant = delegated.get(req);
-    const maxOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
+    const deploymentOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
+    // A grant can reduce the requested output ceiling, never raise deployment policy.
+    const maxOutputTokens = Math.min(deploymentOutputTokens, grant?.maxOutputTokens ?? deploymentOutputTokens);
     const terms = config?.openaiTextAttemptQuote;
     if (terms) {
       // The opt-in covers this Hub, not just one route callers could bypass.
@@ -846,7 +848,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
       // Don't let an observed clock regression or stalled clock restore an
       // expired tariff in this running process. Restart assumes a trusted clock.
       const quote = wall < lastQuoteWall || wall < terms.validFrom
-        ? 'unavailable' : admitOpenAiTextAttempt(terms,maxOutputTokens,quoteNow);
+        ? 'unavailable' : admitOpenAiTextAttempt(terms,deploymentOutputTokens,quoteNow);
       lastQuoteWall = Math.max(lastQuoteWall,wall);
       if (quote === 'over-limit') return sdkHandlers!.sdkError(res,402,'model_attempt_quote_over_limit','Local quote exceeds the single-attempt limit');
       if (quote !== 'approved') return sdkHandlers!.sdkError(res,503,'model_attempt_quote_unavailable','Current text quote is unavailable');
@@ -872,7 +874,8 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (terms?.lifetimeReservation) {
       const expected = ctx.config(), generation = ctx.generation();
       const decision = grant && current.apiKeyEnv && ctx.lifetimeBudget?.reserveDispatch({
-        id:attemptId,revision:'g'+generation+'.'+grant.id,terms,maxOutputTokens,providerSecret:secret,
+        // Keep the existing conservative USD and token reservations independent of a key's output ceiling.
+        id:attemptId,revision:'g'+generation+'.'+grant.id,terms,maxOutputTokens:deploymentOutputTokens,providerSecret:secret,
         grantExpiresAt:grant.expiresAt,
         authorized:()=>!res.destroyed && ctx.active() && ctx.config()===expected && ctx.generation()===generation &&
           delegated.get(req)===grant && canUse(req,current.clientIds) &&

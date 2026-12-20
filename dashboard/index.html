@@ -772,7 +772,7 @@ tbody tr:hover { background: var(--surface-2); }
   <section class="view" id="view-universal-keys" aria-labelledby="ukTitle">
     <div class="page-head"><h1 id="ukTitle" tabindex="-1" data-i18n="ukTitle">Universal API Keys</h1>
       <button class="btn sm" id="ukBack" type="button" data-i18n="ukBack">Back to Model Hub</button></div>
-    <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. The process-local limits below are separate from any deployment budget.</p></aside>
+    <aside class="mh-banner"><p data-i18n="ukBoundary">Local preview. Only explicitly allowed model aliases. Request rate, concurrency and output limits are separate from any spending budget.</p></aside>
     <div id="ukHandoff" class="row" hidden><p data-i18n="ukHandoffHelp">Provider managers cannot call models. Sign in as an authorized SI Key issuer to continue with the selected model aliases.</p>
       <button id="ukHandoffSignIn" class="btn sm" type="button" data-i18n="ukHandoffSignIn">Sign in as key issuer</button></div>
     <p id="ukStatus" class="mh-state muted" role="status" aria-live="polite"></p>
@@ -788,6 +788,7 @@ tbody tr:hover { background: var(--surface-2); }
             <label><span data-i18n="ukExpiry">Valid for (minutes)</span><input id="ukExpiry" class="input" type="number" min="1" max="1440" value="60" required></label>
             <label><span>RPM</span><input id="ukRpm" class="input" type="number" min="1" max="6" value="2" required></label>
             <label><span data-i18n="ukConcurrency">Concurrency</span><input id="ukConcurrency" class="input" type="number" min="1" max="2" value="1" required></label>
+            <label><span data-i18n="ukOutputTokens">Output token limit per request (optional)</span><input id="ukOutputTokens" class="input" type="number" min="16" max="4096" step="1"></label>
           </div>
           <button id="ukCreate" class="btn primary" type="submit" disabled data-i18n="ukCreate">Create API key</button>
         </form>
@@ -1429,12 +1430,14 @@ const I18N = {
     mcTitle: 'Provider keys', mcEncryptedHelp: 'Keys are encrypted in this gateway’s local store and survive restart. Saving a key does not test its validity or discover models.', mcHelp: 'Keys live only in this gateway process and disappear on restart. Saving a key does not test the provider or discover models.',
     ukTitle: "Universal API Keys",
     ukBack: "Back to Model Hub",
-    ukBoundary: "Local preview. Only explicitly allowed model aliases. These process-local limits are not spending caps; a separate deployment budget may apply.",
+    ukBoundary: "Local preview. Only explicitly allowed model aliases. Request rate, concurrency and output limits are separate from any spending budget.",
     ukGrant: "Model permissions",
     ukModels: "Configured model aliases (select up to 16)",
     ukSelectAll: "Select all available",
     ukExpiry: "Valid for (minutes)",
     ukConcurrency: "Concurrency",
+    ukOutputTokens: "Output token limit per request (optional)",
+    ukOutputLimit: "Key output limit: {n} tokens (deployment may be lower)",
     ukCreate: "Create API key",
     ukManage: "Your keys",
     ukOnce: "Copy your key now",
@@ -1769,12 +1772,14 @@ const I18N = {
     mcTitle: '供应商密钥', mcEncryptedHelp: '密钥加密保存在当前网关的本地存储中，重启后仍可使用。保存不代表通过供应商验证，也不会发现模型。', mcHelp: '密钥只保存在当前网关进程中，重启即丢失。保存不代表通过供应商验证，也不会发现模型。',
     ukTitle: "通用 API 密钥",
     ukBack: "返回 Model Hub",
-    ukBoundary: "仅限本机预览和显式授权的模型。此处按进程计量的限制不是消费上限；部署可以另设本地预算。",
+    ukBoundary: "仅限本机预览和显式授权的模型。请求速率、并发和输出限制与消费预算分别设定。",
     ukGrant: "模型权限",
     ukModels: "已配置模型别名（最多选 16 项）",
     ukSelectAll: "全选可用别名",
     ukExpiry: "有效分钟数",
     ukConcurrency: "并发",
+    ukOutputTokens: "单次输出 Token 上限（可选）",
+    ukOutputLimit: "密钥输出上限：{n} Token（部署上限可能更低）",
     ukCreate: "创建 API 密钥",
     ukManage: "你的密钥",
     ukOnce: "现在复制密钥",
@@ -4300,7 +4305,7 @@ function ukClear() {
 function ukReset() {
   uk.op?.abort(); uk.op = null; uk.ready = false; uk.models = []; uk.keys = [];
   uk.handoff = []; $('#ukHandoff').hidden = true;
-  ukClear(); $('#ukBase').value = ''; ukRender(); ukStatus('ukUnavailable');
+  ukClear(); $('#ukBase').value = ''; $('#ukOutputTokens').value = ''; ukRender(); ukStatus('ukUnavailable');
 }
 function ukStorageChanged(event) {
   // Match getKey(): this tab's session takes precedence over a remembered login.
@@ -4425,7 +4430,7 @@ function ukRender() {
   const current = new Set(Array.from($('#ukModels').selectedOptions, e => e.value));
   $('#ukModels').replaceChildren(...uk.models.map(model => new Option(model,model,false,current.has(model))));
   const locked = !uk.ready || !!uk.op;
-  for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency','ukName','ukNote']) $('#'+id).disabled = locked;
+  for (const id of ['ukCreate','ukModels','ukExpiry','ukRpm','ukConcurrency','ukOutputTokens','ukName','ukNote']) $('#'+id).disabled = locked;
   $('#ukUseLocalBase').disabled = locked || location.protocol!=='http:' || location.hostname!=='127.0.0.1';
   $('#ukRefresh').disabled = !!uk.op || !!window.__MCP_GATEWAY_DEMO__;
   $('#ukSelectAll').disabled = locked || !uk.models.length || uk.models.length>16;
@@ -4442,6 +4447,7 @@ function ukRender() {
     meta.textContent = key.expiresAt <= Date.now() ? t('ukExpired') :
       t('ukMetadata',{n:key.localAttempts,at:new Date(key.expiresAt).toLocaleString(lang)});
     if (key.paused) meta.textContent += ' · ' + t('ukPaused');
+    if (key.maxOutputTokens !== undefined) meta.textContent += ' · ' + t('ukOutputLimit',{n:key.maxOutputTokens});
     if (key.lastUsedAt) meta.textContent += ' · ' + t('ukLast',{at:new Date(key.lastUsedAt).toLocaleString(lang)});
     const observed = document.createElement('p'); observed.className='muted';
     observed.textContent=t('ukObserved',{n:Number.isSafeInteger(key.observedTokens)?key.observedTokens:t('tiUnknown'),u:key.unknownUsageAttempts ?? 0});
@@ -4510,12 +4516,14 @@ function ukExport() {
   }
   $('#ukExportData').value = value;
 }
+const ukOutputLimitValid = n => Number.isSafeInteger(n) && n>=16 && n<=4096;
 function ukReadRows(list) {
   if (!Array.isArray(list?.keys) || list.keys.length>8) throw Error();
   return list.keys.filter(row=>ukId.test(row?.id ?? '') && Number.isSafeInteger(row?.expiresAt) &&
     Number.isSafeInteger(row?.localAttempts) && Array.isArray(row?.models) &&
     (row.name===undefined || typeof row.name==='string' && row.name.length<=64) &&
     (row.note===undefined || typeof row.note==='string' && row.note.length<=200) &&
+    (row.maxOutputTokens===undefined || ukOutputLimitValid(row.maxOutputTokens)) &&
     (row.paused===undefined || row.paused===true) && row.models.length<=16 && row.models.every(m=>typeof m==='string' && ukAlias.test(m)));
 }
 async function ukLoad(requestedModels = []) {
@@ -4557,7 +4565,12 @@ async function ukMutate(mode,key) {
   const name = $('#ukName').value.trim(), note = $('#ukNote').value.trim();
   if (name) grant.name=name;
   if (note) grant.note=note;
-  if (mode==='Create' && (!models.length || models.length>16)) { ukStatus('ukFailure'); return; }
+  if (mode==='Create') {
+    const field = $('#ukOutputTokens');
+    if (!models.length || models.length>16 || field.validity.badInput ||
+        (field.value!=='' && !ukOutputLimitValid(field.valueAsNumber))) { ukStatus('ukFailure'); return; }
+    if (field.value!=='') grant.maxOutputTokens=field.valueAsNumber;
+  }
   ukClear();
   const op = new AbortController(); uk.op=op; ukStatus('ukLoading'); ukRender();
   const endpoint = '/ai/keys'+(key ? '/'+encodeURIComponent(key.id)+(mode==='Revoke'?'':'/'+mode.toLowerCase()):'');
@@ -4567,7 +4580,9 @@ async function ukMutate(mode,key) {
       ...(mode==='Create'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(grant)}:{})});
     if (uk.op!==op) return;
     if (mode==='Create' || mode==='Rotate') {
-      if (typeof out?.apiKey!=='string' || !/^sk-si-[A-Za-z0-9_-]{43}$/.test(out.apiKey)) throw Error();
+      const expectedOutputLimit = mode==='Rotate' ? key?.maxOutputTokens : grant.maxOutputTokens;
+      if (typeof out?.apiKey!=='string' || !/^sk-si-[A-Za-z0-9_-]{43}$/.test(out.apiKey) ||
+          out.key?.maxOutputTokens!==expectedOutputLimit) throw Error();
       const granted = out.key?.models;
       const matches = Array.isArray(granted) && granted.length>=1 && granted.length<=16 &&
         granted.length===models.length && new Set(granted).size===granted.length &&

@@ -65,6 +65,7 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
   let base: string;
   let fixture: Server;
   let providerCalls: number;
+  let requestedOutputLimits: number[];
   let storeId: string;
 
   function config(extra: Record<string, unknown> = {}) {
@@ -90,10 +91,14 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     vi.stubEnv(provider.apiKeyEnv, 'provider-local-fixture');
     UniversalModelKeys.open(settings.modelHub!.universalKeys!, true).clear();
     providerCalls = 0;
+    requestedOutputLimits = [];
     fixture = createServer((req, res) => {
       providerCalls++;
-      req.resume();
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => { body += chunk; });
       req.once('end', () => {
+        requestedOutputLimits.push(JSON.parse(body).max_output_tokens);
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({
           object: 'response', status: 'completed', model: 'unconfigured-revision',
@@ -124,8 +129,9 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  const call = (path: string, key: string, body?: unknown) => local(base + path, {
+  const call = (path: string, key: string, body?: unknown, method?: string) => local(base + path, {
     headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    ...(method ? { method } : {}),
     ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
   });
   async function mint() {
@@ -146,6 +152,41 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     expect(await (await call('/api/v1/ai/keys', owner)).json()).toMatchObject({ keys: [{ localAttempts: 0 }] });
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(providerCalls).toBe(0);
+  });
+
+  it('applies only the lower output request ceiling and preserves the grant across rotation and restart', async () => {
+    for (const maxOutputTokens of [15, 4097, 24.5]) {
+      expect((await call('/api/v1/ai/keys', owner, { ...grant, maxOutputTokens })).status).toBe(400);
+    }
+    const issue = async (maxOutputTokens: number) => {
+      const response = await call('/api/v1/ai/keys', owner, { ...grant, maxOutputTokens });
+      expect(response.status).toBe(201);
+      const issued = await response.json() as { key: { id: string; maxOutputTokens: number }; apiKey: string };
+      expect(issued.key.maxOutputTokens).toBe(maxOutputTokens);
+      return issued;
+    };
+    const deploymentOnly = await mint();
+    const higher = await issue(64), capped = await issue(16);
+    expect((await call('/v1/responses', deploymentOnly.apiKey, responses)).status).toBe(200);
+    expect((await call('/v1/chat/completions', higher.apiKey, chat)).status).toBe(200);
+    expect((await call('/v1/responses', capped.apiKey, responses)).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([32, 32, 16]);
+
+    const rotation = await call('/api/v1/ai/keys/' + capped.key.id + '/rotate', owner, undefined, 'POST');
+    expect(rotation.status).toBe(201);
+    const rotated = await rotation.json();
+    expect(rotated.key.maxOutputTokens).toBe(16);
+    expect((await call('/v1/responses', capped.apiKey, responses)).status).toBe(401);
+    await gateway.stop();
+    gateway = new Gateway(config());
+    await gateway.start();
+    base = 'http://127.0.0.1:' + gateway.address()!.port;
+    expect(await (await call('/api/v1/ai/keys', owner)).json()).toMatchObject({
+      keys: expect.arrayContaining([expect.objectContaining({ id: rotated.key.id, maxOutputTokens: 16 })]),
+    });
+    expect((await call('/v1/chat/completions', rotated.apiKey, chat)).status).toBe(200);
+    expect((await call('/api/v1/ai/inference', owner, native)).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([32, 32, 16, 16, 32]);
   });
 
   it('requires restart for cost policy changes and leaves the previous generation intact', async () => {

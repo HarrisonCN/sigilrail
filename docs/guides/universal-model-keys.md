@@ -271,11 +271,24 @@ is uncertain, refresh the list rather than repeating the request blindly.
 
 | Method and path | Request and result |
 | --- | --- |
-| `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2), optional `name` (64 UTF-16 code units) and `note` (200). Returns 201 with `key` metadata and one-time `apiKey`. |
+| `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2), optional `name` (64 UTF-16 code units), `note` (200) and `maxOutputTokens` (integer 16–4096). Returns 201 with `key` metadata and one-time `apiKey`. |
 | `GET /api/v1/ai/keys` | Metadata only, scoped to the current issuer. Includes process-local attempt count, last dispatch time and known provider-reported token samples. |
 | `POST /api/v1/ai/keys/:id/rotate` | No body. Atomically invalidates the old bearer, preserves permissions, expiry, pause status, metadata and process-local limits, and returns a new bearer once. |
 | `POST /api/v1/ai/keys/:id/pause` / `…/:id/resume` | No body. Returns 204 for the requested state. Pause rejects new authentication, including model lists. Resume requires the original issuer binding, a live key and all aliases still authorized. Previously dispatched work may still complete. |
 | `DELETE /api/v1/ai/keys/:id` | No body. Revokes the named issuer's key; 204 if removed. Does not stop already submitted provider work. |
+
+### Optional output ceiling per key
+
+Set **Output token limit per request** when issuing an SI Key in the Dashboard,
+or set `maxOutputTokens` in the issuance API. The text request sent to the
+provider uses the lower of this value and the deployment's current provider
+output ceiling. Omitting it leaves the deployment ceiling in force. Rotation,
+pause/resume and process restart preserve the stored value. A runtime that
+does not understand capped key records refuses to open that stored state.
+
+This is a provider request setting for text output, not a local tokenizer,
+a maximum bill, a total input-plus-output limit or a per-minute allowance.
+It does not reduce the existing conservative money or Token reservations.
 
 ### Read-only effective scope preview
 
