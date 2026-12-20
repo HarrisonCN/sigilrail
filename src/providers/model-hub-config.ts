@@ -170,3 +170,12 @@ export const ModelInferenceSchema = z.object({
 }).strict();
 
 export type ModelInference = z.infer<typeof ModelInferenceSchema>;
+
+export type NativeTextTurn = Readonly<{role:'user'|'assistant';content:string}>;
+export type NativeTextDialogue<Provider extends 'anthropic' | 'gemini'> = Readonly<{
+  provider: Provider;
+  model: string;
+  input: readonly NativeTextTurn[];
+  // A leading Chat system message is caller text, not Gateway policy.
+  system?: string;
+}>;

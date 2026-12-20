@@ -96,7 +96,7 @@ Other roles, images, files, tools, storage, previous-response references,
 unknown fields, query parameters, sampling options and streamed dialogue
 return errors rather than being silently dropped.
 
-### Bounded Chat dialogue for Anthropic aliases
+### Bounded Chat dialogue for Anthropic and Gemini aliases
 
 With an authorized `anthropic/<configured-id>` alias, non-streaming Chat
 Completions accepts the same bounded string-only Chat history: an optional
@@ -108,15 +108,24 @@ The same 8 KiB UTF-8 total limit and operator-set output cap apply. The
 request is stateless in Sigilrail; no prompt or response text enters the
 usage ledger. This does not claim what a provider retains.
 
-An SI Key can use both Anthropic and OpenAI aliases if individually granted.
+An authorized `gemini/<configured-id>` alias accepts the same bounded
+non-streaming Chat history. The existing pinned Gemini
+[generateContent endpoint](https://aistudio.google.com/api-reference/generate-content/generate-content)
+receives `user` and `model` roles in `contents`, with optional leading
+system text in `systemInstruction`. The client resends the precise history;
+this is not provider-side continuation or streamed dialogue. Gemini Responses
+still accepts only flat input.
+
+An SI Key can use both native provider and OpenAI aliases if individually granted.
 This does not change model grants, the loopback boundary, or the strict
 quote profile, which still permits only its specified flat OpenAI
 Responses request. Anthropic Responses stays flat. Streamed dialogue, tools,
 images and other non-text inputs are not enabled.
 
 After building, run `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs`
-with the official JS and Python SDKs installed separately. It validates one real
-SI Key against two isolated loopback fixtures, exact Anthropic history and
+with the official JS and Python SDKs installed separately. Add `--gemini-dialogue`
+for Gemini instead of Anthropic. Each run validates one real
+SI Key against two isolated loopback fixtures, exact native Chat history and
 OpenAI text, one usage row per attempt, no replay after unknown outcomes,
 limits, and revocation after restart. It makes no live provider calls.
 
@@ -450,7 +459,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | Capability | Status |
 | --- | --- |
 | Named Gateway key, exact alias, single-turn HTTP | Implemented; Gateway route coverage and isolated SDK fixture |
-| OpenAI, Anthropic, Gemini, xAI, DeepSeek, Moonshot, Qwen, Z.ai | Reuses the compiled text adapters; SDK fixture exercises the OpenAI transport only |
+| OpenAI, Anthropic, Gemini, xAI, DeepSeek, Moonshot, Qwen, Z.ai | Reuses the compiled text adapters; bounded local SDK Chat dialogue additionally exercises Anthropic and Gemini |
 | Live vendor availability, pricing, paid calls | Unverified; no live accounts used |
 | Official Python and JavaScript SDKs | Tested with JS 7.74.0 and Python 3.68.0 for list, Chat, Responses and ambiguous outcome in a local fixture, single-turn and bounded OpenAI dialogue |
 | Cherry Studio, Chatbox, Open WebUI, LobeChat, NextChat, Cline and Roo Code | Unverified, not listed as compatible |

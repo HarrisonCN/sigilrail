@@ -1,18 +1,12 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import type { ModelInference } from './model-hub-config.js';
+import type { ModelInference, NativeTextDialogue, NativeTextTurn } from './model-hub-config.js';
 import { actualTextModel, bodySchema, exchangeText, type TextOptions } from './text-transport.js';
 
 export const anthropicMessagesEndpoint='https://api.anthropic.com/v1/messages';
 export const anthropicMessagesVersion='2023-06-01';
 
-export type AnthropicTextTurn = Readonly<{role:'user'|'assistant';content:string}>;
-export type AnthropicDialogue = Readonly<{
-  provider:'anthropic';
-  model:string;
-  input:readonly AnthropicTextTurn[];
-  // A leading Chat system message is caller text, not Gateway policy.
-  system?:string;
-}>;
+export type AnthropicTextTurn = NativeTextTurn;
+export type AnthropicDialogue = NativeTextDialogue<'anthropic'>;
 
 export function runAnthropicText(args: ModelInference | AnthropicDialogue, secret: string, options: TextOptions) {
   return exchangeText({

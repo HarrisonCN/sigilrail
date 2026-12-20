@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { Response } from 'express';
-import { geminiModelId, ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
+import { geminiModelId, ModelInferenceSchema, type ModelInference, type NativeTextTurn } from '../providers/model-hub-config.js';
 import type { CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
-import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
+import type { AnthropicDialogue } from '../providers/anthropic-text.js';
+import type { GeminiDialogue } from '../providers/gemini-text.js';
 import type { ResponsesTextStreamRequest } from '../providers/responses-text-stream.js';
 import type { OpenAiDialogue, OpenAiInputTextPart } from '../providers/openai-text.js';
 import type { InferenceResult } from '../providers/text-transport.js';
@@ -14,7 +15,7 @@ export type SdkInference = 'chat' | 'responses';
 export { streamResponsesText } from './omnigate-responses-stream.js';
 export { streamTextChat } from './omnigate-chat-stream.js';
 export type SdkStream = ResponsesTextStreamRequest | AnthropicChatStream | GeminiChatStream | CompatibleChatStream;
-export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | SdkStream;
+export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | GeminiDialogue | SdkStream;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
@@ -86,21 +87,23 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     return parsed.success ? Object.freeze(parsed.data) : undefined;
   }
   if (!model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
-  if (provider==='anthropic' && 'messages' in data) {
-    // Anthropic's existing Messages adapter takes leading system text separately.
+  if ((provider==='anthropic' || provider==='gemini') && 'messages' in data) {
+    if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
+    // Keep leading system text separate for the native Chat adapters.
     // No implicit flattening or forwarding past the single supported role sequence.
     const system = data.messages[0]?.role==='system' ? data.messages[0].content : undefined;
     const history = system===undefined ? data.messages : data.messages.slice(1);
     if(history.length%2!==1) return undefined;
     let bytes = system===undefined ? 0 : Buffer.byteLength(system);
-    const turns:AnthropicTextTurn[]=[];
+    const turns:NativeTextTurn[]=[];
     for(const [i,turn] of history.entries()){
       if(turn.role!==(i%2===0 ? 'user' : 'assistant')) return undefined;
       bytes+=Buffer.byteLength(turn.content);
       turns.push(Object.freeze({role:turn.role,content:turn.content}));
     }
     if(bytes>8192) return undefined;
-    return Object.freeze({provider,model,input:Object.freeze(turns),...(system===undefined?{}:{system})});
+    const dialogue={model,input:Object.freeze(turns),...(system===undefined?{}:{system})};
+    return provider==='anthropic' ? Object.freeze({provider,...dialogue}) : Object.freeze({provider,...dialogue});
   }
   if (provider !== 'openai') return undefined;
 
