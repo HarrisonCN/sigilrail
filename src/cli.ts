@@ -1952,6 +1952,17 @@ pqCmd
     if (!result.ok) process.exitCode = 1;
   });
 
+program.command('check-mcp-tools <url>')
+  .description('Compare one local authenticated MCP tool catalog against an exact list, without calling tools')
+  .option('--expect <name...>', 'Expected case-sensitive tool names')
+  .option('--expect-empty', 'Expect the caller to see no tools')
+  .action(async (url: string, { expect = [], expectEmpty }: { expect?: string[]; expectEmpty?: boolean }) => {
+    const { checkMcpToolCatalog } = await import('./mcp/catalog-check.js');
+    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty);
+    console.log(JSON.stringify(result));
+    process.exitCode = result.status === 'match' ? 0 : result.status === 'mismatch' ? 2 : 1;
+  });
+
 // ─── conformance (5.1) ────────────────────────────────────────────────────────
 
 program

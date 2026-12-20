@@ -32,3 +32,29 @@ Operators can run the suite against the running gateway: `POST /api/v1/admin/con
 5.1 also introduces **feature modules**: self-contained admin capabilities mounted under `/api/v1/admin/<id>`.
 `GET /api/v1/admin/features` lists the modules this gateway runs (id, version introduced, summary, path). Library
 users can add their own with `registerFeature({ id, since, summary, mount(router, ctx) })` before starting a gateway.
+
+## Check a caller's exact local tool catalog
+
+For local compatibility profiles, use `check-mcp-tools` to compare what one
+AI client credential sees with the tool names you intended to expose. Provide
+that credential as `SIGILRAIL_MCP_CLIENT_KEY` for this invocation through your
+local secret mechanism. Do not pass keys as CLI arguments.
+
+```bash
+sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect unity__unity-cli-status unreal__list_toolsets
+```
+
+Use `--expect-empty` instead to require no exposed tools. The command accepts
+only an explicit `http://127.0.0.1:<port>/mcp` and follows no redirects. It
+creates one [Streamable HTTP session](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management),
+reads the bounded, paginated [tool catalog](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools),
+and attempts to close that session. It does not call tools, read resources or
+prompts, or require an operator key.
+
+Exit **0** means an exact match; **2** means a completed listing differed;
+**1** means the check failed or could not complete. JSON reports only requested
+names that are missing and a count of extra tools, not their names or schemas.
+A partial or invalid catalog never passes. This checks discovery at that
+moment, not how the gateway would authorize an invocation later. A missing
+tool may reflect an unavailable or changed upstream, a naming change, or the
+caller's restricted scope. Do not widen a key just to make a check pass.
