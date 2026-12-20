@@ -13,9 +13,9 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--deepseek-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
-const streaming=mode!==undefined, gemini=mode==='--gemini-stream', deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
+assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--deepseek-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--stream|--gemini-stream|--gemini-dialogue|--deepseek-stream|--moonshot-stream|--qwen-stream|--zai-stream]');
+const streaming=mode!==undefined&&mode!=='--gemini-dialogue', gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue', deepseek=mode==='--deepseek-stream', moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream', zai=mode==='--zai-stream';
 const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
 const providerModel=zai?'fixture-glm':qwen?'fixture-qwen':moonshot?'fixture-kimi':deepseek?'fixture-deepseek':gemini?'fixture-gemini':'fixture-claude';
 const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
@@ -28,7 +28,7 @@ const allowed=[provider+'/'+providerModel,'openai/fixture-gpt'], withheld=provid
 const fixed=zai?'https://api.z.ai/api/paas/v4/chat/completions'
   :qwen?'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions'
   :moonshot?'https://api.moonshot.ai/v1/chat/completions':deepseek?'https://api.deepseek.com/chat/completions'
-  :gemini?'https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:streamGenerateContent?alt=sse'
+  :gemini?'https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:'+(streaming?'streamGenerateContent?alt=sse':'generateContent')
     :'https://api.anthropic.com/v1/messages';
 const upstream=new Map([[fixed,'/'+provider],['https://api.openai.com/v1/responses','/openai']]);
 const turns=[{role:'user',content:' One colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
@@ -57,6 +57,14 @@ const server=createServer(async(req,res)=>{
     return res.end(ending+'data: [DONE]\n\n');
   }
   if(req.url==='/gemini'){
+    if(!streaming){
+      if(body.systemInstruction?.parts?.[0]?.text==='unknown fixture')return req.socket.destroy();
+      return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+        modelVersion:providerModel,candidates:[{finishReason:'STOP',content:{role:'model',parts:[
+          {text:privateReasoning,thought:true},{text:generatedText},
+        ]}}],usageMetadata:{promptTokenCount:7,candidatesTokenCount:2,thoughtsTokenCount:1,cachedContentTokenCount:2,totalTokenCount:10},
+      }));
+    }
     const common={responseId:'fixture-response',modelVersion:providerModel};
     const frame=(candidate,usageMetadata)=>'data: '+JSON.stringify({...common,candidates:[candidate],usageMetadata})+'\n\n';
     res.writeHead(200,{'content-type':'text/event-stream'});
@@ -170,7 +178,10 @@ try {
       [moonshot?'max_completion_tokens':'max_tokens']:1024,stream:true,
       ...(zai?{}:{stream_options:{include_usage:true}})}}
     :gemini?{path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,
-    version:undefined,body:{contents:[{role:'user',parts:[{text:system}]}],generationConfig:{maxOutputTokens:1024,candidateCount:1}}}
+    version:undefined,body:{...(streaming?{contents:[{role:'user',parts:[{text:system}]}]}:{
+      contents:turns.map(turn=>({role:turn.role==='assistant'?'model':'user',parts:[{text:turn.content}]})),
+      systemInstruction:{parts:[{text:system}]},
+    }),generationConfig:{maxOutputTokens:1024,candidateCount:1}}}
     :{path:'/anthropic',auth:undefined,credential:keys.anthropic,googleCredential:undefined,version:'2023-06-01',body:{
       model:'fixture-claude',max_tokens:1024,...(streaming?{messages:messages(system),stream:true}:{messages:turns,system})}};
   const oo={path:'/openai',auth:'Bearer '+keys.openai,credential:undefined,googleCredential:undefined,version:undefined,body:{

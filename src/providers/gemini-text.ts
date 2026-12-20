@@ -3,11 +3,19 @@ import { geminiModelId, type ModelInference } from './model-hub-config.js';
 import { actualTextModel, bodySchema, exchangeText, type InferenceResult, type TextOptions } from './text-transport.js';
 
 export const geminiModelsEndpoint='https://generativelanguage.googleapis.com/v1beta/models/';
-export const geminiTextPayload=(input:string,maxOutputTokens:number)=>({
-  contents:[{role:'user',parts:[{text:input}]}],generationConfig:{maxOutputTokens,candidateCount:1},
+type GeminiTextPart = Readonly<{text:string}>;
+type GeminiHistory = Readonly<{
+  contents: readonly Readonly<{role:'user'|'model';parts:readonly GeminiTextPart[]}>[];
+  systemInstruction?: Readonly<{parts:readonly GeminiTextPart[]}>;
+}>;
+export type GeminiDialogue = Readonly<{provider:'gemini';model:string;input:GeminiHistory}>;
+
+export const geminiTextPayload=(input:string|GeminiHistory,maxOutputTokens:number)=>({
+  ...(typeof input==='string' ? {contents:[{role:'user',parts:[{text:input}]}]} : input),
+  generationConfig:{maxOutputTokens,candidateCount:1},
 });
 
-export function runGeminiText(args: ModelInference, secret: string, options: TextOptions): Promise<InferenceResult> {
+export function runGeminiText(args: ModelInference | GeminiDialogue, secret: string, options: TextOptions): Promise<InferenceResult> {
   // The model occupies one path component. It cannot change the hostname or API method.
   if (!geminiModelId.test(args.model)) return Promise.resolve({ status: 'failed', reason: 'provider-rejected' } as const);
   return exchangeText({

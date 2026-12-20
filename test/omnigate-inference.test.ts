@@ -368,6 +368,64 @@ it('maps only ordered, bounded string Chat turns to Anthropic Messages and keeps
   expect(JSON.parse(String(options?.body))).toEqual({model:'fixture-private',max_tokens:64,messages:turns,system:system.content});
 });
 
+it('maps Gemini Chat history and system text to the pinned provider without enabling additional request types', async () => {
+  const model='gemini/fixture-gemini';
+  const history=[system,{role:'user',content:'  First '},...turns.slice(1)];
+  const projected=sdkInput('chat',{model,messages:history});
+  const expectedContents=[{role:'user',parts:[{text:'  First '}]},{role:'model',parts:[{text:'Hi'}]},
+    {role:'user',parts:[{text:'Next'}]}];
+  expect(projected).toEqual({provider:'gemini',model:'fixture-gemini',input:{
+    contents:expectedContents,systemInstruction:{parts:[{text:system.content}]}}});
+  const deepFrozen=(value:unknown):boolean=>value===null||typeof value!=='object'||
+    (Object.isFrozen(value)&&Object.values(value).every(deepFrozen));
+  expect(deepFrozen(projected)).toBe(true);
+  const bytes=[{role:'system',content:'界'.repeat(1365)},{role:'user',content:'界'.repeat(1365)+'ok'}];
+  expect(sdkInput('chat',{model,messages:bytes})).toBeDefined();
+  expect(sdkInput('chat',{model,messages:[bytes[0],{...bytes[1],content:bytes[1]!.content+'a'}]})).toBeUndefined();
+  expect(sdkInput('chat',{model:'gemini/not:an-id',messages:history})).toBeUndefined();
+  expect(sdkInput('chat',{model,messages:history,stream:true},true)).toBeUndefined();
+
+  const checked=Response.json({modelVersion:'fixture-revision',candidates:[{finishReason:'STOP',content:{parts:[
+    {text:'answer '+credential},{text:'not for client',thought:true},
+  ]}}],usageMetadata:{promptTokenCount:7,candidatesTokenCount:2,thoughtsTokenCount:1,
+    cachedContentTokenCount:2,totalTokenCount:10}});
+  const outward=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(checked)
+    .mockResolvedValueOnce(Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'flat answer'}]}}]}));
+  const env='SIGILRAIL_PROVIDER_OMNIGATE_GEMINI';
+  vi.stubEnv(env,credential);
+  const url=await start({modelHub:{...hub,gemini:{apiKeyEnv:env,models:['fixture-gemini'],clientIds:['key:inference'],maxOutputTokens:64},
+    geminiChatStreaming:true}});
+  const body={model,messages:history};
+  for(const candidate of [ {...body,messages:history.slice(0,-1)}, {...body,messages:[...history,system]},
+    {...body,messages:[{role:'user',content:[{type:'text',text:'not a plain string'}]}]}, {...body,stream:true},
+    {...body,tools:[]}, {...body,messages:[{role:'tool',content:'not text history'},...history]} ]) {
+    expect((await post(url,'/v1/chat/completions',candidate)).status).toBe(400);
+  }
+  expect((await post(url,'/v1/responses',{model,input:history})).status).toBe(400);
+  expect((await post(url,'/v1/chat/completions',{...body,model:'gemini/not-granted'})).status).toBe(404);
+  expect((await post(url,'/v1/chat/completions',body,{authorization:'Bearer invalid'})).status).toBe(401);
+  expect(outward).not.toHaveBeenCalled();
+
+  const result=await post(url,'/v1/chat/completions',body);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({model,choices:[{message:{content:'answer [REDACTED]'}}],
+    usage:{prompt_tokens:7,completion_tokens:3,total_tokens:10,prompt_tokens_details:{cached_tokens:2},
+      completion_tokens_details:{reasoning_tokens:1}}});
+  const flat=await post(url,'/v1/responses',{model,input:'keep flat'});
+  expect(flat.status).toBe(200);
+  expect(await flat.json()).toMatchObject({model,usage:null});
+  const generationConfig={maxOutputTokens:64,candidateCount:1};
+  expect(outward.mock.calls.map(([endpoint,options])=>{
+    expect(endpoint).toBe('https://generativelanguage.googleapis.com/v1beta/models/fixture-gemini:generateContent');
+    expect(options).toMatchObject({redirect:'manual',headers:{'x-goog-api-key':credential}});
+    return JSON.parse(String(options?.body));
+  })).toEqual([
+    {contents:[{role:'user',parts:[{text:'  First '}]},{role:'model',parts:[{text:'Hi'}]},
+      {role:'user',parts:[{text:'Next'}]}],systemInstruction:{parts:[{text:system.content}]},generationConfig},
+    {contents:[{role:'user',parts:[{text:'keep flat'}]}],generationConfig},
+  ]);
+});
+
 it('records one usage event per dialogue, not one per item, without prompt or response bodies', async () => {
   const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected')).mockResolvedValueOnce(Response.json({
     object:'response',status:'completed',model:'fixture-model',output,usage,
