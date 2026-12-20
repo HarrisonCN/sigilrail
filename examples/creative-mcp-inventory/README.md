@@ -64,3 +64,8 @@ that the upstreams do not get the gateway credential or digest. The fixtures
 are independently authored, not vendor binaries. Unity/Unreal installations,
 vendor authentication and actual editor or project operations are not
 qualified by this test. Blender is not part of this profile.
+
+To also read a Figma selection outline under a separate credential, use the
+[opt-in Figma profile](../creative-mcp-with-figma/README.md) in place of this
+configuration. It uses the same local endpoint and preserves the existing
+Unity/Unreal-only key scope.
