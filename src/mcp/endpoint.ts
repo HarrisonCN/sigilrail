@@ -1220,7 +1220,11 @@ export class McpEndpoint {
       case 'resources/list': {
         const list = this.resources(session.auth);
         if (isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
-        return this.paginate(msg, list.map(toMcpResource), 'resources');
+        const { listResourcePage } = await import('./tool-cursor.js');
+        return { jsonrpc: '2.0', id, ...listResourcePage(
+          isObject(msg.params) ? msg.params.cursor : undefined, list.map(toMcpResource),
+          session.clientId, session.protocolVersion, this.cfg.pageSize,
+        ) };
       }
       case 'resources/templates/list':
         return this.paginate(msg, this.templates(session.auth).map(toMcpResourceTemplate), 'resourceTemplates');
