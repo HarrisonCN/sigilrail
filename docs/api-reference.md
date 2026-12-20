@@ -621,6 +621,13 @@ sees* changed; `notifications/resources/updated` for subscribed URIs; `notificat
 servers in the session's scope at or above its `logging/setLevel` level (none before the client sets a level),
 with `logger` set to `<serverId>` or `<serverId>/<upstream logger>`.
 
+For a session-based client resuming its authenticated GET stream on the same
+gateway instance, Sigilrail also checks whether its visible tool list changed
+while disconnected. The notification is a signal to list tools again, not a
+replay of each change. An unchanged view, including changes outside the client's
+scope, does not trigger a new notification. If the session has expired, open a
+new session and list tools again.
+
 **Progress.** A `tools/call` whose `params._meta.progressToken` is set, sent alone (not in a batch) by a client
 that accepts `text/event-stream`, is forwarded with a gateway-generated token; upstream
 `notifications/progress` are translated back to the client's token and the response switches to an SSE stream
