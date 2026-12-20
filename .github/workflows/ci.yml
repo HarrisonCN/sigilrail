@@ -86,6 +86,9 @@ jobs:
               elif [ "$f" = examples/creative-mcp-with-blender/mcp-gateway.yml ]; then
                 export SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
                 export SIGILRAIL_CREATIVE_BLENDER_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
+              elif [ "$f" = examples/creative-mcp-with-godot/mcp-gateway.yml ]; then
+                export SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
+                export SIGILRAIL_CREATIVE_GODOT_KEY_DIGEST="sha256:$(openssl rand -hex 32)"
               fi
               node "$GITHUB_WORKSPACE/dist/cli.js" validate -c mcp-gateway.yml --strict
             )

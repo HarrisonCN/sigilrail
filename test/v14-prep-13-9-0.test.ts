@@ -168,6 +168,7 @@ describe('migration preview: v11 → v12', () => {
     vi.stubEnv('SIGILRAIL_CREATIVE_INVENTORY_KEY_DIGEST', 'sha256:'+randomBytes(32).toString('hex'));
     vi.stubEnv('SIGILRAIL_CREATIVE_FIGMA_KEY_DIGEST', 'sha256:'+randomBytes(32).toString('hex'));
     vi.stubEnv('SIGILRAIL_CREATIVE_BLENDER_KEY_DIGEST', 'sha256:'+randomBytes(32).toString('hex'));
+    vi.stubEnv('SIGILRAIL_CREATIVE_GODOT_KEY_DIGEST', 'sha256:'+randomBytes(32).toString('hex'));
     onTestFinished(() => vi.unstubAllEnvs());
     const validate = schema();
     const list = exampleConfigs();

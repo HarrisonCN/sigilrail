@@ -19,6 +19,7 @@ Start with the project README: [English](../README.md) · [简体中文](../READ
 | [Local Unity and Unreal MCP inventory](../examples/creative-mcp-inventory/README.md) | One local MCP endpoint for Unity CLI status and Unreal toolset discovery over two upstream transports |
 | [Opt-in Figma desktop metadata](../examples/creative-mcp-with-figma/README.md) | Add Figma selection outlines to the same local MCP endpoint under a separately scoped key |
 | [Opt-in Blender scene inventory](../examples/creative-mcp-with-blender/README.md) | Add bounded Blender object counts to the same local MCP endpoint under a separately scoped key |
+| [Opt-in Godot engine version](../examples/creative-mcp-with-godot/README.md) | Check the version of an installed Godot binary through the same local MCP endpoint, without opening a project |
 | [Benchmarks](benchmarks.md) | kernel and gateway benchmarks |
 | [Roadmap](ROADMAP.md) | release plan (in Chinese) |
 | [Contributing](CONTRIBUTING.md) | development workflow |
