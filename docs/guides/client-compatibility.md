@@ -60,6 +60,16 @@ Python SDK (`mcp` 2.3.0), whose `mode="auto"` now stays on `2026-07-28`, calls a
   negotiated is refused with HTTP 400 (13.6.0; results are shaped for the negotiated revision). Requests without the
   header are accepted.
 
+## Upstream Streamable HTTP response sizes
+
+A non-SSE JSON reply from an upstream Streamable HTTP server is limited to
+32 MiB for the whole decoded JSON envelope, including base64 data. This limit
+also applies without a `Content-Length` header. An oversized reply fails the
+request without automatically sending the tool call again; the tool may
+already have run. HTTP error diagnostics are read with a separate 16 KiB
+ceiling. This does not change the existing SSE frame limits, tool permissions,
+or the optional [multimodal content policy](multimodal.md).
+
 ## Notifications, cancellation, resume
 
 - Upstream Streamable HTTP servers: the gateway opens their standalone `GET` stream after `notifications/initialized`

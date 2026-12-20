@@ -3,6 +3,15 @@ export class ResponseTooLarge extends Error {}
 export class ResponseBodyUnavailable extends Error {}
 export async function readBoundedJson(response: Response, maxBytes: number,
   decode?: (bytes: Uint8Array) => unknown): Promise<unknown> {
+  const bytes = await readBoundedBody(response, maxBytes, !!decode);
+  return decode ? decode(bytes) : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+}
+
+export async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  return new TextDecoder().decode(await readBoundedBody(response, maxBytes, false));
+}
+
+async function readBoundedBody(response: Response, maxBytes: number, classifyInterruption: boolean): Promise<Uint8Array> {
   const size = response.headers.get('content-length');
   if (size !== null && Number(size) > maxBytes) {
     await response.body?.cancel().catch(() => {});
@@ -17,7 +26,7 @@ export async function readBoundedJson(response: Response, maxBytes: number,
       let part: Awaited<ReturnType<typeof reader.read>>;
       try { part = await reader.read(); }
       catch (cause) {
-        if (!decode) throw cause;
+        if (!classifyInterruption) throw cause;
         throw new ResponseBodyUnavailable('HTTP response body was interrupted', { cause });
       }
       if (part.done) break;
@@ -31,7 +40,7 @@ export async function readBoundedJson(response: Response, maxBytes: number,
     const bytes = new Uint8Array(total);
     let at = 0;
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
-    return decode ? decode(bytes) : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return bytes;
   } finally { reader.releaseLock(); }
 }
 
