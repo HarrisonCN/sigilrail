@@ -91,7 +91,7 @@ function closeHttp(http: HttpServer): Promise<void> {
 
 // ─── Streamable HTTP ──────────────────────────────────────────────────────────
 
-export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions; buildServer?: () => McpServer } = {}): Promise<RemoteServer> {
+export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions; buildServer?: () => McpServer; enableJsonResponse?: boolean } = {}): Promise<RemoteServer> {
   const app = express();
   app.use(express.json());
   const transports = new Map<string, StreamableHTTPServerTransport>();
@@ -116,6 +116,7 @@ export async function startStreamableHttpServer(opts: { requireHeader?: [string,
     }
     // New session: must be initialize
     const transport = new StreamableHTTPServerTransport({
+      ...(opts.enableJsonResponse ? { enableJsonResponse: true } : {}),
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
         transports.set(id, transport);

@@ -32,6 +32,13 @@ import {
 } from './channel.js';
 import { readSseStream } from './sse-parser.js';
 
+// Fits the default 16 MiB decoded multimodal policy plus base64 and the RPC
+// envelope. This transport limit also applies when that policy is not enabled.
+const MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
+let responseReaders: Promise<typeof import('./bounded-json.js')> | undefined;
+const loadResponseReaders = () => responseReaders ??= import('./bounded-json.js');
+
 export class StreamableHttpChannel implements UpstreamChannel {
   readonly kind = 'streamable-http';
   onmessage?: (message: JsonRpcMessage) => void;
@@ -129,7 +136,8 @@ export class StreamableHttpChannel implements UpstreamChannel {
     }
     if (!res.ok) {
       try {
-        const text = (await res.text().catch(() => '')).slice(0, 200);
+        const { readBoundedText } = await loadResponseReaders();
+        const text = (await readBoundedText(res, MAX_ERROR_RESPONSE_BYTES).catch(() => '')).slice(0, 200);
         throw new Error(`MCP server returned HTTP ${res.status}${text ? `: ${text}` : ''}`);
       } finally {
         done();
@@ -157,8 +165,16 @@ export class StreamableHttpChannel implements UpstreamChannel {
     }
 
     try {
-      const text = await res.text();
-      if (text.trim()) this.deliver(text);
+      let parsed: unknown;
+      try {
+        const { readBoundedJson } = await loadResponseReaders();
+        parsed = await readBoundedJson(res, MAX_JSON_RESPONSE_BYTES);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        logger.debug(`[${this.config.id}] ignoring non-JSON message`);
+        return;
+      }
+      for (const m of toMessages(parsed)) this.onmessage?.(m);
     } finally {
       done();
     }

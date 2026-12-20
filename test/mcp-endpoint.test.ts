@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { fileURLToPath } from 'url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Gateway } from '../src/gateway/index.js';
 import type { GatewayConfig, McpServerConfig } from '../src/utils/types.js';
@@ -112,6 +113,40 @@ describe('/mcp with the official SDK client', () => {
 
     await transport.terminateSession();
     expect(gw!.getMcpEndpoint()!.getSessions()).toHaveLength(0);
+  });
+
+  it('preserves a normal JSON tool result with large Unicode text, an image and a resource link', async () => {
+    const content = [
+      { type: 'text' as const, text: '画布 · Größenübersicht 🎨\n'.repeat(16_384) },
+      { type: 'image' as const, mimeType: 'image/png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDagAAAAASUVORK5CYII=' },
+      { type: 'resource_link' as const, uri: 'fixture-media://reference/summary', name: 'Summary', mimeType: 'text/plain' },
+    ];
+    let dispatched = 0;
+    const remote = await startStreamableHttpServer({
+      enableJsonResponse: true,
+      buildServer: () => {
+        const fixture = new McpServer({ name: 'creative-result-fixture', version: '1' });
+        fixture.registerTool('preview', { description: 'Read-only synthetic layout preview' }, async () => {
+          dispatched++;
+          return { content };
+        });
+        return fixture;
+      },
+    });
+    remotes.push(remote);
+    const url = await start({
+      ...base,
+      auth: { strategy: 'api-key', apiKeys: [{ key: 'preview-reader', servers: ['editor'], tools: ['editor/preview'] }] },
+      mcp: { toolNaming: 'prefix' },
+      servers: [{ id: 'editor', name: 'Editor fixture', transport: 'streamable-http', url: remote.url, toolsOnly: true }],
+    });
+    const { client } = await sdkClient(url, { authorization: 'Bearer preview-reader' });
+    expect((await client.listTools()).tools.map(t => t.name)).toEqual(['editor__preview']);
+    const result = await client.callTool({ name: 'editor__preview', arguments: {} });
+    expect(result.content).toEqual(content);
+    expect(dispatched).toBe(1);
+    expect((await client.listResources()).resources).toEqual([]);
   });
 
   it('sends notifications/tools/list_changed when an upstream tool list changes', async () => {
