@@ -615,13 +615,16 @@ again without a cursor. Old cursor formats also require restarting the list.
 This applies to both session-based and stateless requests, and does not
 grant or preserve permission to call a tool.
 
-MCP `resources/list` uses the same restart policy for its own scoped
-directory: if a visible resource's metadata or the result order changes
-between pages, discard the partial listing after `-32602` with
-`data.reason: "resource-catalog-changed"` and restart without a cursor.
-Unrelated resources outside the caller's view do not invalidate a page.
-Old resource cursors also require a restart. This does not affect resource
-template or prompt listing, resource subscriptions, or permission to read a URI.
+MCP `resources/list` and `resources/templates/list` use the same restart
+policy, with separate cursors for their respective scoped directories. If
+visible metadata or the result order changes between pages, discard the
+partial listing after `-32602` with `data.reason` of `resource-catalog-changed` or
+`resource-template-catalog-changed`, respectively, and restart without a cursor.
+Changes outside that listing or the caller's view do not invalidate a page.
+Old cursor formats require a restart. A template cursor does not grant
+permission to complete a template argument or read a concrete URI; both
+still use their own routing and authorization. Prompt listing and resource
+subscriptions are unchanged.
 
 Notifications sent on the `GET` stream: `notifications/tools/list_changed`,
 `notifications/resources/list_changed`, `notifications/prompts/list_changed` — only when the list *that session
