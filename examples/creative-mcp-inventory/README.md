@@ -72,3 +72,6 @@ Unity/Unreal-only key scope.
 
 Use the [opt-in Blender profile](../creative-mcp-with-blender/README.md)
 instead to add bounded Blender object counts under a different credential.
+
+Use the [opt-in Godot profile](../creative-mcp-with-godot/README.md) instead
+to check an installed Godot version under a separate credential.
