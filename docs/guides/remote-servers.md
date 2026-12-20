@@ -12,6 +12,15 @@
 `url`, `headers` (values support `${VAR}`) and `timeout` apply to all network transports.
 Header values and URL query values are redacted in `/servers`.
 
+For a local tool catalog that must not reveal other surfaces, set
+`servers[].toolsOnly: true`. The gateway still initializes the upstream
+and lists and invokes tools. It does not import resource or prompt catalogs,
+forward other client requests, or permit upstream sampling, elicitation or
+roots callbacks. This is separate from `servers[].tools.allow`: use an
+explicit tool allowlist to prevent generic dispatchers or editor write tools
+from becoming callable. Tool bodies and returned metadata still come from
+the configured upstream; this is not a process sandbox.
+
 If you are unsure which HTTP transport a server speaks: servers built on a recent
 official SDK expose Streamable HTTP (usually at `/mcp`); older ones expose `/sse`.
 

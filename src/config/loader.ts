@@ -166,6 +166,7 @@ const McpServerSchema = z.object({
     .strict()
     .optional(),
   passthrough: z.boolean().optional(),
+  toolsOnly: z.boolean().optional(),
   tools: ToolFilterSchema.optional(),
   replicas: z
     .array(

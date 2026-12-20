@@ -3,14 +3,14 @@
   "scope": "canonical-v13-static-schema-plus-explicitly-reviewed-runtime-rows",
   "source": {
     "file": "schema/v13/config.schema.json",
-    "sha256": "91140b63a832ba5141d6371b42b4c48975999f07bcdfd72eafff7be011793bd8"
+    "sha256": "9710606563b2af31047b40751aa3aa3bf8caf8773807ab26bda62f23839df054"
   },
   "summary": {
-    "schemaPropertyOccurrences": 478,
-    "uniqueSchemaPropertyPaths": 414,
+    "schemaPropertyOccurrences": 479,
+    "uniqueSchemaPropertyPaths": 415,
     "schemaReviewedPropertyPaths": 17,
-    "schemaUnreviewedPropertyPaths": 397,
-    "schemaOtherOccurrences": 122,
+    "schemaUnreviewedPropertyPaths": 398,
+    "schemaOtherOccurrences": 123,
     "schemaDetailGaps": 72,
     "separatelyReviewedRuntimePaths": 1,
     "wholeRepositoryClassificationCoverage": null,
@@ -615,7 +615,9 @@
     {"path":"runtimeTrust.workloadEvidenceFile","module":"runtimeTrust","schemaPointer":"/properties/runtimeTrust/properties/workloadEvidenceFile","role":"property","requiredAtParent":false,"types":["string"],"default":"not-declared-here"},
     {"path":"secrets","module":"secrets","schemaPointer":"/properties/secrets","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
     {"path":"security","module":"security","schemaPointer":"/properties/security","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
-    {"path":"servers","module":"servers","schemaPointer":"/properties/servers","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
+    {"path":"servers","module":"servers","schemaPointer":"/properties/servers","role":"property","requiredAtParent":false,"types":["array"],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
+    {"path":"servers[]","module":"servers","schemaPointer":"/properties/servers/items","role":"array-item","requiredAtParent":null,"types":["object"],"default":"not-declared-here"},
+    {"path":"servers[].toolsOnly","module":"servers","schemaPointer":"/properties/servers/items/properties/toolsOnly","role":"property","requiredAtParent":false,"types":["boolean"],"default":"not-declared-here"},
     {"path":"store","module":"store","schemaPointer":"/properties/store","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
     {"path":"streaming","module":"streaming","schemaPointer":"/properties/streaming","role":"property","requiredAtParent":false,"types":[],"default":"not-declared-here","coverage":"runtime-detail-unverified"},
     {"path":"tenancy","module":"tenancy","schemaPointer":"/properties/tenancy","role":"property","requiredAtParent":false,"types":["object"],"default":"not-declared-here"},

@@ -84,6 +84,8 @@ export interface McpServerConfig {
    * call (default true; `mcp.passthrough` sets which features). `false` keeps the server isolated.
    */
   passthrough?: boolean;
+  /** Isolate upstream to tools, with no resources, prompts or client callbacks. */
+  toolsOnly?: boolean;
   /** Expose only some of this server's tools (glob patterns; deny wins) */
   tools?: ToolFilterConfig;
   /** Extra upstream endpoints for this server (load balancing + failover). Fields override the primary's. */

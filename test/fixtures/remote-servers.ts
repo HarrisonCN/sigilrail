@@ -91,7 +91,7 @@ function closeHttp(http: HttpServer): Promise<void> {
 
 // ─── Streamable HTTP ──────────────────────────────────────────────────────────
 
-export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions } = {}): Promise<RemoteServer> {
+export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions; buildServer?: () => McpServer } = {}): Promise<RemoteServer> {
   const app = express();
   app.use(express.json());
   const transports = new Map<string, StreamableHTTPServerTransport>();
@@ -124,7 +124,7 @@ export async function startStreamableHttpServer(opts: { requireHeader?: [string,
     transport.onclose = () => {
       if (transport.sessionId) transports.delete(transport.sessionId);
     };
-    const server = buildMcpServer();
+    const server = (opts.buildServer ?? buildMcpServer)();
     servers.push(server);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
