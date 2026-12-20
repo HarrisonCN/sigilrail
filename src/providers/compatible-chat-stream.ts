@@ -4,13 +4,19 @@ import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-strea
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
 type DeepSeekHistoryModel='deepseek-flash'|'deepseek-v4-pro';
-type DeepSeekHistoryTurn=Readonly<{role:'system'|'user'|'assistant';content:string}>;
+type QwenHistoryModel='qwen-plus'|'qwen-plus-2025-12-01';
+type CompatibleHistoryTurn=Readonly<{role:'system'|'user'|'assistant';content:string}>;
 export type CompatibleChatStream=Readonly<{stream:true;includeUsage:boolean}>
   & (Readonly<{provider:'deepseek'|'moonshot'|'qwen'|'zai';model:string;input:string}>
-    | Readonly<{provider:'deepseek';model:DeepSeekHistoryModel;input:readonly DeepSeekHistoryTurn[]}>);
+    | Readonly<{provider:'deepseek';model:DeepSeekHistoryModel;input:readonly CompatibleHistoryTurn[]}>
+    | Readonly<{provider:'qwen';model:QwenHistoryModel;input:readonly CompatibleHistoryTurn[]}>);
 
 export function isDeepSeekHistoryModel(model:string): model is DeepSeekHistoryModel {
   return model==='deepseek-flash'||model==='deepseek-v4-pro';
+}
+
+export function isQwenHistoryModel(model:string): model is QwenHistoryModel {
+  return model==='qwen-plus'||model==='qwen-plus-2025-12-01';
 }
 
 const endpoints={deepseek:deepSeekChatEndpoint,moonshot:moonshotChatEndpoint,qwen:qwenChatEndpoint,zai:zaiChatEndpoint} as const;
@@ -19,14 +25,20 @@ function check(ok:unknown):asserts ok {
   if(!ok)throw new Error('Unsupported compatible Chat text frame');
 }
 
+function checkAnswerOnlyUsage(usage:unknown) {
+  if(!object(usage))return;
+  const details=usage.completion_tokens_details;
+  check(details==null||object(details)&&(details.reasoning_tokens==null||details.reasoning_tokens===0));
+}
+
 /** Bounded text framing; each vendor retains its own terminal usage contract. */
 export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,options:TextOptions,
   send:(delta:string)=>Promise<void>):Promise<InferenceResult> {
   const history=typeof req.input!=='string';
-  if(history&&(req.provider!=='deepseek'||!isDeepSeekHistoryModel(req.model))){
+  const moonshot=req.provider==='moonshot',qwen=req.provider==='qwen',zai=req.provider==='zai';
+  if(history&&!(qwen&&isQwenHistoryModel(req.model)||req.provider==='deepseek'&&isDeepSeekHistoryModel(req.model))){
     return Promise.resolve({status:'failed',reason:'provider-rejected'});
   }
-  const moonshot=req.provider==='moonshot',qwen=req.provider==='qwen',zai=req.provider==='zai';
   const separateUsage=moonshot||qwen;
   const tokenLimit=moonshot?'max_completion_tokens':'max_tokens';
   return exchangeTextStream({
@@ -34,8 +46,8 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
     headers:{authorization:'Bearer '+secret},
     payload:{model:req.model,messages:typeof req.input==='string' ? [{role:'user',content:req.input}] : req.input,
       [tokenLimit]:options.maxOutputTokens,
-      // Current DeepSeek aliases default to thinking mode unless explicitly disabled.
-      ...(history?{thinking:{type:'disabled'}}:{}),
+      // Pin the provider-specific setting for dialogue, not legacy single turns.
+      ...(history?(qwen?{enable_thinking:false}:{thinking:{type:'disabled'}}):{}),
       stream:true,
       // Z.ai includes usage in its final choice frame without this request parameter.
       ...(zai?{}:{stream_options:{include_usage:true}})},
@@ -63,6 +75,7 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
         // Kimi and Qwen put authoritative totals in one separate, empty-choices frame.
         // Never conflate this with DeepSeek's finish-frame accounting, or count choice-level usage twice.
         check(separateUsage&&!seenUsage&&event.choices.length===0&&object(event.usage));
+        if(history)checkAnswerOnlyUsage(event.usage);
         seenUsage=true;
         state.final.usage=moonshot?moonshotUsage(event):event.usage;
         return;
@@ -88,10 +101,7 @@ export function runCompatibleChatStream(req:CompatibleChatStream,secret:string,o
         check((choice.finish_reason==='stop'||choice.finish_reason==='length')&&
           (text.trim()||((separateUsage||zai)&&choice.finish_reason==='length'))&&
           !delta.content&&!delta.reasoning_content&&(role===undefined||zai)&&(event.usage==null||(!qwen&&object(event.usage))));
-        if(history&&object(event.usage)){
-          const details=event.usage.completion_tokens_details;
-          check(details==null||object(details)&&(details.reasoning_tokens==null||details.reasoning_tokens===0));
-        }
+        if(history)checkAnswerOnlyUsage(event.usage);
         state.final={finish:choice.finish_reason==='stop'?'completed':'incomplete',usage:separateUsage?undefined:event.usage};
         return;
       }

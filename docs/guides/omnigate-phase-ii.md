@@ -407,7 +407,9 @@ boundaries. It does not enable remote use, tools, multimodal inputs, a
 session, or live-vendor billing. The SDK smoke above with `--moonshot-stream`
 uses Kimi and OpenAI fixtures on one real local SI Key, without vendor calls.
 
-## Single-turn Qwen Chat streaming (experimental)
+<a id="single-turn-qwen-chat-streaming-experimental"></a>
+
+## Qwen Chat streaming (experimental)
 
 Enable `modelHub.qwenChatStreaming: true`, then restart the local Gateway.
 The request is one plain-string `user` message with `stream:true` on
@@ -423,6 +425,17 @@ is handled. Documented null compatibility fields carry no tool action.
 Tool payloads, audio, non-text output, opaque reasoning or unsupported
 finish reasons are not translated into success. Only answer text is relayed.
 
+For `qwen/qwen-plus` and `qwen/qwen-plus-2025-12-01` only, the same switch
+also accepts alternating plain-string `user` and `assistant` history ending
+in `user`, up to eight user turns and an optional first `system` within the
+8 KiB UTF-8 total cap. This uses the documented non-thinking option
+`enable_thinking:false` on the same legacy Singapore DashScope endpoint.
+The Gateway rejects prior reasoning content, client thinking overrides,
+nonempty upstream reasoning chunks and contradictory reasoning counts
+in the separate final usage frame. This does not change legacy one-turn
+requests or qualify other Qwen models, workspace hosts or regional plans.
+Non-streaming Qwen remains flat text only.
+
 A supported `stop` or `length` finish, `[DONE]` and clean EOF are required.
 `length` is incomplete. Only the separate matching final usage frame supplies
 counts; missing totals stay null. Request `stream_options:{"include_usage":true}`
@@ -431,8 +444,9 @@ local cancellation does not prove that provider-side work stopped.
 
 This opt-in retains loopback, model scope, rate limits and the strict quote
 boundary. It does not qualify every vendor model or imply live-provider
-billing. The controlled SDK script above with `--qwen-stream` uses Qwen and
-OpenAI on one local SI Key with no vendor calls.
+billing. The controlled SDK script above with `--qwen-dialogue-stream`
+(or `--qwen-stream` for one turn) uses Qwen and OpenAI on one local SI Key
+without vendor calls.
 
 ## Single-turn Z.ai Chat streaming (experimental)
 
@@ -499,7 +513,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
 | DeepSeek Chat stream | Opt-in answer text; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
-| Qwen Chat stream | Opt-in single-turn Singapore endpoint preview; controlled SI Key, SDK, usage and cancellation tests |
+| Qwen Chat stream | Opt-in Singapore endpoint preview; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage and cancellation tests |
 | Z.ai Chat stream | Opt-in single-turn general API preview; controlled SI Key, SDK, usage and cancellation tests |
 | Grok Responses stream | Opt-in single-turn text preview; controlled SI Key, SDK, usage and cancellation tests |
 | Other providers’ Chat streams, budget settlement, strict execution and remote client qualification | Pending |

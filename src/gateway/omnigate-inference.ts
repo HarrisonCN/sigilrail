@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import { geminiModelId, ModelInferenceSchema, type ModelInference } from '../providers/model-hub-config.js';
-import { isDeepSeekHistoryModel, type CompatibleChatStream } from '../providers/compatible-chat-stream.js';
+import { isDeepSeekHistoryModel, isQwenHistoryModel, type CompatibleChatStream } from '../providers/compatible-chat-stream.js';
 import type { GeminiChatStream } from '../providers/gemini-chat-stream.js';
 import type { AnthropicChatStream } from '../providers/anthropic-chat-stream.js';
 import type { AnthropicDialogue, AnthropicTextTurn } from '../providers/anthropic-text.js';
@@ -110,15 +110,16 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       const includeUsage=stream_options?.include_usage===true;
       const flat=singleUser(messages);
       if(flat!==undefined) return Object.freeze({provider,model,input:flat,stream:true,includeUsage});
-      if(provider!=='gemini'&&provider!=='anthropic'&&provider!=='deepseek') return undefined;
+      if(provider!=='gemini'&&provider!=='anthropic'&&provider!=='deepseek'&&provider!=='qwen') return undefined;
       const history=nativeChatHistory(messages);
       if(!history) return undefined;
       if(provider==='anthropic') return Object.freeze({...anthropicHistory(model,history),stream:true,includeUsage});
-      if(provider==='deepseek'){
-        if(!isDeepSeekHistoryModel(model)) return undefined;
+      if(provider==='deepseek'||provider==='qwen'){
         const input=history.system===undefined ? history.turns :
           Object.freeze([Object.freeze({role:'system' as const,content:history.system}),...history.turns]);
-        return Object.freeze({provider,model,input,stream:true,includeUsage});
+        if(provider==='deepseek') return isDeepSeekHistoryModel(model)
+          ? Object.freeze({provider,model,input,stream:true,includeUsage}) : undefined;
+        return isQwenHistoryModel(model) ? Object.freeze({provider,model,input,stream:true,includeUsage}) : undefined;
       }
       return Object.freeze({provider,model,input:geminiHistory(history),stream:true,includeUsage});
     }
