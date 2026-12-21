@@ -15,6 +15,7 @@ import { UniversalModelKeys } from '../src/secrets/universal-model-keys.js';
 
 const local = globalThis.fetch;
 const owner = 'quote-boundary-owner-fixture';
+const otherOwner = 'quote-boundary-other-issuer-fixture';
 const target = QUOTED_OPENAI_TEXT_MODEL;
 const alias = 'openai/' + target;
 const provider = {apiKeyEnv:'SIGILRAIL_PROVIDER_QUOTE_FIXTURE', models:[target], clientIds:['key:owner'], maxOutputTokens:32};
@@ -65,10 +66,10 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     dir = mkdtempSync(join(realpathSync(tmpdir()),'quote-boundary-'));
     const config = validateConfig({
       version:13,host:'127.0.0.1',logLevel:'error',servers:[],
-      auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner}]},
+      auth:{strategy:'api-key',apiKeys:[{name:'owner',key:owner},{name:'other-owner',key:otherOwner}]},
       modelHub:{
         openaiCompatibleCatalog:true,openaiCompatibleInference:true,openai:provider,
-        universalKeys:{storeId:randomUUID(),file:join(dir,'keys.sqlite'),issuerClientIds:['key:owner'],
+        universalKeys:{storeId:randomUUID(),file:join(dir,'keys.sqlite'),issuerClientIds:['key:owner','key:other-owner'],
           integrityKeyEnv:'SIGILRAIL_UNIVERSAL_KEYS_QUOTE_FIXTURE'},
         openaiTextAttemptQuote:terms,
       },
@@ -103,6 +104,9 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     return local(base+path,{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
       body:JSON.stringify(body),redirect:'error'});
   }
+  function checkQuote(key:string,path = '/api/v1/ai/keys/quote-policy') {
+    return local(base+path,{headers:{authorization:'Bearer '+key},redirect:'error'});
+  }
   afterEach(async()=>{
     await gateway?.stop();
     if (server?.listening) {
@@ -111,6 +115,21 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     }
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     if (dir) rmSync(dir,{recursive:true,force:true});
+  });
+
+  it('shows only policy to the named issuer with current model access, without resolving a provider key',async()=>{
+    const now = Date.now();
+    const {key} = await boot(price(now-1000,now+60_000));
+    vi.stubEnv(provider.apiKeyEnv,undefined);
+    const report = await checkQuote(owner);
+    expect(report.status).toBe(200);
+    expect(report.headers.get('cache-control')).toBe('no-store');
+    expect(await report.json()).toEqual({version:1,mode:'quoted-openai-responses',alias,attempt:'within-attempt-cap',
+      requiredHolds:{amountUsd:false,lifetimeTokens:false,minuteTokens:false}});
+    expect((await checkQuote(otherOwner)).status).toBe(403);
+    expect((await checkQuote(key)).status).toBe(401);
+    expect((await checkQuote(owner,'/api/v1/ai/keys/quote-policy?remaining=1')).status).toBe(400);
+    expect(outbound).toEqual([]);
   });
 
   it('lets exactly the priced SI Key request dispatch, with the same output maximum and fixed service mode', async()=>{
@@ -151,6 +170,7 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     const wall = vi.spyOn(Date,'now').mockReturnValue(now+3000);
     expect((await call('/v1/responses',key,text)).status).toBe(200);
     wall.mockReturnValue(now+2000);
+    expect(await (await checkQuote(owner)).json()).toMatchObject({attempt:'unavailable'});
     const refused = await call('/v1/responses',key,text);
     expect(refused.status).toBe(503);
     expect(await refused.json()).toMatchObject({error:{code:'model_attempt_quote_unavailable'}});
@@ -164,6 +184,7 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
   ])('does not contact upstream when the quote is too high or no longer current ($code)',async ({limit,end,status,code})=>{
     const now = Date.now();
     const {key} = await boot(price(now-30_000,now+end,limit));
+    expect(await (await checkQuote(owner)).json()).toMatchObject({attempt:status===402?'over-limit':'unavailable'});
     const blocked = await call('/v1/responses',key,text);
     expect(blocked.status).toBe(status);
     expect(await blocked.json()).toMatchObject({error:{code}});

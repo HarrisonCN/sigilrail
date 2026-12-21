@@ -797,6 +797,14 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   const rpmRecoveryUntil=quoteStartedMono+siKeyRpmWindowMs;
   const startupRpmHold=ctx.config().modelHub?.universalKeys?.restartRpmSafetyHold===true;
   let lastQuoteWall = quoteStartedAt;
+  const currentAttemptQuote = (terms: NonNullable<ModelHubConfig['openaiTextAttemptQuote']>,
+    deploymentOutputTokens: number, wall: number) => {
+    const quoteNow = Math.max(wall,quoteStartedAt+Math.floor(performance.now()-quoteStartedMono));
+    // Don't let an observed clock regression or stalled clock restore an
+    // expired tariff in this running process. Restart assumes a trusted clock.
+    return wall < lastQuoteWall || wall < terms.validFrom
+      ? 'unavailable' : admitOpenAiTextAttempt(terms,deploymentOutputTokens,quoteNow);
+  };
   const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
@@ -847,11 +855,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         return void res.status(403).json({error:'model-attempt-quote-scope',status:'not-dispatched'});
       }
       const wall = Date.now();
-      const quoteNow = Math.max(wall,quoteStartedAt+Math.floor(performance.now()-quoteStartedMono));
-      // Don't let an observed clock regression or stalled clock restore an
-      // expired tariff in this running process. Restart assumes a trusted clock.
-      const quote = wall < lastQuoteWall || wall < terms.validFrom
-        ? 'unavailable' : admitOpenAiTextAttempt(terms,deploymentOutputTokens,quoteNow);
+      const quote = currentAttemptQuote(terms,deploymentOutputTokens,wall);
       lastQuoteWall = Math.max(lastQuoteWall,wall);
       if (quote === 'over-limit') return sdkHandlers!.sdkError(res,402,'model_attempt_quote_over_limit','Local quote exceeds the single-attempt limit');
       if (quote !== 'approved') return sdkHandlers!.sdkError(res,503,'model_attempt_quote_unavailable','Current text quote is unavailable');
@@ -1027,6 +1031,30 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         res.status(201).json({key:issued.key,apiKey:issued.secret});
       } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
     };
+    router.get('/keys/quote-policy',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
+      if (hasBody(req)) return void res.status(400).json({error:'invalid-model-key-request'});
+      const current = settings();
+      const terms = current?.openaiTextAttemptQuote;
+      if (!terms) {
+        if (!catalog(req,current).length) return void res.status(403).json({error:'model-key-quote-policy-denied'});
+        return void res.json({version:1, mode:'off'});
+      }
+      const connection = textAccess(req,current,'openai')?.resolve(QUOTED_OPENAI_TEXT_MODEL);
+      if (!connection) return void res.status(403).json({error:'model-key-quote-policy-denied'});
+      // This reads the same clock/quote calculation as dispatch without advancing the
+      // dispatch clock, reading a credential or opening/consulting the reservation ledger.
+      const quote = currentAttemptQuote(terms,connection.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS,Date.now());
+      const reservation = terms.lifetimeReservation;
+      res.json({
+        version:1, mode:'quoted-openai-responses', alias:'openai/'+QUOTED_OPENAI_TEXT_MODEL,
+        attempt:quote==='approved' ? 'within-attempt-cap' : quote,
+        requiredHolds:{
+          amountUsd:!!reservation,
+          lifetimeTokens:reservation?.maximumReservedTokens!==undefined,
+          minuteTokens:reservation?.maximumReservedTokensPerMinute!==undefined,
+        },
+      });
+    });
     router.get('/keys',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
       try {
         const owner = (req as AuthedRequest).clientId!;
