@@ -80,6 +80,10 @@ or the optional [multimodal content policy](multimodal.md).
   An upstream `retry` hint can delay a reconnect beyond the local backoff, up to 60
   seconds. A larger hint stops automatic reconnect rather than reconnecting early.
   This resumes only the upstream GET stream; no tool POST is repeated.
+- On an already connected upstream, resource, resource-template and prompt directories share one catalog refresh.
+  If more change notifications arrive while it is reading, the gateway keeps the currently published directory and
+  combines the pending notifications into one follow-up read. An intermediate refresh superseded by those
+  notifications is not published. Tool list refresh, resource subscriptions and invocation are unchanged.
 - Downstream `GET` streams keep a per-session event buffer (`mcp.eventBufferSize`, default 256) for `Last-Event-ID`
   replay.
 - `notifications/cancelled` from a client aborts the upstream call; a client-side timeout leaves the session usable.
