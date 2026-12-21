@@ -161,7 +161,7 @@ export class UniversalModelKeys {
   boundScopes(owner: string, ownerVerifier: string) {
     return this.#transaction(() => this.#read()
       .filter(row => row.owner === owner && this.matchesIssuer(row, ownerVerifier))
-      .map(({id, models, issuedAt, expiresAt, paused}) => ({id, models, issuedAt, expiresAt, paused})));
+      .map(({id, models, issuedAt, expiresAt, paused, maxOutputTokens}) => ({id, models, issuedAt, expiresAt, paused, maxOutputTokens})));
   }
 
   #mint(rows:Row[],owner:string,binding:string,grant:Grant,expiresAt:number,now:number,paused?:true) {

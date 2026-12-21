@@ -167,6 +167,19 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     };
     const deploymentOnly = await mint();
     const higher = await issue(64), capped = await issue(16);
+    const inspectOutput = async (id: string, effectiveMaximum: number) => {
+      const report = await local(base + '/api/v1/ai/keys', { headers: {
+        authorization: 'Bearer ' + owner, 'X-Sigilrail-Scope-Preview': '1',
+      } });
+      expect(report.status).toBe(200);
+      expect(report.headers.get('cache-control')).toBe('no-store');
+      expect(await report.json()).toMatchObject({ scopePreview: expect.arrayContaining([
+        expect.objectContaining({id, outputTokenLimits: [{alias, deploymentMaximum: 32, effectiveMaximum}]}),
+      ]) });
+    };
+    await inspectOutput(higher.key.id, 32);
+    await inspectOutput(capped.key.id, 16);
+    expect(providerCalls).toBe(0);
     expect((await call('/v1/responses', deploymentOnly.apiKey, responses)).status).toBe(200);
     expect((await call('/v1/chat/completions', higher.apiKey, chat)).status).toBe(200);
     expect((await call('/v1/responses', capped.apiKey, responses)).status).toBe(200);
@@ -184,6 +197,8 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     expect(await (await call('/api/v1/ai/keys', owner)).json()).toMatchObject({
       keys: expect.arrayContaining([expect.objectContaining({ id: rotated.key.id, maxOutputTokens: 16 })]),
     });
+    await inspectOutput(rotated.key.id, 16);
+    expect(requestedOutputLimits).toEqual([32, 32, 16]);
     expect((await call('/v1/chat/completions', rotated.apiKey, chat)).status).toBe(200);
     expect((await call('/api/v1/ai/inference', owner, native)).status).toBe(200);
     expect(requestedOutputLimits).toEqual([32, 32, 16, 16, 32]);

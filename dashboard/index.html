@@ -1505,6 +1505,8 @@ const I18N = {
     ukScopeActive: "Active", ukScopeFuture: "Not yet valid",
     ukScopeSummary: "Status: {state} · {n} issued · {outside} outside current deployment scope",
     ukScopeEmpty: "No effective model aliases.",
+    ukScopeOutput: "{alias}: sends up to {effective} output tokens (deployment limit {deployment})",
+    ukScopeOutputUnavailable: "Current output limits are unavailable for this snapshot.",
     ukScopeBoundary: "Read-only snapshot. This does not verify provider access or guarantee a future request.",
     mcProvider: 'Provider slot', mcSecret: 'Provider API key', mcSave: 'Save or replace key', mcRemove: 'Remove key',
     mcSaveVerify: 'Save and verify connection',
@@ -1847,6 +1849,8 @@ const I18N = {
     ukScopeActive: "有效", ukScopeFuture: "尚未生效",
     ukScopeSummary: "状态：{state} · 签发时 {n} 个 · 当前部署范围外 {outside} 个",
     ukScopeEmpty: "没有有效的模型别名。",
+    ukScopeOutput: "{alias}：发送的输出上限为 {effective} Token（部署上限 {deployment}）",
+    ukScopeOutputUnavailable: "此快照无法核对当前输出上限。",
     ukScopeBoundary: "只读快照，不验证供应商权限，也不保证后续请求成功。",
     mcProvider: '供应商槽位', mcSecret: '供应商 API 密钥', mcSave: '保存或替换密钥', mcRemove: '移除密钥',
     mcSaveVerify: '保存并验证连接',
@@ -4402,7 +4406,7 @@ async function ukShowScope(key,button,panel) {
     if (request.signal.aborted || !Array.isArray(data?.scopePreview) || data.scopePreview.length>8) throw Error();
     const matches = data.scopePreview.filter(row=>row?.id===key.id);
     if (matches.length!==1) throw Error();
-    const {keyState,issuedCount,outsideScopeCount,effectiveAliases} = matches[0];
+    const {keyState,issuedCount,outsideScopeCount,effectiveAliases,outputTokenLimits} = matches[0];
     const label = ukScopeStates.get(keyState);
     if (!label || issuedCount!==key.models.length || !Number.isSafeInteger(outsideScopeCount) ||
         outsideScopeCount<0 || outsideScopeCount>issuedCount || !Array.isArray(effectiveAliases) ||
@@ -4417,8 +4421,27 @@ async function ukShowScope(key,button,panel) {
     summary.textContent = t('ukScopeSummary',{state:t(label),n:issuedCount,outside:outsideScopeCount});
     aliases.style.overflowWrap = 'anywhere';
     aliases.textContent = effectiveAliases.length ? effectiveAliases.join(', ') : t('ukScopeEmpty');
+    const details = [];
+    if (outputTokenLimits !== undefined) {
+      if (!ukOutputLimitValid(key.maxOutputTokens) || !Array.isArray(outputTokenLimits) ||
+          outputTokenLimits.length===0 || outputTokenLimits.length!==effectiveAliases.length) throw Error();
+      const limits = document.createElement('ul');
+      for (const [i,row] of outputTokenLimits.entries()) {
+        if (row?.alias!==effectiveAliases[i] || !ukOutputLimitValid(row.deploymentMaximum) ||
+            row.effectiveMaximum!==Math.min(key.maxOutputTokens,row.deploymentMaximum)) throw Error();
+        const item = document.createElement('li');
+        item.style.overflowWrap='anywhere';
+        item.textContent = t('ukScopeOutput',{alias:row.alias,effective:row.effectiveMaximum,deployment:row.deploymentMaximum});
+        limits.append(item);
+      }
+      details.push(limits);
+    } else if (key.maxOutputTokens !== undefined && effectiveAliases.length) {
+      const unavailable = document.createElement('p');
+      unavailable.className = 'muted'; unavailable.textContent = t('ukScopeOutputUnavailable');
+      details.push(unavailable);
+    }
     note.className = 'muted'; note.textContent = t('ukScopeBoundary');
-    panel.replaceChildren(summary,aliases,note);
+    panel.replaceChildren(summary,aliases,...details,note);
   } catch {
     // Older Gateways can return the ordinary list. It is not a scope proof.
     if (current()) panel.textContent = t('ukScopeUnavailable');

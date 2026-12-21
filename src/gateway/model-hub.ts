@@ -23,6 +23,10 @@ import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
 
 const siKeyRpmWindowMs=60_000;
 
+function effectiveTextOutputTokens(deploymentOutputTokens: number, keyMaxOutputTokens?: number): number {
+  return Math.min(deploymentOutputTokens, keyMaxOutputTokens ?? deploymentOutputTokens);
+}
+
 function wantsStream(request:SdkInput):request is SdkStream {
   // Only request-bound, validated SDK projections can set this flag.
   return 'stream' in request && Object.hasOwn(request,'stream') && request.stream===true;
@@ -384,8 +388,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     credentials.set(res, { secret, reference, provider });
     next();
   };
-  const catalog = (req: Request) => {
-    const current = settings();
+  const catalog = (req: Request, current = settings()) => {
     if (!current) return [];
     return modelProviderIds.flatMap(provider =>
       textAccess(req, current, provider)?.list().map(id => ({
@@ -833,7 +836,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const grant = delegated.get(req);
     const deploymentOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
     // A grant can reduce the requested output ceiling, never raise deployment policy.
-    const maxOutputTokens = Math.min(deploymentOutputTokens, grant?.maxOutputTokens ?? deploymentOutputTokens);
+    const maxOutputTokens = effectiveTextOutputTokens(deploymentOutputTokens, grant?.maxOutputTokens);
     const terms = config?.openaiTextAttemptQuote;
     if (terms) {
       // The opt-in covers this Hub, not just one route callers could bypass.
@@ -1039,14 +1042,23 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
           // Pure scope projection: never read a provider credential, refresh
           // metadata, or accept this snapshot as permission for a later request.
           const grants = store.boundScopes(owner, binding);
-          const allowed = new Set(catalog(req).map(row => row.provider + '/' + row.id));
+          const current = settings();
+          const allowed = new Map(catalog(req, current).map(({provider,id}) => [
+            provider + '/' + id, current?.[provider]?.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS,
+          ]));
           const now = Date.now();
-          const scopePreview = grants.map(({id, models, issuedAt, expiresAt, paused}) => {
+          const scopePreview = grants.map(({id, models, issuedAt, expiresAt, paused, maxOutputTokens}) => {
             const keyState = now < issuedAt ? 'not-yet-valid' : now >= expiresAt ? 'expired'
               : paused ? 'paused' : 'active';
             const retained = models.filter(alias => allowed.has(alias));
+            const effectiveAliases = keyState === 'active' ? retained : [];
+            const outputTokenLimits = maxOutputTokens !== undefined && effectiveAliases.length
+              ? effectiveAliases.map(alias => {
+                const deploymentMaximum = allowed.get(alias)!;
+                return {alias, deploymentMaximum, effectiveMaximum:effectiveTextOutputTokens(deploymentMaximum,maxOutputTokens)};
+              }) : undefined;
             return {id, keyState, issuedCount:models.length, outsideScopeCount:models.length - retained.length,
-              effectiveAliases:keyState === 'active' ? retained : []};
+              effectiveAliases, ...(outputTokenLimits ? {outputTokenLimits} : {})};
           });
           return void res.json({scopePreview});
         }

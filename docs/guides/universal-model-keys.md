@@ -294,7 +294,9 @@ It does not reduce the existing conservative money or Token reservations.
 
 In **Model Hub → Universal API Keys → Your keys**, select **Check current model
 scope** on a key. The panel distinguishes the original grant from aliases still
-in the current deployer's scope, and never enables a model or runs inference.
+in the current deployer's scope. For a capped key, it also compares each
+eligible alias's deployment and effective output limits. It never enables
+a model or runs inference.
 Refresh the key list before rechecking a missing or unavailable result. On older
 Gateways, the ordinary key list still works; it is not shown as verified scope.
 
@@ -310,6 +312,10 @@ binding. A different credential with the same name cannot preview those rows.
   current deployment scope, independent of the key's own lifetime and pause.
 - `effectiveAliases` lists the intersection in issuance order for active keys;
   all other states yield an empty array. An active key may have no aliases left.
+- `outputTokenLimits` is present only for capped keys with effective aliases.
+  In the same order as `effectiveAliases`, each row pairs the `alias` with the
+  configured `deploymentMaximum` and the `effectiveMaximum` that the Gateway
+  would send under this snapshot. Neither number is a total Token or spending limit.
 
 This is not a grant, a reservation, or a test of provider credentials, availability
 or entitlement. No provider is contacted. Later requests independently check
