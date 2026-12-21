@@ -277,6 +277,28 @@ or non-local/unsupported governance modes are allowed by this preview.
 To remove it, omit `universalKeys` and restart. Keep the database private until
 the retention decision is made; removing the option does not delete files.
 
+## Check an existing SI Key without another model call
+
+After saving the one-time value in your own credential store, you can check the
+same SI Key after closing the Dashboard or restarting the Gateway. Provide
+`SIGILRAIL_SI_KEY` via your private process environment, not as a command
+argument or in the Gateway config. Run against your own known local Gateway:
+
+```sh
+sigilrail check-si-key http://127.0.0.1:4000/v1 --expect gemini/your-exact-model openai/your-exact-model
+```
+
+This sends one direct `GET /v1/models` with that bearer to the explicit
+`127.0.0.1` address, without using an HTTP proxy, following redirects,
+issuing a new key, or making a provider request. With no `--expect`, it reports
+the visible aliases. With `--expect`, the result must match exactly, including
+absence of extra aliases. A successful result exits 0; an empty or different
+catalog exits 2; rejected authentication, an invalid reply, or an unreachable
+Gateway exits 1 with a short reason. The key itself is never printed, and the
+command refuses to send it if Node HTTP debug logging is enabled.
+The result is a snapshot of the Gateway catalog, not proof of provider access,
+remaining quota, future dispatch or a billing quote.
+
 ## API and Dashboard
 
 Already signed in with an issuer's Gateway key? In **Model Hub → Text playground**,
