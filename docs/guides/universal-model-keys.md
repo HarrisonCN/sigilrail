@@ -129,8 +129,16 @@ sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-rela
 ```
 
 Check `addedAliases`, `preservedAliases`, and the caller `key:model-issuer`.
-Then repeat with the same model arguments and `--write-candidate` followed by
-the exact `reviewDigest` from the preview:
+In a private interactive terminal, add `--interactive` to the preview command
+to review and stage in one session, without copying the digest into a second
+command. The CLI shows the exact review first. Only typing `STAGE` and pressing
+Enter stages it; Enter alone or Ctrl+C cancels. The source and proposal are
+checked again against the displayed digest. This creates a candidate only;
+it does not apply or restart anything.
+
+For scripts or a separately reviewed digest, repeat with the same model
+arguments and `--write-candidate` followed by the exact `reviewDigest` from
+the preview. Do not combine the two options:
 
 ```sh
 sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model gemini/your-reviewed-exact-id --write-candidate "$REVIEW_DIGEST"
