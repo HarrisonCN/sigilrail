@@ -22,6 +22,39 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
   const alias = 'gemini/one-text-model';
   const root = () => randomBytes(32).toString('base64url');
   const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const withoutRoots=()=>Object.fromEntries(Object.entries(process.env)
+    .filter(([name])=>name!==relayRootNames.vault&&name!==relayRootNames.issuance));
+  const reviewArgs=(configPath:string,...options:string[])=>[
+    '--import','tsx',cli,'review-model-relay-authorization','--config',configPath,'--model',alias,...options,
+  ];
+  const hasReviewTerminal=process.platform==='linux' &&
+    /util-linux/.test(spawnSync('script',['--version'],{encoding:'utf8'}).stdout ?? '');
+  async function reviewInTerminal(configPath:string,answer:string,onPreview:(text:string)=>void=()=>{}) {
+    // A real Linux PTY. Quote every fixed test-only command argument; this is
+    // not a production subprocess or a path accepting shell text from users.
+    const shellArg=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
+    const cmd=[process.execPath,...reviewArgs(configPath,'--interactive')].map(shellArg).join(' ');
+    const child=spawn('script',['-q','-e','-f','-E','never','-c',cmd,'/dev/null'],{
+      env:{...withoutRoots(),TERM:'dumb',SHELL:'/bin/sh'},stdio:['pipe','pipe','pipe'],
+    });
+    let output='';
+    const observe=(chunk:Buffer)=>{output=(output+chunk.toString()).slice(-8192);};
+    child.stdout.on('data',observe); child.stderr.on('data',observe);
+    const closed=once(child,'close');
+    // Attach a rejection handler while waiting to observe the prompt.
+    closed.catch(()=>{});
+    let timeout:NodeJS.Timeout|undefined;
+    try {
+      await vi.waitFor(()=>expect(output).toContain('Type STAGE to write only the candidate shown above'),
+        {timeout:8_000,interval:25});
+      onPreview(output);
+      child.stdin.write(answer);
+      const [code]=await Promise.race([closed,new Promise<never>((_,reject)=>{
+        timeout=setTimeout(()=>reject(new Error('Interactive review did not exit')),8_000);
+      })]);
+      return {code,output};
+    } finally {clearTimeout(timeout);child.stdin.destroy();child.kill();}
+  }
   beforeEach(()=>{
     parent=mkdtempSync(join(realpathSync(tmpdir()),'local-model-relay-'));
     dir=join(parent,'new');
@@ -93,6 +126,51 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     }
     expect(readdirSync(parent)).toEqual([]);
   });
+  it('does not accept an interactive approval over a pipe or in combination with the prior-digest mode',async()=>{
+    const setup=await provisionLocalModelRelay(dir,[],undefined,['gemini']);
+    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
+    const snapshot=readdirSync(dir).sort();
+    const env=withoutRoots();
+    const pipe=spawnSync(process.execPath,reviewArgs(setup.configPath,'--interactive'),
+      {input:'STAGE\n',encoding:'utf8',timeout:8_000,env});
+    expect(pipe.status).toBe(1);
+    expect(pipe.stderr).toContain('requires a private terminal');
+    expect(pipe.stdout).toBe('');
+    const both=spawnSync(process.execPath,reviewArgs(setup.configPath,'--interactive','--write-candidate',preview.reviewDigest),
+      {input:'STAGE\n',encoding:'utf8',timeout:8_000,env});
+    expect(both.status).toBe(1);
+    expect(both.stderr).toContain('not both');
+    expect(readdirSync(dir).sort()).toEqual(snapshot);
+  });
+
+  it.skipIf(!hasReviewTerminal)('cancels interactive staging and rejects a changed review without touching the relay',async()=>{
+    const setup=await provisionLocalModelRelay(dir,['openai/existing-model'],undefined,['gemini']);
+    const original=readFileSync(setup.configPath,'utf8');
+    const before=readdirSync(dir).sort();
+    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
+    for(const input of ['\n','\x03','\x04']) {
+      const cancel=await reviewInTerminal(setup.configPath,input,output=>{
+        expect(output).toContain(preview.reviewDigest);
+        expect(output).toContain('openai/existing-model');
+        expect(output).toContain(alias);
+        expect(readdirSync(dir).sort()).toEqual(before);
+      });
+      expect(cancel.code).toBe(1);
+      expect(cancel.output).toContain('No candidate was written');
+    }
+    const changed=JSON.parse(original);
+    changed.modelHub.openai.models=['other-existing-model'];
+    const replaced=JSON.stringify(changed,null,2)+'\n';
+    const stale=await reviewInTerminal(setup.configPath,'STAGE\n',()=>{
+      expect(readdirSync(dir).sort()).toEqual(before);
+      writeFileSync(setup.configPath,replaced);
+    });
+    expect(stale.code).toBe(1);
+    expect(stale.output).toContain('review digest does not match');
+    expect(readFileSync(setup.configPath,'utf8')).toBe(replaced);
+    expect(readdirSync(dir).sort()).toEqual(before);
+  },45_000);
+
   it('pins the exact source and selected models, refuses unsafe files and never replaces an existing candidate',async()=>{
     const setup=await provisionLocalModelRelay(dir,['openai/existing-model'],undefined,['gemini','anthropic']);
     const original=readFileSync(setup.configPath,'utf8');
@@ -315,8 +393,20 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
           .filter(([name])=>name!==relayRootNames.vault&&name!==relayRootNames.issuance))}));
       const preview=runReview();
       expect(preview).toMatchObject({mode:'preview-only',authorizationApplied:false,addedAliases:[alias]});
-      const candidate=runReview(['--write-candidate',preview.reviewDigest]);
-      expect(candidate).toMatchObject({mode:'candidate-created',authorizationApplied:false,reviewDigest:preview.reviewDigest});
+      if(hasReviewTerminal) {
+        const terminal=await reviewInTerminal(setup.configPath,'STAGE\n',output=>{
+          expect(output).toContain(preview.reviewDigest);
+          expect(output).toContain(alias);
+          expect(readdirSync(dir)).not.toContain('gateway.authorized.json');
+        });
+        expect(terminal.code).toBe(0);
+        expect(terminal.output).toContain('"mode": "candidate-created"');
+        expect(terminal.output).toContain('"authorizationApplied": false');
+        expect(terminal.output).toContain(preview.reviewDigest);
+      } else {
+        const candidate=runReview(['--write-candidate',preview.reviewDigest]);
+        expect(candidate).toMatchObject({mode:'candidate-created',authorizationApplied:false,reviewDigest:preview.reviewDigest});
+      }
       expect(readFileSync(setup.configPath,'utf8')).toBe(before);
       expect(privateFiles.every((file,i)=>readFileSync(file).equals(oldDatabases[i]!))).toBe(true);
       expect(seen).toEqual(['GET /v1beta/models']);
@@ -341,7 +431,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(await inference.json()).toMatchObject({status:'completed',usage:{total_tokens:3},
         output:[{content:[{type:'output_text',text:'fixture answer'}]}]});
       expect(seen).toEqual(['GET /v1beta/models','POST /v1beta/models/one-text-model:generateContent']);
-      expect(readFileSync(candidate.candidatePath,'utf8')).not.toContain(secret);
+      expect(readFileSync(preview.candidatePath,'utf8')).not.toContain(secret);
     } finally {
       fixture.closeAllConnections();
       await new Promise<void>(resolve=>fixture.close(()=>resolve()));

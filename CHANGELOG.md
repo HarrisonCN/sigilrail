@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added optional interactive offline model-relay review: the deployment operator can stage the exact displayed configuration candidate in one private terminal session, without manually copying the review digest. Applying it still requires a separate verified startup.
+
 - SI Key issuers can check the local quote policy before issuance, including the single-request result and which reservation types are required. No funds are checked or held by this read.
 
 - Added an opt-in [Grok Responses text stream](docs/guides/omnigate-phase-ii.md#single-turn-grok-responses-streaming-experimental). The existing loopback, model scope, rate and budget boundaries remain in force. Only answer text and confirmed numeric usage are exposed.

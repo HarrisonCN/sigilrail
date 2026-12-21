@@ -129,10 +129,37 @@ program.command('review-model-relay-authorization')
   .requiredOption('-c, --config <path>', 'Unmodified private gateway.json from setup-model-relay')
   .requiredOption('--model <provider/model...>', 'Exact model aliases for discovery-only providers; never enter credentials')
   .option('--write-candidate <review-sha256>', 'Write a separate, non-overwriting candidate matching the prior review digest')
-  .action(async ({config,model,writeCandidate}:{config:string;model:string[];writeCandidate?:string})=>{
+  .option('--interactive', 'Review and explicitly stage a separate candidate in one private terminal session')
+  .action(async ({config,model,writeCandidate,interactive}:{
+    config:string;model:string[];writeCandidate?:string;interactive?:boolean;
+  })=>{
     try {
+      if(interactive&&writeCandidate!==undefined) throw new Error('Choose either --interactive or --write-candidate, not both.');
+      if(interactive&&(!process.stdin.isTTY||!process.stdout.isTTY))
+        throw new Error('Interactive authorization review requires a private terminal. No candidate was written.');
       const {reviewLocalModelRelayAuthorization}=await import('./setup/local-model-authorization-review.js');
-      console.log(JSON.stringify(reviewLocalModelRelayAuthorization(config,model,writeCandidate),null,2));
+      const review=reviewLocalModelRelayAuthorization(config,model,writeCandidate);
+      console.log(JSON.stringify(review,null,2));
+      if(!interactive) return;
+      const {createInterface}=await import('node:readline');
+      const line=createInterface({input:process.stdin,output:process.stdout,terminal:true,historySize:0});
+      let approved=false;
+      try {
+        approved=await new Promise<boolean>(resolve=>{
+          line.once('close',()=>resolve(false));
+          line.once('error',()=>resolve(false));
+          line.once('SIGINT',()=>resolve(false));
+          line.question('Type STAGE to write only the candidate shown above, or press Enter to cancel: ',answer=>resolve(answer==='STAGE'));
+        });
+      } finally {line.close();}
+      if(!approved) {
+        console.log('Review cancelled. No candidate was written.');
+        process.exitCode=1;return;
+      }
+      // Re-read and validate current source bytes with the exact displayed review.
+      // Approval never changes a running Gateway or overwrites an existing candidate.
+      const candidate=reviewLocalModelRelayAuthorization(config,model,review.reviewDigest);
+      console.log(JSON.stringify(candidate,null,2));
     } catch (error) {
       console.error(error instanceof Error ? error.message : 'Local model authorization review failed.');
       process.exitCode=1;
