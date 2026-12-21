@@ -1,0 +1,111 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  ListPromptsRequestSchema, ListResourcesRequestSchema, ListResourceTemplatesRequestSchema,
+  LoggingMessageNotificationSchema, PromptListChangedNotificationSchema, ResourceListChangedNotificationSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import { expect, it } from 'vitest';
+import { validateConfig } from '../src/config/loader.js';
+import { Gateway } from '../src/gateway/index.js';
+import { startStreamableHttpServer } from './fixtures/remote-servers.js';
+
+it('coalesces ordinary upstream directory edits and never publishes the superseded intermediate read', async () => {
+  let scene = 'initial';
+  const reads: string[] = [];
+  let active = 0, peak = 0;
+  const intermediate = Promise.withResolvers<void>(), final = Promise.withResolvers<void>();
+  const upstream = await startStreamableHttpServer({
+    buildServer: () => {
+      const fixture = new McpServer({ name: 'scene-catalog-fixture', version: '1' }, {
+        capabilities: { prompts: { listChanged: true }, resources: { listChanged: true }, logging: {} },
+      });
+      fixture.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+        resources: [{ uri: 'fixture://scene/' + scene, name: scene }],
+      }));
+      fixture.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
+      fixture.server.setRequestHandler(ListPromptsRequestSchema, async () => {
+        const captured = scene;
+        reads.push(captured);
+        active++;
+        peak = Math.max(peak, active);
+        try {
+          if (captured === 'intermediate') await intermediate.promise;
+          if (captured === 'final') await final.promise;
+          return { prompts: [{ name: captured, description: 'Read-only fixture scene metadata' }] };
+        } finally { active--; }
+      });
+      return fixture;
+    },
+  });
+  const key = randomBytes(32).toString('base64url');
+  const hash = 'sha256:' + createHash('sha256').update(key).digest('hex');
+  let gateway: Gateway | undefined;
+  const client = new Client({ name: 'scene-catalog-client', version: '1' });
+  const events: string[] = [], markers: unknown[] = [];
+  client.setNotificationHandler(PromptListChangedNotificationSchema, async () => { events.push('prompts'); });
+  client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => { events.push('resources'); });
+  client.setNotificationHandler(LoggingMessageNotificationSchema, async notice => { markers.push(notice.params.data); });
+  const prompts = async () => (await client.listPrompts()).prompts.map(p => p.name);
+  const resources = async () => (await client.listResources()).resources.map(r => r.uri);
+
+  try {
+    gateway = new Gateway({ ...validateConfig({
+      version: 13,
+      host: '127.0.0.1',
+      auth: { strategy: 'api-key', apiKeys: [{ name: 'scene-client', key: hash, scope: { servers: ['editor'] } }] },
+      mcp: { allowedOrigins: [] },
+      servers: [{ id: 'editor', name: 'Scene fixture', transport: 'streamable-http', url: upstream.url, timeoutMs: 5000 }],
+    }), port: 0, logLevel: 'error' });
+    await gateway.start();
+    const url = new URL('http://127.0.0.1:' + gateway.address()!.port + '/mcp');
+    await client.connect(new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { authorization: 'Bearer ' + key } },
+    }));
+    expect(await prompts()).toEqual(['initial']);
+    expect(await resources()).toEqual(['fixture://scene/initial']);
+    await client.setLoggingLevel('info');
+    await expect.poll(() => gateway!.getMcpEndpoint()!.getSessions()[0]?.streams).toBe(1);
+    expect(upstream.servers).toHaveLength(1);
+    const peer = upstream.servers[0]!.server;
+
+    scene = 'intermediate';
+    await peer.sendPromptListChanged();
+    await expect.poll(() => reads).toEqual(['initial', 'intermediate']);
+
+    // The marker follows these normal notifications on the same upstream
+    // stream. Receiving it downstream proves the gateway has processed them.
+    scene = 'second-edit';
+    await peer.sendResourceListChanged();
+    scene = 'third-edit';
+    await peer.sendPromptListChanged();
+    scene = 'final';
+    await peer.sendResourceListChanged();
+    await peer.sendLoggingMessage({ level: 'info', data: 'edits-delivered' });
+    await expect.poll(() => markers).toContain('edits-delivered');
+    expect(reads).toEqual(['initial', 'intermediate']);
+    expect(active).toBe(1);
+
+    intermediate.resolve();
+    await expect.poll(() => reads).toEqual(['initial', 'intermediate', 'final']);
+    expect(await prompts()).toEqual(['initial']);
+    expect(await resources()).toEqual(['fixture://scene/initial']);
+    expect(events).toEqual([]);
+
+    final.resolve();
+    // Observe the pushed events before another list updates the client's
+    // observed version. The gateway need not notify a client that read it already.
+    await expect.poll(() => [...events].sort()).toEqual(['prompts', 'resources']);
+    expect(await prompts()).toEqual(['final']);
+    expect(await resources()).toEqual(['fixture://scene/final']);
+    expect(reads).toEqual(['initial', 'intermediate', 'final']);
+    expect(peak).toBe(1);
+  } finally {
+    intermediate.resolve();
+    final.resolve();
+    await client.close();
+    await gateway?.stop();
+    await upstream.close();
+  }
+}, 15_000);

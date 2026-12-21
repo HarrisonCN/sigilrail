@@ -209,6 +209,8 @@ interface Session {
   connectedAt?: Date;
   capabilities?: Record<string, unknown>;
   catalog: ServerCatalog;
+  /** One catalog refresh plus at most one pending refresh per current session. */
+  catalogRefresh?: { pending: boolean };
   /** Progress callbacks by the progress token the gateway sent upstream. */
   progress: Map<string, (update: ProgressUpdate) => void>;
   /** Downstream callers of in-flight requests, oldest first (sampling / elicitation routing). */
@@ -876,15 +878,37 @@ export class McpProxy extends EventEmitter {
   }
 
   private _refreshCatalog(session: Session): void {
-    if (!session.connectedAt) return;
-    void this._listCatalog(session).then(
-      (catalog) => {
-        if (session.closed) return;
-        session.catalog = catalog;
-        if (this.sessions.get(session.config.id) === session) this.emit('catalog-changed', session.config.id, catalog);
-      },
-      (err: unknown) => logger.warn(`[${session.config.id}] could not refresh resources/prompts: ${String(err)}`),
-    );
+    const id = session.config.id;
+    if (!session.connectedAt || session.closed || this.sessions.get(id) !== session) return;
+    if (session.catalogRefresh) {
+      session.catalogRefresh.pending = true;
+      return;
+    }
+    const refresh = { pending: true };
+    session.catalogRefresh = refresh;
+    void this._drainCatalogRefresh(session, refresh);
+  }
+
+  private async _drainCatalogRefresh(session: Session, refresh: { pending: boolean }): Promise<void> {
+    const id = session.config.id;
+    const current = () => !session.closed && this.sessions.get(id) === session;
+    try {
+      while (current() && refresh.pending) {
+        refresh.pending = false;
+        try {
+          const catalog = await this._listCatalog(session);
+          // Retired sessions cannot publish. If anything changed during this
+          // read, keep the current catalog until its bounded follow-up finishes.
+          if (!current() || refresh.pending) continue;
+          session.catalog = catalog;
+          this.emit('catalog-changed', id, catalog);
+        } catch (err) {
+          logger.warn(`[${id}] could not refresh resources/prompts: ${String(err)}`);
+        }
+      }
+    } finally {
+      session.catalogRefresh = undefined;
+    }
   }
 
   /** The downstream caller a server request belongs to: matched by progress token, else the latest call. */
