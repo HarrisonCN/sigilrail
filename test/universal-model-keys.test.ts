@@ -297,6 +297,28 @@ it('previews only the bound issuer scope without changing the legacy listing, au
   expect(outbound).not.toHaveBeenCalled();
 });
 
+it('previews each authorized alias output limit, but none for paused or other issuers', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Unrequested network access'));
+  const original=hub();
+  const base=await start(auth,ModelHubSchema.parse({...original,
+    openai:{...original.openai,maxOutputTokens:32},anthropic:{...original.anthropic,maxOutputTokens:128}}));
+  const created=await create(base,{...scope,maxOutputTokens:64});
+  expect(created.status).toBe(201);
+  const {key,apiKey}=await created.json();
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[{
+    id:key.id,keyState:'active',issuedCount:2,outsideScopeCount:0,effectiveAliases:[alias,second],
+    outputTokenLimits:[{alias,deploymentMaximum:32,effectiveMaximum:32},
+      {alias:second,deploymentMaximum:128,effectiveMaximum:64}],
+  }]});
+  expect(await (await preview(base,other)).json()).toEqual({scopePreview:[]});
+  expect((await preview(base,apiKey)).status).toBe(401);
+  expect((await call(base,'/api/v1/ai/keys/'+key.id+'/pause',issuer,'POST')).status).toBe(204);
+  expect(await (await preview(base,issuer)).json()).toEqual({scopePreview:[{
+    id:key.id,keyState:'paused',issuedCount:2,outsideScopeCount:0,effectiveAliases:[],
+  }]});
+  expect(outbound).not.toHaveBeenCalled();
+});
+
 it('previews retained future and expired keys without making either usable', async ()=>{
   const store=UniversalModelKeys.open(options());
   const parent=hashApiKey(issuer), grant={models:[alias],rpm:1,concurrency:1}, now=Date.now();

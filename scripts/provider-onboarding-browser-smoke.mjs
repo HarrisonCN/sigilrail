@@ -80,7 +80,8 @@ const universalKeys = {file:join(dir,'keys.db'),storeId:randomUUID(),
 process.env[credentialManagement.masterKeyEnv] = key();
 process.env[universalKeys.integrityKeyEnv] = key();
 const modelHub = {credentialManagement,universalKeys,openaiCompatibleCatalog:true,openaiCompatibleInference:true,
-  gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller']},
+  gemini:{credentialSource:'managed-encrypted',models:['gemini-fixture','extra-allowed'],clientIds:['key:issuer','key:caller'],
+    maxOutputTokens:48},
   deepseek:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]},
   anthropic:{discoveryOnly:true,credentialSource:'managed-encrypted',models:[],clientIds:[]}};
 const config = {
@@ -410,6 +411,10 @@ try {
   await page.locator('#ukCreate').click();
   await page.locator('#ukOnce').waitFor();
   await page.locator('#ukList').getByText(/Key output limit: 64 tokens/).waitFor();
+  const beforeOutputPreview=outboundAttempts;
+  await page.locator('#ukList').getByRole('button',{name:'Check current model scope',exact:true}).click();
+  await page.locator('#ukList').getByText('gemini/gemini-fixture: sends up to 48 output tokens (deployment limit 48)',{exact:true}).waitFor();
+  assert.equal(outboundAttempts,beforeOutputPreview);
   const token = await page.locator('#ukSecret').inputValue();
   assert.match(token,/^sk-si-[A-Za-z0-9_-]{43}$/);
   // Drafting the next key must not change the grant shown for this secret.
@@ -454,7 +459,7 @@ try {
   assert.deepEqual(calls,['list']);
   assert.equal((await invoke('gemini/gemini-fixture')).status,200);
   assert.deepEqual(calls,['list','infer']);
-  assert.deepEqual(requestedGeminiLimits,[64]);
+  assert.deepEqual(requestedGeminiLimits,[48]);
   await page.locator('#ukRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
   // This gateway has only process-local counters. Do not substitute them for history.
