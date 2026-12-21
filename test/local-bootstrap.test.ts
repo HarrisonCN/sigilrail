@@ -112,18 +112,21 @@ describe.skipIf(process.platform==='win32')('one-time private browser bootstrap'
     for(const slot of Object.values(relayRootNames))vi.stubEnv(slot,randomBytes(32).toString('base64url'));
     const issuer=hashApiKey('sr-local-'+randomBytes(32).toString('base64url'));
     await expect(beginLocalRelayBootstrap(dir,['openai/<bad>'])).rejects.toThrow('1–16 distinct');
-    setup=await beginLocalRelayBootstrap(dir,['gemini/model-one','openai/model-two']);
+    setup=await beginLocalRelayBootstrap(dir,['gemini/model-one','openai/model-two'],undefined,[],4080);
     const body=(fields:Record<string,unknown>)=>JSON.stringify({code:setup!.code,managerVerifier:verifier,issuerVerifier:issuer,...fields});
     const page=await (await fetch(setup.url)).text();
     expect(page).toContain('<strong id="modelCount">2</strong>');
+    expect(page).toContain('<code id="relayDashboard">http://127.0.0.1:4080/dashboard</code>');
     expect(page).not.toContain('openai/model-two');
     expect(page).not.toContain('gemini/model-one');
     expect((await post(setup,setup.code,setup.url,body({issuerVerifier:verifier}))).status).toBe(403);
     expect((await post(setup,setup.code,setup.url,body({model:'other'}))).status).toBe(403);
+    expect((await post(setup,setup.code,setup.url,body({port:4090}))).status).toBe(403);
     expect(readdirSync(parent)).toEqual([]);
     const replies=await Promise.allSettled([post(setup,setup.code,setup.url,body({})),post(setup,setup.code,setup.url,body({}))]);
     expect(replies.filter(r=>r.status==='fulfilled'&&r.value.status===201)).toHaveLength(1);
     const config=await loadConfig(await setup.result);
+    expect(config).toMatchObject({host:'127.0.0.1',port:4080});
     expect(config.auth?.apiKeys).toEqual([
       {name:'provider-manager',key:verifier},{name:'model-issuer',key:issuer},
     ]);

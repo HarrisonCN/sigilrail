@@ -33,6 +33,13 @@ models (up to 16 distinct aliases in total). These IDs are placeholders:
 sigilrail setup-model-relay --browser --prompt-roots --directory "$HOME/.sigilrail-model-relay" --model gemini/your-exact-gemini-id --model openai/your-exact-openai-id
 ```
 
+If port 4000 is already in use, add `--port 4080` (or another free port from
+1024 to 65535) to the setup command. The new configuration and any reviewed
+candidate retain that port. Use the Dashboard address printed after setup and
+replace port 4000 in the SDK Base URL examples below. The temporary setup page
+still has its own one-time URL. Setup only records the port; the Gateway binds
+it at startup. No existing listener or configuration is changed.
+
 Open the literal loopback URL from that terminal. Use the one-time code within
 five minutes. The browser generates two independent Gateway keys. Save them
 separately before confirming the model scope from the original terminal. The
@@ -55,7 +62,7 @@ After setup reports success, start the Gateway with the same two storage roots:
 sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.json"
 ```
 
-1. Open `http://127.0.0.1:4000/dashboard`. Sign in as **Provider manager** and
+1. Open the Dashboard address printed at setup (default `http://127.0.0.1:4000/dashboard`). Sign in as **Provider manager** and
    save each vendor API key in its own slot under **Model Hub → Provider keys**.
    **Provider setup** lists the configured slots and which have a saved key.
    Select a provider there to edit its slot. Switching slots clears any unsaved

@@ -33,6 +33,20 @@ function requireRoots(roots?:LocalRelayRoots) {
 }
 
 const maxRelayModels = 16;
+export const defaultLocalRelayPort = 4000;
+
+function assertLocalRelayPort(port:number): number {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535)
+    throw new Error('Choose a local relay port from 1024 to 65535.');
+  return port;
+}
+
+export function parseLocalRelayPort(value:string|undefined):number {
+  if (value===undefined) return defaultLocalRelayPort;
+  if (!/^[1-9][0-9]{3,4}$/.test(value))
+    throw new Error('Choose a local relay port from 1024 to 65535.');
+  return assertLocalRelayPort(Number(value));
+}
 
 export function explicitRelayModels(exactAliases: readonly string[], discoveryProviders:readonly string[]) {
   const invalid = () => new Error('Specify 1–16 distinct supported provider/exact-model-id entries. Never enter a credential as the model ID.');
@@ -94,21 +108,22 @@ export function checkLocalRelaySetupTarget(directory:string, exactAliases:readon
 
 /** Prepare the exact manifest before showing the browser confirmation. No files are created. */
 export function prepareLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots,
-  discoveryProviders:readonly string[] = []) {
+  discoveryProviders:readonly string[] = [], port=defaultLocalRelayPort) {
+  assertLocalRelayPort(port);
   const {providers,target}=checkLocalRelaySetupTarget(directory,exactAliases,discoveryProviders);
   requireRoots(roots);
   return (managerVerifier:string,issuerVerifier:string) => {
     if (managerVerifier===issuerVerifier || !/^sha256:[a-f0-9]{64}$/.test(managerVerifier) ||
         !/^sha256:[a-f0-9]{64}$/.test(issuerVerifier)) throw new Error('Two separate Gateway verifiers are required.');
     requireRoots(roots);
-    return installRelay(target,providers,managerVerifier,issuerVerifier,roots);
+    return installRelay(target,providers,managerVerifier,issuerVerifier,roots,port);
   };
 }
 
 /** New private POSIX preview only. Existing deployment config and credentials are never read or overwritten. */
 export async function provisionLocalModelRelay(directory:string, exactAliases:readonly string[], roots?:LocalRelayRoots,
-  discoveryProviders:readonly string[] = []) {
-  const install=prepareLocalModelRelay(directory,exactAliases,roots,discoveryProviders);
+  discoveryProviders:readonly string[] = [], port=defaultLocalRelayPort) {
+  const install=prepareLocalModelRelay(directory,exactAliases,roots,discoveryProviders,port);
   const managerKey=randomBearer(), issuerKey=randomBearer();
   const configPath=await install(hashApiKey(managerKey),hashApiKey(issuerKey));
   return {configPath,managerKey,issuerKey};
@@ -116,9 +131,9 @@ export async function provisionLocalModelRelay(directory:string, exactAliases:re
 
 /** Stable installer shape, also used to recognize an unmodified relay for offline review. */
 export function makeLocalRelayConfig(target:string,providers:ReturnType<typeof explicitRelayModels>,
-  managerVerifier:string,issuerVerifier:string,storeIds:{vault:string;issuance:string}) {
+  managerVerifier:string,issuerVerifier:string,storeIds:{vault:string;issuance:string},port=defaultLocalRelayPort) {
   return {
-    version:13, host:'127.0.0.1', port:4000, servers:[],
+    version:13, host:'127.0.0.1', port:assertLocalRelayPort(port), servers:[],
     auth:{strategy:'api-key',apiKeys:[
       {name:manager,key:managerVerifier}, {name:issuer,key:issuerVerifier},
     ]},
@@ -137,11 +152,11 @@ export function makeLocalRelayConfig(target:string,providers:ReturnType<typeof e
 export const serializeLocalRelayConfig = (raw:ReturnType<typeof makeLocalRelayConfig>)=>JSON.stringify(raw,null,2)+'\n';
 
 async function installRelay(target:string,providers:ReturnType<typeof explicitRelayModels>,
-  managerVerifier:string,issuerVerifier:string,roots?:LocalRelayRoots):Promise<string> {
+  managerVerifier:string,issuerVerifier:string,roots:LocalRelayRoots|undefined,port:number):Promise<string> {
   const parent=dirname(target);
   const flags=constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const configPath = join(target,'gateway.json');
-  const raw=makeLocalRelayConfig(target,providers,managerVerifier,issuerVerifier,{vault:randomUUID(),issuance:randomUUID()});
+  const raw=makeLocalRelayConfig(target,providers,managerVerifier,issuerVerifier,{vault:randomUUID(),issuance:randomUUID()},port);
   const full = validateConfig(raw);
   assertModelHubSecretIsolation(full);
   const hub = full.modelHub!;
