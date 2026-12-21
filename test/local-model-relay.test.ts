@@ -29,11 +29,11 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
   ];
   const hasReviewTerminal=process.platform==='linux' &&
     /util-linux/.test(spawnSync('script',['--version'],{encoding:'utf8'}).stdout ?? '');
-  async function reviewInTerminal(configPath:string,answer:string,onPreview:(text:string)=>void=()=>{}) {
+  async function reviewInTerminal(configPath:string,answer:string,onPreview:(text:string)=>void=()=>{},options:string[]=[]) {
     // A real Linux PTY. Quote every fixed test-only command argument; this is
     // not a production subprocess or a path accepting shell text from users.
     const shellArg=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
-    const cmd=[process.execPath,...reviewArgs(configPath,'--interactive')].map(shellArg).join(' ');
+    const cmd=[process.execPath,...reviewArgs(configPath,'--interactive',...options)].map(shellArg).join(' ');
     const child=spawn('script',['-q','-e','-f','-E','never','-c',cmd,'/dev/null'],{
       env:{...withoutRoots(),TERM:'dumb',SHELL:'/bin/sh'},stdio:['pipe','pipe','pipe'],
     });
@@ -248,13 +248,64 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     writeFileSync(setup.configPath,original);
     expect(loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest).modelHub).toEqual(out.modelHub);
   });
-  it('starts the real CLI with the reviewed snapshot and never reloads a different file into its scope',async()=>{
+  it('keeps the existing primary digest and pins the second candidate to its own fixed slot',async()=>{
+    const setup=await provisionLocalModelRelay(dir,['openai/existing-model'],undefined,['gemini','anthropic']);
+    const primary=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
+    const sameModels=reviewLocalModelRelayAuthorization(setup.configPath,[alias],undefined,'next');
+    const next=reviewLocalModelRelayAuthorization(setup.configPath,[alias,'anthropic/late-model'],undefined,'next');
+    expect(primary.reviewDigest).toBe(createHash('sha256').update(JSON.stringify([
+      'sigilrail:local-relay-configuration-review:v1',primary.sourceSha256,primary.candidateSha256,
+    ])).digest('hex'));
+    expect(sameModels.candidateSha256).toBe(primary.candidateSha256);
+    expect(sameModels.reviewDigest).not.toBe(primary.reviewDigest);
+    expect(next).toMatchObject({candidateSlot:'next',candidatePath:join(dir,'gateway.authorized.next.json'),
+      authorizationApplied:false,addedAliases:[alias,'anthropic/late-model'],preservedAliases:['openai/existing-model']});
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],undefined,'undefined-slot')).toThrow('Use primary or next');
+    reviewLocalModelRelayAuthorization(setup.configPath,[alias],primary.reviewDigest);
+    const first=readFileSync(primary.candidatePath);
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,sameModels.reviewDigest,'next'))
+      .toThrow('gateway.authorized.next.json is missing');
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],primary.reviewDigest,'next'))
+      .toThrow('review digest does not match');
+    expect(readdirSync(dir)).not.toContain('gateway.authorized.next.json');
+    reviewLocalModelRelayAuthorization(setup.configPath,next.addedAliases,next.reviewDigest,'next');
+    const staged=readFileSync(next.candidatePath);
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,next.addedAliases,next.reviewDigest,'next'))
+      .toThrow('not overwritten');
+    expect(readFileSync(primary.candidatePath)).toEqual(first);
+    expect(readFileSync(next.candidatePath)).toEqual(staged);
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,next.reviewDigest)).toThrow('review digest does not match');
+    expect(()=>loadReviewedLocalModelRelay(setup.configPath,primary.reviewDigest,'next')).toThrow('review digest does not match');
+    expect(loadReviewedLocalModelRelay(setup.configPath,primary.reviewDigest).modelHub?.anthropic?.models).toEqual([]);
+    expect(loadReviewedLocalModelRelay(setup.configPath,next.reviewDigest,'next').modelHub?.anthropic?.models).toEqual(['late-model']);
+  });
+
+  it.each(['primary','next'] as const)('starts the real CLI from the %s slot and never reloads a different file into its scope',async(slot)=>{
     const setup=await provisionLocalModelRelay(dir,[],undefined,['gemini']);
-    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias]);
-    const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest);
+    // In the next-slot case the legacy position is already occupied by a
+    // different candidate, so successful startup must select the explicit slot.
+    if(slot==='next'){
+      const models=['gemini/earlier-model'];
+      const first=reviewLocalModelRelayAuthorization(setup.configPath,models);
+      reviewLocalModelRelayAuthorization(setup.configPath,models,first.reviewDigest);
+    }
+    const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias],undefined,slot);
+    const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest,slot);
+    const flags=slot==='next'?['--candidate-slot','next']:[];
     const args=(digest:string)=>['--import','tsx',cli,'start','--config',setup.configPath,
-      '--reviewed-model-relay',digest,'--port','0'];
+      '--reviewed-model-relay',digest,'--port','0',...flags];
     const clean=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith('MCP_GATEWAY_')));
+    if(slot==='next'){
+      const omitted=spawnSync(process.execPath,args(preview.reviewDigest).slice(0,-2),{encoding:'utf8',timeout:15_000,env:clean});
+      expect(omitted.status).toBe(1);
+      expect(omitted.stderr+omitted.stdout).toMatch(/review digest does not match/);
+      expect(omitted.stderr+omitted.stdout).not.toContain('listening on');
+      const noReview=spawnSync(process.execPath,['--import','tsx',cli,'start','--config',setup.configPath,
+        '--candidate-slot','next','--port','0'],{encoding:'utf8',timeout:15_000,env:clean});
+      expect(noReview.status).toBe(1);
+      expect(noReview.stderr+noReview.stdout).toContain('--candidate-slot requires --reviewed-model-relay');
+      expect(noReview.stderr+noReview.stdout).not.toContain('listening on');
+    }
     const wrong=spawnSync(process.execPath,args('0'.repeat(64)),{encoding:'utf8',timeout:15_000,env:clean});
     expect(wrong.status).toBe(1);
     expect(wrong.stderr+wrong.stdout).toMatch(/review digest does not match/);
@@ -346,7 +397,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(ModelHubSchema.safeParse({...hub,qwen:slot}).success).toBe(false);
       let base='';
       async function start(reviewDigest?:string){
-        const config=reviewDigest ? loadReviewedLocalModelRelay(setup.configPath,reviewDigest) : await loadConfig(setup.configPath);
+        const config=reviewDigest ? loadReviewedLocalModelRelay(setup.configPath,reviewDigest,'next') : await loadConfig(setup.configPath);
         gateway=new Gateway({...config,port:0,logLevel:'error'},reviewDigest?{pinConfigUntilRestart:true}:{});
         await gateway.start();
         base='http://127.0.0.1:'+gateway.address()!.port;
@@ -387,18 +438,21 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       const before=readFileSync(setup.configPath,'utf8');
       const privateFiles=['provider-vault.sqlite','si-keys.sqlite'].map(file=>join(dir,file));
       const oldDatabases=privateFiles.map(file=>readFileSync(file));
+      const prior=reviewLocalModelRelayAuthorization(setup.configPath,['gemini/another-listed-model']);
+      reviewLocalModelRelayAuthorization(setup.configPath,prior.addedAliases,prior.reviewDigest);
+      const oldCandidate=readFileSync(prior.candidatePath);
       const runReview=(options:string[]=[])=>JSON.parse(execFileSync(process.execPath,
-        ['--import','tsx',cli,'review-model-relay-authorization','--config',setup.configPath,'--model',alias,...options],
+        reviewArgs(setup.configPath,'--candidate-slot','next',...options),
         {encoding:'utf8',timeout:15_000,env:Object.fromEntries(Object.entries(process.env)
           .filter(([name])=>name!==relayRootNames.vault&&name!==relayRootNames.issuance))}));
       const preview=runReview();
-      expect(preview).toMatchObject({mode:'preview-only',authorizationApplied:false,addedAliases:[alias]});
+      expect(preview).toMatchObject({mode:'preview-only',candidateSlot:'next',authorizationApplied:false,addedAliases:[alias]});
       if(hasReviewTerminal) {
         const terminal=await reviewInTerminal(setup.configPath,'STAGE\n',output=>{
           expect(output).toContain(preview.reviewDigest);
           expect(output).toContain(alias);
-          expect(readdirSync(dir)).not.toContain('gateway.authorized.json');
-        });
+          expect(readdirSync(dir)).not.toContain('gateway.authorized.next.json');
+        },['--candidate-slot','next']);
         expect(terminal.code).toBe(0);
         expect(terminal.output).toContain('"mode": "candidate-created"');
         expect(terminal.output).toContain('"authorizationApplied": false');
@@ -409,6 +463,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       }
       expect(readFileSync(setup.configPath,'utf8')).toBe(before);
       expect(privateFiles.every((file,i)=>readFileSync(file).equals(oldDatabases[i]!))).toBe(true);
+      expect(readFileSync(prior.candidatePath)).toEqual(oldCandidate);
       expect(seen).toEqual(['GET /v1beta/models']);
       // The old configuration still denies access after both CLI commands.
       await start();
