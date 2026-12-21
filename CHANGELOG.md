@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- MCP prompt catalogs now continue through the caller's exact visible list. After a visible change, restart the listing rather than mixing pages from different catalogs.
+
 - Local model relay setup accepts an explicit IPv4-loopback Gateway port, including browser setup and offline authorization review, without editing generated configuration. Port 4000 remains the default.
 
 - Added a loopback-only CLI check for the exact catalog of an existing SI Key without creating another key or running an inference request.
