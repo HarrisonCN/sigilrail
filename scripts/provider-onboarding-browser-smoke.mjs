@@ -798,7 +798,7 @@ try {
     assert.equal(reply.request().method(),'GET');
     return reply;
   };
-  assert.equal((await fetch(origin+'/api/v1/ai/keys/quote-policy',{headers:{authorization:'Bearer '+budgetObserver}})).status,403);
+  assert.equal((await nativeFetch(origin+'/api/v1/ai/keys/quote-policy',{headers:{authorization:'Bearer '+budgetObserver}})).status,403);
   await page.locator('#ukBack').click();
   assert.deepEqual(budgetReads,[]);
   await readOnce(403);
