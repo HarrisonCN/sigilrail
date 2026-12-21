@@ -302,20 +302,6 @@ function rpcError(id: JsonRpcId | null | undefined, error: JsonRpcError): JsonRp
   return { jsonrpc: '2.0', id: id ?? null, error };
 }
 
-function encodeCursor(offset: number): string {
-  return Buffer.from(JSON.stringify({ o: offset }), 'utf8').toString('base64url');
-}
-
-function decodeCursor(cursor: unknown): number | undefined {
-  if (typeof cursor !== 'string') return undefined;
-  try {
-    const v = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o?: unknown };
-    return typeof v.o === 'number' && Number.isSafeInteger(v.o) && v.o >= 0 ? v.o : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function acceptsEventStream(req: Request): boolean {
   const a = String(req.headers.accept ?? '');
   return a.includes('text/event-stream') || a.includes('*/*');
@@ -1221,8 +1207,8 @@ export class McpEndpoint {
       case 'resources/templates/list': {
         const list = msg.method === 'resources/list' ? this.resources(session.auth) : undefined;
         if (list && isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
-        const { listResourcePage } = await import('./tool-cursor.js');
-        return { jsonrpc: '2.0', id, ...listResourcePage(
+        const { listVisibleCatalogPage } = await import('./tool-cursor.js');
+        return { jsonrpc: '2.0', id, ...listVisibleCatalogPage(
           isObject(msg.params) ? msg.params.cursor : undefined,
           list ? list.map(toMcpResource) : this.templates(session.auth).map(toMcpResourceTemplate),
           session.clientId, session.protocolVersion, this.cfg.pageSize, list ? 'resources' : 'resourceTemplates',
@@ -1231,9 +1217,13 @@ export class McpEndpoint {
       case 'resources/read':
         return this.readResource(session, req, res, msg, signal, single, stream);
       case 'prompts/list': {
-        const index = this.promptIndex(session.auth);
-        if (isFirstPage(msg)) session.promptsFingerprint = this.promptsFingerprint(session.auth);
-        return this.paginate(msg, index.list.map(({ name, item }) => toMcpPrompt(name, item)), 'prompts');
+        const list = this.promptIndex(session.auth).list.map(({ name, item }) => toMcpPrompt(name, item));
+        if (isFirstPage(msg)) session.promptsFingerprint = hashList(list);
+        const { listVisibleCatalogPage } = await import('./tool-cursor.js');
+        return { jsonrpc: '2.0', id, ...listVisibleCatalogPage(
+          isObject(msg.params) ? msg.params.cursor : undefined,
+          list, session.clientId, session.protocolVersion, this.cfg.pageSize, 'prompts',
+        ) };
       }
       case 'prompts/get':
         return this.getPrompt(session, req, res, msg, signal, single);
@@ -1272,22 +1262,6 @@ export class McpEndpoint {
 
   private promptsFingerprint(identity: ClientIdentity): string {
     return hashList(this.promptIndex(identity).list.map(({ name, item }) => toMcpPrompt(name, item)));
-  }
-
-  /** Cursor pagination over a list (same scheme as tools/list). */
-  private paginate(msg: JsonRpcMessage, items: unknown[], key: string): JsonRpcMessage {
-    const params = isObject(msg.params) ? msg.params : {};
-    let offset = 0;
-    if (params.cursor !== undefined) {
-      const o = decodeCursor(params.cursor);
-      if (o === undefined) return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: 'Invalid cursor' });
-      offset = o;
-    }
-    const page = items.slice(offset, offset + this.cfg.pageSize);
-    const result: Record<string, unknown> = { [key]: page };
-    const next = offset + page.length;
-    if (next < items.length) result.nextCursor = encodeCursor(next);
-    return { jsonrpc: '2.0', id: msg.id as JsonRpcId, result };
   }
 
   /** Forward resources/read or prompts/get with shared rate limit, metrics and error mapping. */
