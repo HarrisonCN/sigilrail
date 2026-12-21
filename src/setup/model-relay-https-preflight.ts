@@ -2,7 +2,7 @@ import { X509Certificate } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { blocksModelHub } from '../gateway/model-hub.js';
+import { blocksModelHub } from '../gateway/model-hub-boundary.js';
 import type { GatewayConfig } from '../utils/types.js';
 
 const maxCertificateBytes=16*1024;

@@ -204,7 +204,7 @@ program.command('init-model-hub-vault')
     try {
       const cfg = await loadConfig(config);
       if (!cfg.modelHub) throw new Error();
-      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub.js');
+      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub-boundary.js');
       assertModelHubSecretIsolation(cfg);
       const { EncryptedModelHubCredentials } = await import('./secrets/model-hub-vault.js');
       const store = await EncryptedModelHubCredentials.open(cfg.modelHub, true);
@@ -224,7 +224,7 @@ program.command('inspect-model-hub-vault-pin')
     try {
       const cfg = await loadConfig(config);
       if (!cfg.modelHub) throw new Error();
-      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub.js');
+      const { assertModelHubSecretIsolation } = await import('./gateway/model-hub-boundary.js');
       assertModelHubSecretIsolation(cfg);
       const { EncryptedModelHubCredentials } = await import('./secrets/model-hub-vault.js');
       const store = await EncryptedModelHubCredentials.open(cfg.modelHub);
@@ -244,7 +244,7 @@ program.command('init-universal-model-keys')
     try {
       const cfg = await loadConfig(config);
       if (!cfg.modelHub?.universalKeys) throw new Error();
-      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub.js');
+      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub-boundary.js');
       assertModelHubSecretIsolation(cfg);
       const {UniversalModelKeys} = await import('./secrets/universal-model-keys.js');
       UniversalModelKeys.open(cfg.modelHub.universalKeys,true).clear();
@@ -280,7 +280,7 @@ program.command('init-model-lifetime-hold')
       const cfg = await loadConfig(config);
       const opts = cfg.modelHub?.openaiTextAttemptQuote?.lifetimeReservation;
       if (!opts) throw new Error('Missing lifetime quote store settings');
-      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub.js');
+      const {assertModelHubSecretIsolation} = await import('./gateway/model-hub-boundary.js');
       assertModelHubSecretIsolation(cfg);
       const {initializeModelHubLifetimeHold} = await import('./costs/model-lifetime-hold.js');
       initializeModelHubLifetimeHold(opts);

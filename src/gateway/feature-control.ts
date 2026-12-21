@@ -5,7 +5,7 @@ import type { AuthedRequest } from '../auth/middleware.js';
 import { gitopsEnforced } from '../config/gitops.js';
 import { roleOf } from './control-plane.js';
 import { ModelHubSchema } from '../providers/model-hub-config.js';
-import { blocksModelHub } from './model-hub.js';
+import { blocksModelHub } from './model-hub-boundary.js';
 import { emitOpsEvent } from './ops-events.js';
 import type { ManagedMetricsStore } from '../config/managed-metrics.js';
 import type { GatewayConfig } from '../utils/types.js';
