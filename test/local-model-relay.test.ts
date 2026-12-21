@@ -14,7 +14,7 @@ import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
 import { loadReviewedLocalModelRelay, reviewLocalModelRelayAuthorization } from '../src/setup/local-model-authorization-review.js';
-import { provisionLocalModelRelay, relayRootNames } from '../src/setup/local-model-relay.js';
+import { parseLocalRelayPort, provisionLocalModelRelay, relayRootNames } from '../src/setup/local-model-relay.js';
 
 describe.skipIf(process.platform==='win32')('opt-in local text relay configuration',()=>{
   let parent:string, dir:string, gateway:Gateway|undefined;
@@ -79,6 +79,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     for(const secret of [setup.managerKey,setup.issuerKey,process.env[relayRootNames.vault]!,process.env[relayRootNames.issuance]!])
       expect(saved).not.toContain(secret);
     const config=await loadConfig(setup.configPath);
+    expect(config.port).toBe(4000);
     expect(config.auth?.apiKeys).toEqual([
       {name:'provider-manager',key:hashApiKey(setup.managerKey)}, {name:'model-issuer',key:hashApiKey(setup.issuerKey)},
     ]);
@@ -109,6 +110,16 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     for (const invalid of [[],[alias,alias],Array.from({length:17},(_,i)=>'gemini/fixture-'+i)])
       await expect(provisionLocalModelRelay(dir,invalid)).rejects.toThrow('1–16 distinct');
     expect(readdirSync(parent)).toEqual([]);
+  });
+  it('validates the custom setup port before creating a configuration or opening its stores',async()=>{
+    for(const input of ['0','1023','65536','04000','4e3','4.0','+4000','4000 ','127.0.0.1:4000']) {
+      expect(()=>parseLocalRelayPort(input)).toThrow('1024 to 65535');
+    }
+    for(const input of [0,1023,65536,4000.5,NaN]) {
+      await expect(provisionLocalModelRelay(dir,[alias],undefined,[],input)).rejects.toThrow('1024 to 65535');
+    }
+    expect(readdirSync(parent)).toEqual([]);
+    expect([undefined,'1024','65535'].map(parseLocalRelayPort)).toEqual([4000,1024,65535]);
   });
   it('groups models by exact provider and permits the same distinct alias suffix at two providers',async()=>{
     const setup=await provisionLocalModelRelay(dir,[alias,'openai/one-text-model','gemini/other-text-model']);
@@ -191,6 +202,11 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     writeFileSync(setup.configPath,JSON.stringify(changed,null,2)+'\n');
     expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest)).toThrow('does not match');
     writeFileSync(setup.configPath,original.replace('"port": 4000','"port": 4001'));
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest)).toThrow('does not match');
+    expect(reviewLocalModelRelayAuthorization(setup.configPath,[alias])).toMatchObject({loopbackPort:4001});
+    writeFileSync(setup.configPath,original.replace('"port": 4000','"port": 1023'));
+    expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias])).toThrow('unmodified private gateway.json');
+    writeFileSync(setup.configPath,original.replace('"host": "127.0.0.1"','"host": "0.0.0.0"'));
     expect(()=>reviewLocalModelRelayAuthorization(setup.configPath,[alias])).toThrow('unmodified private gateway.json');
     writeFileSync(setup.configPath,original);
     chmodSync(setup.configPath,0o644);
@@ -281,7 +297,10 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
   });
 
   it.each(['primary','next'] as const)('starts the real CLI from the %s slot and never reloads a different file into its scope',async(slot)=>{
-    const setup=await provisionLocalModelRelay(dir,[],undefined,['gemini']);
+    // Use fixed unprivileged ports outside the default Linux ephemeral range
+    // for the two sequential real CLI launches; neither uses --port override.
+    const port=slot==='next'?14648:14649;
+    const setup=await provisionLocalModelRelay(dir,[],undefined,['gemini'],port);
     // In the next-slot case the legacy position is already occupied by a
     // different candidate, so successful startup must select the explicit slot.
     if(slot==='next'){
@@ -291,9 +310,11 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
     }
     const preview=reviewLocalModelRelayAuthorization(setup.configPath,[alias],undefined,slot);
     const candidate=reviewLocalModelRelayAuthorization(setup.configPath,[alias],preview.reviewDigest,slot);
+    expect(preview).toMatchObject({loopbackPort:port});
+    expect(loadReviewedLocalModelRelay(setup.configPath,preview.reviewDigest,slot).port).toBe(port);
     const flags=slot==='next'?['--candidate-slot','next']:[];
     const args=(digest:string)=>['--import','tsx',cli,'start','--config',setup.configPath,
-      '--reviewed-model-relay',digest,'--port','0',...flags];
+      '--reviewed-model-relay',digest,...flags];
     const clean=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith('MCP_GATEWAY_')));
     if(slot==='next'){
       const omitted=spawnSync(process.execPath,args(preview.reviewDigest).slice(0,-2),{encoding:'utf8',timeout:15_000,env:clean});
@@ -326,6 +347,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
         if(!address) throw new Error('Reviewed CLI did not bind the IPv4 loopback listener');
         return address;
       },{timeout:15_000,interval:25});
+      expect(base).toBe('http://127.0.0.1:'+port);
       const headers={authorization:'Bearer '+setup.issuerKey};
       const listed=async(token:string)=>{
         const response=await nativeFetch(base+'/v1/models',{headers:{authorization:'Bearer '+token},

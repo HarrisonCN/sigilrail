@@ -77,10 +77,11 @@ program.command('setup-model-relay')
   .requiredOption('--directory <path>', 'New private setup directory; never overwrites existing data')
   .option('--model <provider/model...>', 'Authorize up to 16 exact text aliases; never put API keys in command arguments')
   .option('--discover-provider <provider...>', 'Create catalog-only slots with no model or caller authorization')
+  .option('--port <number>', 'IPv4-loopback Gateway port, 1024–65535 (default 4000)')
   .option('--browser', 'Use the one-time local browser page to save two separate Gateway credentials instead of printing them')
   .option('--prompt-roots', 'Read two separately held storage roots in the private terminal without echoing')
-  .action(async ({directory,model=[],discoverProvider=[],browser,promptRoots}: {
-    directory:string;model?:string[];discoverProvider?:string[];browser?:boolean;promptRoots?:boolean;
+  .action(async ({directory,model=[],discoverProvider=[],browser,promptRoots,port}: {
+    directory:string;model?:string[];discoverProvider?:string[];browser?:boolean;promptRoots?:boolean;port?:string;
   })=>{
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('Model relay setup requires an interactive, private terminal.');
@@ -91,22 +92,22 @@ program.command('setup-model-relay')
       process.exitCode=1;return;
     }
     try {
+      const {checkLocalRelaySetupTarget,parseLocalRelayPort,provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
+      const loopbackPort=parseLocalRelayPort(port);
       let roots: import('./secrets/model-hub-key-custody.js').LocalRelayRoots|undefined;
       if (promptRoots) {
-        const {checkLocalRelaySetupTarget}=await import('./setup/local-model-relay.js');
         checkLocalRelaySetupTarget(directory,model,discoverProvider);
         const {promptLocalRelayRoots}=await import('./setup/relay-root-prompt.js');
         roots=await promptLocalRelayRoots();
       }
       if (browser) {
         const {beginLocalRelayBootstrap}=await import('./setup/local-bootstrap.js');
-        const setup=await beginLocalRelayBootstrap(directory,model,roots,discoverProvider);
+        const setup=await beginLocalRelayBootstrap(directory,model,roots,discoverProvider,loopbackPort);
         console.log('Open the local setup page: '+setup.url);
         console.log('One-time terminal code: '+setup.code);
         console.log('Private local relay configuration: '+JSON.stringify(await setup.result));
       } else {
-        const {provisionLocalModelRelay}=await import('./setup/local-model-relay.js');
-        const result=await provisionLocalModelRelay(directory,model,roots,discoverProvider);
+        const result=await provisionLocalModelRelay(directory,model,roots,discoverProvider,loopbackPort);
         console.log('Private local relay configuration: '+JSON.stringify(result.configPath));
         console.log('Save these two Gateway credentials separately now. They cannot be recovered from configuration.');
         console.log('Provider manager: '+result.managerKey);
@@ -115,7 +116,7 @@ program.command('setup-model-relay')
       console.log(promptRoots
         ? 'Start with sigilrail start --prompt-roots --config <configuration path above> and enter the same two store roots.'
         : 'Start with sigilrail start --config <configuration path above> and the same two store roots.');
-      console.log('Open http://127.0.0.1:4000/dashboard. Sign in as provider manager to save your vendor key.');
+      console.log('Open http://127.0.0.1:'+loopbackPort+'/dashboard. Sign in as provider manager to save your vendor key.');
       if(discoverProvider.length) console.log('Discovery-only slots can verify and list models but need explicit deployment authorization before any model calls.');
       if(model.length) console.log('For eligible models, sign in as SI Key issuer to mint a scoped key and send an optional test; provider calls may be charged.');
     } catch (error) {

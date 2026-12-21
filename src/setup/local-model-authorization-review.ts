@@ -6,7 +6,7 @@ import { normalizeApiKeys } from '../auth/middleware.js';
 import { validateConfig } from '../config/loader.js';
 import { modelProviderIds } from '../providers/model-hub-config.js';
 import { requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
-import { assertLocalRelayPromptProfile, explicitRelayModels, makeLocalRelayConfig, serializeLocalRelayConfig } from './local-model-relay.js';
+import { assertLocalRelayPromptProfile, defaultLocalRelayPort, explicitRelayModels, makeLocalRelayConfig, serializeLocalRelayConfig } from './local-model-relay.js';
 
 const configLimit=16_384;
 const sha256=(text:string)=>createHash('sha256').update(text,'utf8').digest('hex');
@@ -59,7 +59,7 @@ function interpret(source:string,dir:string){
       else approved.push(...slot.models.map(model=>provider+'/'+model));
     }
     const build=(aliases:readonly string[],remaining:readonly string[])=>makeLocalRelayConfig(dir,
-      explicitRelayModels(aliases,remaining),auth[0]!.key,auth[1]!.key,{vault:id,issuance});
+      explicitRelayModels(aliases,remaining),auth[0]!.key,auth[1]!.key,{vault:id,issuance},config.port);
     if(serializeLocalRelayConfig(build(approved,discovery))!==source) throw badConfig();
     return {approved,discovery,build,config};
   } catch {throw badConfig();}
@@ -146,7 +146,8 @@ export function reviewLocalModelRelayAuthorization(configFile:string,aliases:rea
     const digests=reviewDigests(source,bytes,slot);
     const status={authorizationApplied:false,...digests,addedAliases:[...aliases],
       preservedAliases:active.approved,caller:'key:model-issuer',candidatePath,
-      ...(slot==='next'?{candidateSlot:slot}:{})};
+      ...(slot==='next'?{candidateSlot:slot}:{}),
+      ...(active.config.port!==defaultLocalRelayPort?{loopbackPort:active.config.port}:{})};
     checkSource();
     if(approvedDigest===undefined) return {mode:'preview-only',...status};
     if(approvedDigest!==digests.reviewDigest) throw reviewMismatch();

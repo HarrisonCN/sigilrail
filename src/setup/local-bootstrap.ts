@@ -212,11 +212,12 @@ form.addEventListener('submit',async e=>{
   }
 });
 `;
-function relayPage(modelCount:number,discoveryCount:number) {
+function relayPage(modelCount:number,discoveryCount:number,port:number) {
   // Before the terminal code is verified, do not disclose the selected model IDs.
   const roles=[['manager','Provider manager / 供应商凭据管理者'],['issuer','SI Key issuer / SI Key 签发者']];
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sigilrail local text relay setup</title><main><h1>Local text relay / 本机模型转发</h1>
+<p>Gateway after startup / 网关启动后地址：<code id="relayDashboard">http://127.0.0.1:${port}/dashboard</code></p>
 <p>Save both Gateway keys separately. They do not appear in the terminal or configuration and cannot be recovered. / 请分开保存两把网关密钥。终端和配置均不显示原文，遗失后无法找回。</p>
 <div id="keyArea">${roles.map(([id,label])=>`<p><label for="${id}Key">${label}</label><br><input id="${id}Key" type="password" size="19" readonly autocomplete="off">
 <button id="${id}Reveal" type="button" aria-pressed="false">Reveal / 显示</button></p>`).join('')}</div>
@@ -232,12 +233,13 @@ ${discoveryCount ? `<p><strong id="discoveryCount">${discoveryCount}</strong> di
 }
 
 export async function beginLocalRelayBootstrap(directory:string,exactAliases:readonly string[],roots?:LocalRelayRoots,
-  discoveryProviders:readonly string[] = []):Promise<LocalBootstrap> {
-  const {prepareLocalModelRelay}=await import('./local-model-relay.js');
+  discoveryProviders:readonly string[] = [], port?:number):Promise<LocalBootstrap> {
+  const {defaultLocalRelayPort,prepareLocalModelRelay}=await import('./local-model-relay.js');
+  port ??= defaultLocalRelayPort;
   const aliases=[...exactAliases];
   const discovery=[...discoveryProviders];
-  const install=prepareLocalModelRelay(directory,aliases,roots,discovery);
-  return startSetupSession(relayPage(aliases.length,discovery.length),relayScript,p=>{
+  const install=prepareLocalModelRelay(directory,aliases,roots,discovery,port);
+  return startSetupSession(relayPage(aliases.length,discovery.length,port),relayScript,p=>{
     const {managerVerifier,issuerVerifier}=p;
     if(Object.keys(p).length!==3 || typeof managerVerifier!=='string' || typeof issuerVerifier!=='string' ||
        !verifierPattern.test(managerVerifier) || !verifierPattern.test(issuerVerifier) ||

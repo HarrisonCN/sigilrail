@@ -201,7 +201,8 @@ async function installRelay() {
     assert.equal(await exit,0);
   }
 
-  const setupArgs=['setup-model-relay','--prompt-roots','--browser','--directory',data,'--model',...models,'--discover-provider','anthropic'];
+  const port=14647;
+  const setupArgs=['setup-model-relay','--prompt-roots','--browser','--directory',data,'--port',String(port),'--model',...models,'--discover-provider','anthropic'];
   const inherited=launchRelay(setupArgs,{...relayEnv,[Object.keys(roots)[0]]:rootValues[0]});
   assert.equal(await new Promise(resolve=>inherited.once('exit',resolve)),1);
   assert(!existsSync(data));
@@ -236,6 +237,7 @@ async function installRelay() {
   await page.goto(url);
   assert.equal(await page.locator('#modelCount').textContent(),String(models.length));
   assert.equal(await page.locator('#discoveryCount').textContent(),'1');
+  assert.equal(await page.locator('#relayDashboard').textContent(),'http://127.0.0.1:'+port+'/dashboard');
   const beforeApproval=await page.content();
   assert(models.every(id=>!beforeApproval.includes(id)));
   const secrets=[];
@@ -267,7 +269,8 @@ async function installRelay() {
   ]);
   assert.deepEqual(JSON.parse(saved).modelHub.anthropic,
     {discoveryOnly:true,credentialSource:'managed-encrypted',clientIds:[],models:[]});
-  const startArgs=['start','--prompt-roots','--config',config,'--port','0','--no-watch'];
+  assert.equal(JSON.parse(saved).port,port);
+  const startArgs=['start','--prompt-roots','--config',config,'--no-watch'];
   const wrong=launchRelay(startArgs);
   const wrongExit=new Promise(resolve=>wrong.once('exit',resolve));
   let wrongOpened=false;
@@ -278,6 +281,7 @@ async function installRelay() {
   const gw=launchRelay(startArgs);
   await enterRoots(gw);
   const base=await transcript(gw,s=>/listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(s)?.[1]);
+  assert.equal(base,'http://127.0.0.1:'+port);
   await page.addInitScript(()=>localStorage.setItem('mcp-gateway.onboarded.v2','1'));
   await page.goto(base+'/dashboard#models');
   await page.waitForFunction(()=>document.documentElement.dataset.sigAuth==='AUTH_REQUIRED');
