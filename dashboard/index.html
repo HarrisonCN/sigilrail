@@ -725,11 +725,13 @@ tbody tr:hover { background: var(--surface-2); }
         <p id="mdAuthzState" class="mh-state muted" role="status" aria-live="polite" tabindex="-1" hidden></p>
         <section id="mdOfflineReview" class="mh-form" aria-labelledby="mdOfflineReviewTitle" hidden>
           <h4 id="mdOfflineReviewTitle" data-i18n="mdOfflineReviewTitle">Next step: offline deployment review</h4>
-          <p class="muted" data-i18n="mdOfflineReviewHelp">For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the command locally using the actual gateway.json path. This command only previews; nobody receives access from this page.</p>
+          <p class="muted" data-i18n="mdOfflineReviewHelp">For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the selected command locally using the actual gateway.json path. Nobody receives access from this page.</p>
           <label><span data-i18n="mdOfflineCommand">Exact model review command</span><textarea id="mdOfflineCommand" class="input mono" rows="3" readonly autocomplete="off" spellcheck="false"></textarea></label>
           <div class="row"><button id="mdOfflineCopy" type="button" class="btn sm" data-i18n="mdOfflineCopy" disabled>Copy review command</button>
+            <button id="mdOfflineCopyTerminal" type="button" class="btn sm" aria-describedby="mdOfflineTerminalHelp" data-i18n="mdOfflineCopyTerminal" disabled>Copy interactive terminal command</button>
             <button id="mdOfflineKeep" type="button" class="btn sm" data-i18n="mdOfflineKeep" disabled hidden>Keep model for joint review</button>
             <a href="https://github.com/HarrisonCN/sigilrail/blob/main/docs/guides/universal-model-keys.md#review-an-exact-authorization-without-editing-the-original-config" target="_blank" rel="noopener noreferrer" data-i18n="mdOfflineGuide">Review, stage, and restart guide</a></div>
+          <p id="mdOfflineTerminalHelp" class="muted" data-i18n="mdOfflineTerminalHelp">In a private terminal, the interactive command shows the exact review and asks the operator to type STAGE before writing a separate candidate. It does not activate or restart the Gateway.</p>
           <p id="mdOfflineState" class="muted" role="status" aria-live="polite"></p>
         </section>
         <section id="mdOfflineBatch" class="mh-form" aria-labelledby="mdOfflineBatchTitle" hidden>
@@ -1393,8 +1395,11 @@ const I18N = {
     mdAuthzStale: 'The catalog or connection changed. Verify the connection again before reviewing authorization.',
     mdAuthzUnavailable: 'Could not review authorization for {model}. No permissions changed.',
     mdOfflineReviewTitle: 'Next step: offline deployment review',
-    mdOfflineReviewHelp: 'For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the command locally using the actual gateway.json path. This command only previews; nobody receives access from this page.',
+    mdOfflineReviewHelp: 'For an unmodified POSIX relay from setup-model-relay. The deployment operator runs the selected command locally using the actual gateway.json path. Nobody receives access from this page.',
     mdOfflineCommand: 'Exact model review command', mdOfflineCopy: 'Copy review command',
+    mdOfflineCopyTerminal: 'Copy interactive terminal command',
+    mdOfflineTerminalHelp: 'In a private terminal, the interactive command shows the exact review and asks the operator to type STAGE before writing a separate candidate. It does not activate or restart the Gateway.',
+    mdOfflineTerminalCopied: 'Interactive terminal command copied. No access was granted.',
     mdOfflineGuide: 'Review, stage, and restart guide',
     mdOfflineCopying: 'Copying…', mdOfflineCopied: 'Review command copied.', mdOfflineCopyManual: 'Clipboard unavailable. The command is selected for manual copy.',
     mdOfflineKeep: 'Keep model for joint review', mdOfflineBatchTitle: 'Collected models for offline review',
@@ -1748,8 +1753,11 @@ const I18N = {
     mdAuthzStale: '目录或连接已变化。请重新验证连接，再审查授权。',
     mdAuthzUnavailable: '无法审查 {model} 的授权。未更改权限。',
     mdOfflineReviewTitle: '下一步：离线部署审阅',
-    mdOfflineReviewHelp: '适用于 setup-model-relay 创建且未修改的 POSIX 转发配置。部署管理员应在本机终端运行，并替换为实际 gateway.json 路径。此命令仅预览，网页不会授予权限。',
+    mdOfflineReviewHelp: '适用于 setup-model-relay 创建且未修改的 POSIX 转发配置。部署管理员应在本机终端运行所选命令，并替换为实际 gateway.json 路径。网页不会授予权限。',
     mdOfflineCommand: '精确模型审阅命令', mdOfflineCopy: '复制审阅命令',
+    mdOfflineCopyTerminal: '复制交互式终端命令',
+    mdOfflineTerminalHelp: '交互命令会在私有终端展示确切审阅内容，部署管理员输入 STAGE 才会写入单独的候选配置，不会启用或重启网关。',
+    mdOfflineTerminalCopied: '已复制交互式终端命令，未授予访问权限。',
     mdOfflineGuide: '审阅、生成候选与重启指南',
     mdOfflineCopying: '正在复制…', mdOfflineCopied: '已复制审阅命令。', mdOfflineCopyManual: '剪贴板不可用。命令已选中，可手动复制。',
     mdOfflineKeep: '保留模型以便联合审阅', mdOfflineBatchTitle: '已收集的离线审阅模型',
@@ -3792,14 +3800,15 @@ function mdOfflineSingle(review) {
       !md.rows.some(row=>row.id===model&&!row.configuredForGateway)) return '';
   return mdOfflineAlias(provider,model);
 }
-function mdOfflineReviewCommand(review) {
+function mdOfflineReviewCommand(review,interactive=review?.interactive===true) {
   const aliases = review && review===mdOffline.reviewed
     ? mdOfflineFresh(review.picks) ? mdOfflineEntries(review.picks).map(({provider,id})=>mdOfflineAlias(provider,id)) : []
     : [mdOfflineSingle(review)];
   if (!aliases.length || aliases.length>16 || aliases.some(alias=>!alias)) return '';
-  // Only an inert, POSIX preview template; never emit credentials, digests,
-  // a discovered deployment path, or flags that stage or activate permission.
-  return 'sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model '+aliases.join(' ');
+  // Only a POSIX handoff template. Never emit credentials, digests, a discovered
+  // deployment path, or an unattended staging or activation flag.
+  return 'sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model '+
+    aliases.join(' ')+(interactive?' --interactive':'');
 }
 function mdRenderOfflineReview() {
   const review = mdOffline.reviewed ?? md.authPreview;
@@ -3807,7 +3816,7 @@ function mdRenderOfflineReview() {
   const field = $('#mdOfflineCommand');
   if (field.value!==command) field.value=command;
   $('#mdOfflineReview').hidden = !command;
-  $('#mdOfflineCopy').disabled = !command || review.copyStatus==='mdOfflineCopying';
+  $('#mdOfflineCopyTerminal').disabled = $('#mdOfflineCopy').disabled = !command || review.copyStatus==='mdOfflineCopying';
   const single=mdOfflineSingle(review), picks=[...mdOffline.picks.values()], entries=mdOfflineEntries(picks);
   $('#mdOfflineKeep').hidden = !single;
   $('#mdOfflineKeep').disabled = !single || entries.length>=16 ||
@@ -3822,19 +3831,22 @@ function mdRenderOfflineReview() {
     alias.textContent=provider+'/'+id; row.append(alias); return row;
   }));
 }
-$('#mdOfflineCopy').addEventListener('click',async()=>{
-  const review = mdOffline.reviewed ?? md.authPreview, actor = getKey(), command = mdOfflineReviewCommand(review);
+async function mdCopyOfflineReview(interactive) {
+  const review = mdOffline.reviewed ?? md.authPreview, actor = getKey(), command = mdOfflineReviewCommand(review,interactive);
   if (!actor || !command || $('#mdOfflineCopy').disabled) return;
+  review.interactive=interactive;
   review.copyStatus='mdOfflineCopying'; mdRenderOfflineReview();
   let copied = false;
   try { await navigator.clipboard.writeText(command); copied=true; } catch { /* Offer selection instead. */ }
   // A clipboard write already requested by the user cannot be undone. Do
   // not show a stale success or restore command text after changing views.
   if ((mdOffline.reviewed ?? md.authPreview)!==review || getKey()!==actor || mdOfflineReviewCommand(review)!==command) return;
-  review.copyStatus=copied?'mdOfflineCopied':'mdOfflineCopyManual';
+  review.copyStatus=copied?(interactive?'mdOfflineTerminalCopied':'mdOfflineCopied'):'mdOfflineCopyManual';
   mdRenderOfflineReview();
   if (!copied) { const field=$('#mdOfflineCommand'); field.focus(); field.select(); }
-});
+}
+$('#mdOfflineCopy').addEventListener('click',()=>mdCopyOfflineReview(false));
+$('#mdOfflineCopyTerminal').addEventListener('click',()=>mdCopyOfflineReview(true));
 $('#mdOfflineKeep').addEventListener('click',()=>{
   const review=md.authPreview, alias=mdOfflineSingle(review);
   if (!alias || $('#mdOfflineKeep').disabled) return;

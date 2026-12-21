@@ -1,15 +1,21 @@
 /** Real Gateway, protected SQLite stores and browser; only a loopback provider protocol fixture is contacted. */
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { createSecretKey, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Gateway } from '../dist/gateway/index.js';
 import { QUOTED_OPENAI_TEXT_MODEL } from '../dist/costs/model-attempt-quote.js';
 import { initializeModelHubLifetimeHold } from '../dist/costs/model-lifetime-hold.js';
 import { openAiResponsesEndpoint } from '../dist/providers/openai-text.js';
+import { anthropicMessagesEndpoint } from '../dist/providers/anthropic-text.js';
+import { loadReviewedLocalModelRelay, reviewLocalModelRelayAuthorization } from '../dist/setup/local-model-authorization-review.js';
+import { provisionLocalModelRelay } from '../dist/setup/local-model-relay.js';
 import { EncryptedModelHubCredentials } from '../dist/secrets/model-hub-vault.js';
 import { UniversalModelKeys } from '../dist/secrets/universal-model-keys.js';
 
@@ -18,7 +24,7 @@ const browserName = process.env.DASHBOARD_SMOKE_BROWSER || 'chromium';
 const engine = (await import(pathToFileURL(resolve(entry))))[browserName];
 const key = () => randomBytes(32).toString('base64url');
 const manager = key(), issuer = key(), caller = key(), provider = key(), directoryKey=key(), secondDirectoryKey=key();
-const calls = [], directoryCalls=[], secondDirectoryCalls=[], requestedGeminiLimits=[];
+const calls = [], directoryCalls=[], secondDirectoryCalls=[], requestedGeminiLimits=[], handoffCalls=[];
 const quoteProviderSecret = key(), quoteProviderEnv = 'SIGILRAIL_PROVIDER_QUOTE_BROWSER';
 const budgetObserver = key();
 const quoteBudgetEnv = 'SIGILRAIL_MODEL_BUDGET_QUOTE_BROWSER';
@@ -36,6 +42,21 @@ const fixture = createServer((req, res) => {
       // Deliberately omit a completion. The Gateway cannot rule out upstream work
       // or charges and must keep the whole conservative hold.
       res.writeHead(200,{'content-type':'application/json'}).end('{"object":"response"}');
+    });
+    return;
+  }
+  if(req.url==='/handoff-message'){
+    assert.equal(req.method,'POST');
+    assert.equal(req.headers['x-api-key'],secondDirectoryKey);
+    let body='';
+    req.setEncoding('utf8');
+    req.on('data',chunk=>{body+=chunk;});
+    req.once('end',()=>{
+      handoffCalls.push(JSON.parse(body).model);
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+        type:'message',role:'assistant',model:'review-anthropic',stop_reason:'end_turn',
+        content:[{type:'text',text:'handoff fixture reply'}],usage:{input_tokens:2,output_tokens:1},
+      }));
     });
     return;
   }
@@ -90,6 +111,79 @@ const config = {
   auth:{strategy:'api-key',apiKeys:[{name:'manager',key:manager},{name:'issuer',key:issuer},{name:'caller',key:caller}]},
   modelHub,
 };
+async function acceptTerminalHandoff(command,expected) {
+  // Executable evidence for the handoff, not permission for the browser to run
+  // a string from the clipboard. Parse only the exact known fixture shape.
+  const prefix='sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model ';
+  assert.equal(command,prefix+expected.join(' ')+' --interactive');
+  const args=command.slice(prefix.length).split(' ');
+  const roots={vault:createSecretKey(randomBytes(32)),issuance:createSecretKey(randomBytes(32))};
+  const handoffDir=join(dir,'terminal-handoff');
+  const setup=await provisionLocalModelRelay(handoffDir,['gemini/keep-existing'],roots,['anthropic','deepseek']);
+  const privateFiles=[setup.configPath,join(handoffDir,'provider-vault.sqlite'),join(handoffDir,'si-keys.sqlite')];
+  const before=await Promise.all(privateFiles.map(file=>readFile(file)));
+  const review=reviewLocalModelRelayAuthorization(setup.configPath,expected);
+  assert(!existsSync(review.candidatePath));
+  const shArg=value=>"'"+value.replaceAll("'","'\\''")+"'";
+  const executable=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
+  const cmd='exec '+[process.execPath,executable,'review-model-relay-authorization','--config',setup.configPath,'--model',...args].map(shArg).join(' ');
+  const child=spawn('script',['-q','-e','-f','-E','never','-c',cmd,'/dev/null'],{
+    env:{...process.env,SHELL:'/bin/sh',TERM:'dumb'},stdio:['pipe','pipe','pipe'],
+  });
+  const done=once(child,'close'); done.catch(()=>{});
+  let transcript='', timeout, typed=false;
+  const observe=data=>{
+    transcript=(transcript+data.toString()).slice(-8192);
+    if (!typed && transcript.includes('Type STAGE to write only the candidate shown above') &&
+        transcript.includes(review.reviewDigest) && !existsSync(review.candidatePath)) {
+      typed=true; child.stdin.write('STAGE\n');
+    }
+  };
+  child.stdout.on('data',observe); child.stderr.on('data',observe);
+  try {
+    const [code]=await Promise.race([done,new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(new Error('Interactive handoff did not reach a successful terminal exit')),12_000);
+    })]);
+    assert.equal(code,0);
+    assert(typed);
+    assert(transcript.includes('"mode": "candidate-created"'));
+    assert(transcript.includes('"authorizationApplied": false'));
+    for (const [i,file] of privateFiles.entries()) assert((await readFile(file)).equals(before[i]));
+  } finally {clearTimeout(timeout);child.stdin.destroy();child.kill();}
+
+  // Only a separate verified startup applies the staged configuration.
+  const reviewed=loadReviewedLocalModelRelay(setup.configPath,review.reviewDigest);
+  const handedOff=new Gateway({...reviewed,port:0,logLevel:'error'},{pinConfigUntilRestart:true});
+  await handedOff.start(roots);
+  try {
+    const base='http://127.0.0.1:'+handedOff.address().port;
+    const request=(path,bearer,method='GET',body)=>nativeFetch(base+path,{
+      method,headers:{authorization:'Bearer '+bearer,...(body===undefined?{}:{'content-type':'application/json'})},
+      body:body===undefined?undefined:JSON.stringify(body),
+    });
+    const slots=await (await request('/api/v1/ai/credentials',setup.managerKey)).json();
+    const anthropic=slots.credentials.find(x=>x.provider==='anthropic');
+    const save=await request('/api/v1/ai/credentials/anthropic',setup.managerKey,'PUT',{
+      secret:secondDirectoryKey,expectedRevision:anthropic.revision,
+    });
+    assert.equal(save.status,200);
+    const mint=await request('/api/v1/ai/keys',setup.issuerKey,'POST',{
+      models:expected,ttlSeconds:60,rpm:1,concurrency:1,
+    });
+    assert.equal(mint.status,201);
+    const {apiKey}=await mint.json();
+    const listing=await request('/v1/models',apiKey);
+    assert.deepEqual((await listing.json()).data.map(x=>x.id).sort(),[...expected].sort());
+    assert.equal((await request('/v1/responses',apiKey,'POST',{model:'gemini/keep-existing',input:'fixture'})).status,404);
+    assert.deepEqual(handoffCalls,[]);
+    const reply=await request('/v1/responses',apiKey,'POST',{model:'anthropic/review-anthropic',input:'fixture'});
+    assert.equal(reply.status,200);
+    assert.equal((await reply.json()).output[0].content[0].text,'handoff fixture reply');
+    assert.deepEqual(handoffCalls,['review-anthropic']);
+  } finally {await handedOff.stop();}
+  console.log('Terminal handoff: copied exact model set, explicit Linux PTY confirmation, separate verified startup, scoped SI Key and one controlled Anthropic response.');
+}
+
 let browser, gateway;
 try {
   (await EncryptedModelHubCredentials.open(modelHub,true)).clear();
@@ -99,6 +193,8 @@ try {
   globalThis.fetch = (input, options) => {
     if (String(input)===openAiResponsesEndpoint)
       return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/quoted-response',options);
+    if(String(input)===anthropicMessagesEndpoint)
+      return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/handoff-message',options);
     if(String(input)==='https://api.deepseek.com/models'){
       return nativeFetch('http://127.0.0.1:'+fixture.address().port+'/directory',options);
     }
@@ -158,11 +254,16 @@ try {
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
   assert.deepEqual(paths,['POST /api/v1/ai/models/authorization-preview']);
   const clipboard=page.getByRole('button',{name:'Copy review command',exact:true});
+  const terminalClipboard=page.getByRole('button',{name:'Copy interactive terminal command',exact:true});
+  const initialInteractiveCommand=command+' --interactive';
   if(browserName==='chromium'){
     await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
     await clipboard.click();
     await page.getByText('Review command copied.',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),command);
+    await terminalClipboard.click();
+    await page.getByText('Interactive terminal command copied. No access was granted.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),initialInteractiveCommand);
     await page.evaluate(()=>navigator.clipboard.writeText(''));
   }
   // Exercise an unavailable clipboard independently of platform permissions.
@@ -170,6 +271,13 @@ try {
   await clipboard.click();
   await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
   assert(await commandField.evaluate(field=>field===document.activeElement&&field.selectionStart===0&&field.selectionEnd===field.value.length));
+  await terminalClipboard.click();
+  await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
+  assert.equal(await commandField.inputValue(),initialInteractiveCommand);
+  assert(await commandField.evaluate(field=>field===document.activeElement&&field.selectionStart===0&&field.selectionEnd===field.value.length));
+  await clipboard.click();
+  await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
+  assert.equal(await commandField.inputValue(),command);
   assert.deepEqual(paths,['POST /api/v1/ai/models/authorization-preview']);
   assert.deepEqual(directoryCalls,[true]);
   // Roles and exact grants are still enforced by the real Gateway.
@@ -178,6 +286,7 @@ try {
     body:JSON.stringify({models:['deepseek/requires-review'],ttlSeconds:60,rpm:1,concurrency:1})})).status,403);
   await page.locator('#langBtn').click();
   await page.getByRole('button',{name:'复制审阅命令',exact:true}).waitFor();
+  await page.getByRole('button',{name:'复制交互式终端命令',exact:true}).waitFor();
   assert.equal(await commandField.inputValue(),command);
   await page.locator('#langBtn').click();
   const kept=()=>page.locator('#mdOfflineBatchList code').allTextContents();
@@ -266,6 +375,11 @@ try {
   await clipboard.click();
   await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
   assert(await commandField.evaluate(field=>field.selectionEnd===field.value.length));
+  await terminalClipboard.click();
+  await page.getByText('Clipboard unavailable. The command is selected for manual copy.',{exact:true}).waitFor();
+  const handoffCommand=await commandField.inputValue();
+  assert.equal(handoffCommand,batchCommand+' --interactive');
+  assert(await commandField.evaluate(field=>field.selectionStart===0&&field.selectionEnd===field.value.length));
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
   assert.deepEqual(directoryCalls,[true]);
   assert.deepEqual(secondDirectoryCalls,[true]);
@@ -286,14 +400,16 @@ try {
   await page.getByText('A catalog or credential changed or expired. All collected models were cleared; verify and collect them again.',{exact:true}).waitFor();
   assert.deepEqual(await kept(),[]);
   assert(await offline.isHidden());
+  assert(await terminalClipboard.isDisabled());
   assert.equal(await commandField.inputValue(),'');
   await page.locator('#mcProvider').selectOption('gemini');
   assert(await offline.isHidden());
   assert.deepEqual(directoryCalls,[true]);
   assert.deepEqual(secondDirectoryCalls,[true]);
   page.off('request',used);
-  console.log('Offline review handoff: exact preview template, '+(browserName==='chromium'?'real clipboard, ':'')+
+  console.log('Offline review handoff: exact preview and interactive templates, '+(browserName==='chromium'?'real clipboard, ':'')+
     'manual selection fallback, three exact models across two providers rechecked; rotated slot cleared the whole draft without authorization or inference.');
+  await acceptTerminalHandoff(handoffCommand,expected);
   assert.match(await page.locator('#mdGrantHelp').textContent(),/key issuer checks your current permissions/);
   assert(await page.locator('#mdCallerSignIn').isHidden());
   await page.locator('#mcSecret').fill(provider);
