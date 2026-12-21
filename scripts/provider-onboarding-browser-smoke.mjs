@@ -400,7 +400,7 @@ try {
   await page.getByText('A catalog or credential changed or expired. All collected models were cleared; verify and collect them again.',{exact:true}).waitFor();
   assert.deepEqual(await kept(),[]);
   assert(await offline.isHidden());
-  assert(await terminalClipboard.isDisabled());
+  assert(await page.locator('#mdOfflineCopyTerminal').isDisabled());
   assert.equal(await commandField.inputValue(),'');
   await page.locator('#mcProvider').selectOption('gemini');
   assert(await offline.isHidden());
