@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a loopback-only CLI check for the exact catalog of an existing SI Key without creating another key or running an inference request.
+
 - Local relay operators can explicitly prepare and start a second reviewed candidate without replacing the primary. The next-slot digest is separate, and startup never falls back to the other slot.
 
 - The discovery Dashboard can copy either the existing preview template or a one-session interactive review command for the exact reviewed model selection, including across providers. The browser never stages or activates the candidate.

@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +52,22 @@ const call = (base:string, path:string, key:string, method='GET', value?:unknown
   realFetch(base+path,{method,headers:{authorization:'Bearer '+key,...(value!==undefined ? {'content-type':'application/json'}:{})},
     ...(value===undefined ? {} : {body:JSON.stringify(value)})});
 const create = (base:string, grant:unknown=scope,key=issuer) => call(base,'/api/v1/ai/keys',key,'POST',grant);
+const exec=promisify(execFile);
+const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+async function cliCatalog(base:string,apiKey:string,args:string[]=[],freshEnv:NodeJS.ProcessEnv={}) {
+  const cmd=['--import','tsx',cli,'check-si-key',base,...args];
+  const options={encoding:'utf8' as const,timeout:10_000,env:{...process.env,NODE_DEBUG:'',
+    SIGILRAIL_SI_KEY:apiKey,...freshEnv}};
+  let code=0,stdout='',stderr='';
+  try {({stdout,stderr}=await exec(process.execPath,cmd,options));}
+  catch (failure) {
+    const err=failure as Error & {code?:number;stdout?:string;stderr?:string};
+    if(typeof err.code!=='number') throw new Error('check-si-key test subprocess did not exit normally');
+    code=err.code;stdout=err.stdout ?? '';stderr=err.stderr ?? '';
+  }
+  expect(stdout+stderr).not.toContain(apiKey);
+  return {code,result:JSON.parse(stdout)};
+}
 const preview = (base:string, key:string, mode='1') => realFetch(base+'/api/v1/ai/keys',{
   headers:{authorization:'Bearer '+key,'X-Sigilrail-Scope-Preview':mode},
 });
@@ -334,6 +353,85 @@ it('previews retained future and expired keys without making either usable', asy
   ]});
   for (const token of [expired.secret,future.secret]) expect((await call(base,'/v1/models',token)).status).toBe(401);
 });
+
+it('uses the CLI with an existing persisted SI Key and reports exact scope, pause, and lost grants without inference',async()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('unexpected supplier call'));
+  let base=await start();
+  const issued=await create(base);
+  expect(issued.status).toBe(201);
+  const {key,apiKey}=await issued.json();
+  expect(await cliCatalog(base+'/v1',apiKey)).toEqual({code:0,
+    result:{status:'available',models:[second,alias],missing:[],unexpected:[]}});
+  expect(await cliCatalog(base+'/v1',apiKey,['--expect',alias])).toEqual({code:2,
+    result:{status:'mismatch',models:[second,alias],missing:[],unexpected:[second]}});
+  const path='/api/v1/ai/keys/'+key.id;
+  expect((await call(base,path+'/pause',issuer,'POST')).status).toBe(204);
+  expect(await cliCatalog(base+'/v1',apiKey)).toEqual({code:1,result:{status:'error',reason:'authentication-refused'}});
+  expect((await call(base,path+'/resume',issuer,'POST')).status).toBe(204);
+  await gateway!.stop();
+  const narrowed=hub();
+  narrowed.openai!.models=['not-granted'];
+  base=await start(auth,narrowed);
+  expect(await cliCatalog(base+'/v1',apiKey,['--expect',second,alias])).toEqual({code:2,
+    result:{status:'mismatch',models:[second],missing:[alias],unexpected:[]}});
+  expect(await cliCatalog(base+'/v1',apiKey,['--expect',second])).toEqual({code:0,
+    result:{status:'match',models:[second],missing:[],unexpected:[]}});
+  const current=await (await call(base,'/api/v1/ai/keys',issuer)).json();
+  expect(current.keys).toMatchObject([{id:key.id,localAttempts:0}]);
+  expect(outbound).not.toHaveBeenCalled();
+},30_000);
+
+it('does not send an SI Key to a proxy, redirects, unexpected origins or HTTP debug logging',async()=>{
+  const apiKey='sk-si-'+randomBytes(32).toString('base64url');
+  let proxyRequests=0,catalogRequests=0,mode='catalog';
+  const proxy=createServer((_req,res)=>{proxyRequests++;res.writeHead(500).end();});
+  const fixture=createServer((req,res)=>{
+    catalogRequests++;
+    if(req.url!=='/v1/models'||req.method!=='GET'||req.headers.authorization!=='Bearer '+apiKey){
+      res.writeHead(404).end();return;
+    }
+    if(mode==='redirect'){
+      res.writeHead(302,{location:'http://127.0.0.1:'+(proxy.address() as AddressInfo).port+'/v1/models'}).end();
+      return;
+    }
+    res.setHeader('content-type','application/json');
+    if(mode==='oversize'){res.end(Buffer.alloc(17 * 1024,65));return;}
+    if(mode==='empty'){res.end(JSON.stringify({object:'list',data:[]}));return;}
+    if(mode==='echo'){res.end(JSON.stringify({object:'list',data:[{object:'model',id:'openai/'+apiKey}]}));return;}
+    res.end(JSON.stringify({object:'list',data:[{object:'model',id:alias}]}));
+  });
+  const fixtures=[proxy,fixture];
+  try {
+    await Promise.all(fixtures.map(server=>new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))));
+    const port=(fixture.address() as AddressInfo).port;
+    const base='http://127.0.0.1:'+port+'/v1';
+    const proxyAddress='http://127.0.0.1:'+(proxy.address() as AddressInfo).port;
+    const proxies={NODE_USE_ENV_PROXY:'1',http_proxy:proxyAddress,HTTP_PROXY:proxyAddress,NO_PROXY:'',no_proxy:''};
+    expect(await cliCatalog(base,apiKey,['--expect',alias],proxies)).toEqual({code:0,
+      result:{status:'match',models:[alias],missing:[],unexpected:[]}});
+    expect(await cliCatalog('http://localhost:'+port+'/v1',apiKey,[],proxies)).toEqual({code:1,
+      result:{status:'error',reason:'invalid-input'}});
+    expect(await cliCatalog(base+'\n',apiKey)).toEqual({code:1,result:{status:'error',reason:'invalid-input'}});
+    expect(await cliCatalog(base,apiKey,[],{...proxies,NODE_DEBUG:'http'})).toEqual({code:1,
+      result:{status:'error',reason:'http-debug-enabled'}});
+    expect(catalogRequests).toBe(1);
+    mode='redirect';
+    expect(await cliCatalog(base,apiKey,[],proxies)).toEqual({code:1,result:{status:'error',reason:'unavailable'}});
+    expect(proxyRequests).toBe(0);
+    mode='empty';
+    expect(await cliCatalog(base,apiKey)).toEqual({code:2,result:{status:'empty',models:[],missing:[],unexpected:[]}});
+    mode='oversize';
+    expect(await cliCatalog(base,apiKey)).toEqual({code:1,result:{status:'error',reason:'limit-exceeded'}});
+    mode='echo';
+    expect(await cliCatalog(base,apiKey)).toEqual({code:1,result:{status:'error',reason:'invalid-catalog'}});
+    expect(catalogRequests).toBe(5);
+  } finally {
+    await Promise.all(fixtures.filter(server=>server.listening).map(server=>{
+      server.closeAllConnections();
+      return new Promise<void>(resolve=>server.close(()=>resolve()));
+    }));
+  }
+},30_000);
 
 it('intersects an existing SI grant with the restarted deployment on every model surface', async ()=>{
   const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));

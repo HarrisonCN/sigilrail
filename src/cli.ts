@@ -167,6 +167,16 @@ program.command('review-model-relay-authorization')
     }
   });
 
+program.command('check-si-key <base-url>')
+  .description('Check the exact local model catalog for an existing SI Key without running inference')
+  .option('--expect <provider/model...>', 'Require precisely these model aliases')
+  .action(async (baseUrl:string,{expect=[]}:{expect?:string[]})=>{
+    const {checkSiKeyCatalog}=await import('./setup/si-key-catalog-check.js');
+    const result=await checkSiKeyCatalog(baseUrl,process.env.SIGILRAIL_SI_KEY,expect);
+    console.log(JSON.stringify(result));
+    process.exitCode=result.status==='error'?1:result.status==='mismatch'||result.status==='empty'?2:0;
+  });
+
 program.command('check-model-relay-https')
   .description('Check a planned HTTPS Base URL against one public leaf certificate; optionally verify one local TLS listener')
   .requiredOption('-c, --config <path>', 'Existing direct-loopback SI Key relay configuration')
