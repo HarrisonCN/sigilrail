@@ -273,6 +273,7 @@ is uncertain, refresh the list rather than repeating the request blindly.
 | --- | --- |
 | `POST /api/v1/ai/keys` | `models` (1–16 distinct authorized aliases), `ttlSeconds` (60–86400), `rpm` (1–6), `concurrency` (1–2), optional `name` (64 UTF-16 code units), `note` (200) and `maxOutputTokens` (integer 16–4096). Returns 201 with `key` metadata and one-time `apiKey`. |
 | `GET /api/v1/ai/keys` | Metadata only, scoped to the current issuer. Includes process-local attempt count, last dispatch time and known provider-reported token samples. |
+| `GET /api/v1/ai/keys/quote-policy` | No body or query. For a current issuer with model access only: versioned quote status and types of required reservations, never ledger amounts, provider usage or dispatch approval. |
 | `POST /api/v1/ai/keys/:id/rotate` | No body. Atomically invalidates the old bearer, preserves permissions, expiry, pause status, metadata and process-local limits, and returns a new bearer once. |
 | `POST /api/v1/ai/keys/:id/pause` / `…/:id/resume` | No body. Returns 204 for the requested state. Pause rejects new authentication, including model lists. Resume requires the original issuer binding, a live key and all aliases still authorized. Previously dispatched work may still complete. |
 | `DELETE /api/v1/ai/keys/:id` | No body. Revokes the named issuer's key; 204 if removed. Does not stop already submitted provider work. |
@@ -327,6 +328,18 @@ delegated key. The URL must explicitly match the current loopback deployment;
 the app does not infer a public URL from browser origin, Docker internals or
 Host headers. The **Test model catalog** control uses the one-time key for a
 read-only auth check. It makes no provider request or entitlement claim.
+
+Before issuing a key, choose **Check Gateway quote policy** for a local,
+point-in-time check. An authenticated issuer only sees the policy for a model
+they are currently allowed to use. The strict deployment reports the permitted
+plain-text, non-streaming Responses path, whether the conservative quote fits
+the single-request USD cap, and which deployment-wide reservations will be
+required. It does not read balances, resolve provider credentials, reserve or
+change budget, create a key, or contact a provider. The same calculation uses
+the deployment output ceiling even if the draft key requests a lower ceiling.
+A quote inside the single-request cap does not imply enough remaining balance,
+provider acceptance, or a later dispatch. Ledger amounts remain available only
+to the separately configured budget observer.
 
 With the one-time SI Key still visible, select a Model ID returned by that
 catalog check and choose **Send test request**. After you confirm, the browser

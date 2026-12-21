@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { hashApiKey } from '../auth/middleware.js';
 import { validateConfig } from '../config/loader.js';
 import type { GatewayConfig } from '../utils/types.js';
-import { assertModelHubSecretIsolation, blocksModelHub } from '../gateway/model-hub.js';
+import { assertModelHubSecretIsolation, blocksModelHub } from '../gateway/model-hub-boundary.js';
 import { geminiModelId, hasModelDiscovery, modelProviderIds } from '../providers/model-hub-config.js';
 import { assertIndependentLocalRelayRoots, importUniversalIntegrityKey, relayRootNames,
   type LocalRelayRoots } from '../secrets/model-hub-key-custody.js';

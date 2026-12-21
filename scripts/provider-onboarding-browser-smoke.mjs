@@ -733,7 +733,23 @@ try {
     await grants.selectOption('openai/'+target);
     await page.locator('#ukUseLocalBase').click();
     await page.locator('#ukOutputTokens').fill('16');
+    const before = quotedCalls.length;
+    const [policy] = await Promise.all([
+      page.waitForResponse(r=>r.url()===origin+'/api/v1/ai/keys/quote-policy'),
+      page.locator('#ukQuoteCheck').click(),
+    ]);
+    assert.equal(policy.request().method(),'GET');
+    assert.equal(policy.status(),200);
+    assert.deepEqual(await policy.json(),{version:1,mode:'quoted-openai-responses',alias:'openai/'+target,
+      attempt:'within-attempt-cap',requiredHolds:{amountUsd:true,lifetimeTokens:true,minuteTokens:true}});
+    await page.locator('#ukQuoteStatus').getByText('The conservative quote currently fits the single-request amount cap.',{exact:true}).waitFor();
+    await page.locator('#ukQuoteStatus').getByText('Deployment-wide USD reservation is required.',{exact:true}).waitFor();
+    await page.locator('#ukQuoteStatus').getByText('Deployment-wide lifetime token reservation is required.',{exact:true}).waitFor();
+    await page.locator('#ukQuoteStatus').getByText('Deployment-wide one-minute token reservation is required.',{exact:true}).waitFor();
+    await page.locator('#ukQuoteStatus').getByText('No balance was checked or reserved. A later request rechecks eligibility. This is not a provider bill.',{exact:true}).waitFor();
+    assert.equal(quotedCalls.length,before);
     await page.locator('#ukCreate').click();
+    assert(await page.locator('#ukQuoteStatus').isHidden());
     await page.locator('#ukOnce').waitFor();
     await page.locator('#ukTest').click();
     await page.locator('#ukCall:enabled').waitFor();
@@ -782,6 +798,7 @@ try {
     assert.equal(reply.request().method(),'GET');
     return reply;
   };
+  assert.equal((await nativeFetch(origin+'/api/v1/ai/keys/quote-policy',{headers:{authorization:'Bearer '+budgetObserver}})).status,403);
   await page.locator('#ukBack').click();
   assert.deepEqual(budgetReads,[]);
   await readOnce(403);

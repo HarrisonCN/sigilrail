@@ -1,6 +1,6 @@
 import { MemoryProviderCredentials, type ProviderCredentialStore } from '../providers/memory-credentials.js';
 import type { ManagedMetricsStore } from '../config/managed-metrics.js';
-import { assertModelHubSecretIsolation, createModelHubRouter } from './model-hub.js';
+import { assertModelHubSecretIsolation } from './model-hub-boundary.js';
 import { parseSignedJson } from '../transport/bounded-json.js';
 /**
  * Gateway bootstrap — wires together all subsystems
@@ -743,6 +743,7 @@ export class Gateway {
       this.app.post('/api/v1/token-usage/events', this.router.authenticate, express.json({ limit: 4096, inflate: false }));
     }
     if (this.config.modelHub) {
+      const { createModelHubRouter } = await import('./model-hub.js');
       const sdkCatalog = this.config.modelHub.openaiCompatibleCatalog ? express.Router({caseSensitive:true, strict:true}) : undefined;
       const sdkInference = this.config.modelHub.openaiCompatibleInference
         ? await import('./omnigate-inference.js') : undefined;

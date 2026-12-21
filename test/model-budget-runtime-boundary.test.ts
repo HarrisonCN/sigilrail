@@ -165,6 +165,9 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
       expect(issued.key.maxOutputTokens).toBe(maxOutputTokens);
       return issued;
     };
+    const quote = await call('/api/v1/ai/keys/quote-policy', owner);
+    expect(quote.status).toBe(200);
+    expect(await quote.json()).toEqual({version:1,mode:'off'});
     const deploymentOnly = await mint();
     const higher = await issue(64), capped = await issue(16);
     const inspectOutput = async (id: string, effectiveMaximum: number) => {

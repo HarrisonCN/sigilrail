@@ -9,17 +9,20 @@ import { providerSecretPattern, type ProviderCredentialStore } from '../provider
 import { exportModelPolicyProposal, modelPolicyBaseDigest, type modelPolicyProposalGroup } from '../security/model-policy-proposal-format.js';
 import { beginProviderDiscovery, type ProviderDiscoveryMetadata, discoverProviderModels, hasModelDiscovery, type DiscoveryFailure } from '../providers/provider-model-discovery.js';
 import { textAdapters } from '../providers/registry.js';
-import { EnvProvider, SECRET_REF } from '../secrets/index.js';
-import { envAllowed } from '../transport/isolation.js';
-import type { GatewayConfig, McpServerConfig } from '../utils/types.js';
+import { EnvProvider } from '../secrets/index.js';
+import type { GatewayConfig } from '../utils/types.js';
 import { emitOpsEvent } from './ops-events.js';
 import { withLockout, type LockoutTracker } from '../security/lockout.js';
 import type { AuthenticatedModelKey, UniversalModelKeys } from '../secrets/universal-model-keys.js';
-import { blocksNativeWindowsStorage, requireModelHubStoragePlatform } from '../secrets/model-hub-storage-platform.js';
+import { blocksNativeWindowsStorage } from '../secrets/model-hub-storage-platform.js';
 import type { TokenUsageLedger, TokenUsageEvent } from '../observability/token-usage.js';
 import type { SdkInference, SdkInput, SdkStream } from './omnigate-inference.js';
 import { admitOpenAiTextAttempt, MODEL_HUB_DEFAULT_OUTPUT_TOKENS, QUOTED_OPENAI_TEXT_MODEL } from '../costs/model-attempt-quote.js';
 import type { ModelHubLifetimeHold } from '../costs/model-lifetime-hold.js';
+
+import { blocksModelHub } from './model-hub-boundary.js';
+
+export { assertModelHubSecretIsolation, blocksModelHub } from './model-hub-boundary.js';
 
 const siKeyRpmWindowMs=60_000;
 
@@ -60,57 +63,6 @@ interface ModelHubContext {
   admit: RequestHandler;
 }
 
-
-/** Reject an explicitly configured exposure before MCP peers are started or changed. */
-export function assertModelHubSecretIsolation(config: GatewayConfig, servers: readonly McpServerConfig[] = config.servers): void {
-  // Express accepts route patterns as well as literal mount paths. Reserve the SDK namespace
-  // without changing the existing bridge's behavior for any configuration not opting in.
-  if (config.modelHub?.openaiCompatibleInference &&
-    ((config.openai?.path ?? '/openai/v1') !== '/openai/v1' || (config.mcp?.path ?? '/mcp') !== '/mcp')) {
-    throw new Error('SDK model inference requires the default OpenAI bridge and MCP mount paths');
-  }
-  const management = config.modelHub?.credentialManagement;
-  const masterRef = management?.mode === 'encrypted-local' ? management.masterKeyEnv : undefined;
-  const keyRef = config.modelHub?.universalKeys?.integrityKeyEnv;
-  const budgetRef = config.modelHub?.openaiTextAttemptQuote?.lifetimeReservation?.integrityKeyEnv;
-  if (budgetRef) {
-    requireModelHubStoragePlatform('Model Hub lifetime budget store');
-    const budget = process.env[budgetRef], upstreamRef = config.modelHub?.openai?.apiKeyEnv;
-    if (!budget || !keyRef || !upstreamRef || budget === process.env[keyRef] || budget === process.env[upstreamRef] ||
-        normalizeApiKeys(config.auth?.apiKeys).some(item=>item.key===budget || item.key.toLowerCase()===hashApiKey(budget))) {
-      throw new Error('Model Hub lifetime budget requires a distinct private integrity key');
-    }
-  }
-  if ((masterRef || keyRef || budgetRef) && (config.secrets || servers.some(server => server.enabled !== false && (server.transport ?? 'stdio') === 'stdio'))) {
-    throw new Error(masterRef ? 'Model Hub encrypted credentials require a dedicated gateway without stdio or generic secret providers'
-      : 'Universal model keys require a dedicated gateway without stdio or generic secret providers');
-  }
-  const names = modelProviderIds.flatMap(id => config.modelHub?.[id]?.apiKeyEnv ?? []);
-  if (masterRef) names.push(masterRef);
-  if (keyRef) names.push(keyRef);
-  if (budgetRef) names.push(budgetRef);
-  for (const name of names) {
-    const match = (value: string) => envAllowed(value, [name]);
-    const invokes = (value: string) =>
-      [...value.matchAll(/\$\{([^}]+)\}/g)].some(r => match(r[1]!)) ||
-      [...value.matchAll(new RegExp(SECRET_REF.source, 'g'))].some(r => match(r[2]!));
-    if (envAllowed(name, config.security?.stdioEnvPassthrough ?? []) || servers.some(server => {
-      if (server.enabled === false) return false;
-      const values = [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {}),
-        ...server.args ?? [], ...server.inject?.map(inject => inject.ref) ?? [], server.command ?? '', server.url ?? ''];
-      return envAllowed(name, server.envPassthrough ?? []) || values.some(invokes);
-    })) throw new Error('Model Hub provider credential must not be shared with MCP upstreams');
-  }
-}
-
-/** Never offer a parallel execution path in deployments with unsupported controls. */
-export function blocksModelHub(c: GatewayConfig): boolean {
-  return c.host !== '127.0.0.1' || c.auth?.strategy !== 'api-key' ||
-    !!c.security?.trustProxy || !!c.tenants?.length || !!c.tenancy ||
-    !!(c.runtimeTrust || c.dlp || c.policy || c.policyEngine || c.approvalFlows ||
-      c.compliance || c.quotas || c.costs || c.realtimeBudgets || c.billing || c.sanitize || c.privacy ||
-      c.agentIdentity || c.controlPlane || c.plugins?.length || c.state?.store === 'redis');
-}
 
 export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   sdkHandlers?: typeof import('./omnigate-inference.js')): Router {
@@ -797,6 +749,14 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
   const rpmRecoveryUntil=quoteStartedMono+siKeyRpmWindowMs;
   const startupRpmHold=ctx.config().modelHub?.universalKeys?.restartRpmSafetyHold===true;
   let lastQuoteWall = quoteStartedAt;
+  const currentAttemptQuote = (terms: NonNullable<ModelHubConfig['openaiTextAttemptQuote']>,
+    deploymentOutputTokens: number, wall: number) => {
+    const quoteNow = Math.max(wall,quoteStartedAt+Math.floor(performance.now()-quoteStartedMono));
+    // Don't let an observed clock regression or stalled clock restore an
+    // expired tariff in this running process. Restart assumes a trusted clock.
+    return wall < lastQuoteWall || wall < terms.validFrom
+      ? 'unavailable' : admitOpenAiTextAttempt(terms,deploymentOutputTokens,quoteNow);
+  };
   const dispatch = (sdk?: SdkInference): RequestHandler => async (req, res) => {
     const key = credentials.get(res);
     credentials.delete(res);
@@ -847,11 +807,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         return void res.status(403).json({error:'model-attempt-quote-scope',status:'not-dispatched'});
       }
       const wall = Date.now();
-      const quoteNow = Math.max(wall,quoteStartedAt+Math.floor(performance.now()-quoteStartedMono));
-      // Don't let an observed clock regression or stalled clock restore an
-      // expired tariff in this running process. Restart assumes a trusted clock.
-      const quote = wall < lastQuoteWall || wall < terms.validFrom
-        ? 'unavailable' : admitOpenAiTextAttempt(terms,deploymentOutputTokens,quoteNow);
+      const quote = currentAttemptQuote(terms,deploymentOutputTokens,wall);
       lastQuoteWall = Math.max(lastQuoteWall,wall);
       if (quote === 'over-limit') return sdkHandlers!.sdkError(res,402,'model_attempt_quote_over_limit','Local quote exceeds the single-attempt limit');
       if (quote !== 'approved') return sdkHandlers!.sdkError(res,503,'model_attempt_quote_unavailable','Current text quote is unavailable');
@@ -1027,6 +983,30 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
         res.status(201).json({key:issued.key,apiKey:issued.secret});
       } catch { res.status(503).json({error:'model-key-store-unavailable'}); }
     };
+    router.get('/keys/quote-policy',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
+      if (hasBody(req)) return void res.status(400).json({error:'invalid-model-key-request'});
+      const current = settings();
+      const terms = current?.openaiTextAttemptQuote;
+      if (!terms) {
+        if (!catalog(req,current).length) return void res.status(403).json({error:'model-key-quote-policy-denied'});
+        return void res.json({version:1, mode:'off'});
+      }
+      const connection = textAccess(req,current,'openai')?.resolve(QUOTED_OPENAI_TEXT_MODEL);
+      if (!connection) return void res.status(403).json({error:'model-key-quote-policy-denied'});
+      // This reads the same clock/quote calculation as dispatch without advancing the
+      // dispatch clock, reading a credential or opening/consulting the reservation ledger.
+      const quote = currentAttemptQuote(terms,connection.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS,Date.now());
+      const reservation = terms.lifetimeReservation;
+      res.json({
+        version:1, mode:'quoted-openai-responses', alias:'openai/'+QUOTED_OPENAI_TEXT_MODEL,
+        attempt:quote==='approved' ? 'within-attempt-cap' : quote,
+        requiredHolds:{
+          amountUsd:!!reservation,
+          lifetimeTokens:reservation?.maximumReservedTokens!==undefined,
+          minuteTokens:reservation?.maximumReservedTokensPerMinute!==undefined,
+        },
+      });
+    });
     router.get('/keys',enabled,ctx.authenticate,manage,rate,ctx.authenticate,manage,(req,res)=>{
       try {
         const owner = (req as AuthedRequest).clientId!;
