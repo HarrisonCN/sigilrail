@@ -74,10 +74,25 @@ function proposedConfig(source:ReturnType<typeof interpret>,aliases:readonly str
   return serializeLocalRelayConfig(candidate);
 }
 
-function reviewDigests(source:string,candidate:string) {
+type CandidateSlot = 'primary'|'next';
+
+function candidateSlot(value:unknown):CandidateSlot {
+  if(value==='primary'||value==='next') return value;
+  throw new Error('Use primary or next for --candidate-slot.');
+}
+
+function candidateFilename(slot:CandidateSlot):string {
+  return slot==='next' ? 'gateway.authorized.next.json' : 'gateway.authorized.json';
+}
+
+function reviewDigests(source:string,candidate:string,slot:CandidateSlot) {
   const sourceSha256=sha256(source), candidateSha256=sha256(candidate);
-  const reviewDigest=sha256(JSON.stringify(['sigilrail:local-relay-configuration-review:v1',sourceSha256,candidateSha256]));
-  return {sourceSha256,candidateSha256,reviewDigest};
+  // Preserve every existing primary-slot review. A next-slot approval is not
+  // a primary-slot approval even when both configurations have the same bytes.
+  const commitment=slot==='primary'
+    ? ['sigilrail:local-relay-configuration-review:v1',sourceSha256,candidateSha256]
+    : ['sigilrail:local-relay-configuration-review:v2',slot,sourceSha256,candidateSha256];
+  return {sourceSha256,candidateSha256,reviewDigest:sha256(JSON.stringify(commitment))};
 }
 
 type PrivateRelayFiles = {
@@ -85,7 +100,7 @@ type PrivateRelayFiles = {
   checkDirectory:()=>void; checkSource:()=>void;
 };
 
-function withPrivateRelayFiles<T>(configFile:string, run:(files:PrivateRelayFiles)=>T):T {
+function withPrivateRelayFiles<T>(configFile:string,slot:CandidateSlot,run:(files:PrivateRelayFiles)=>T):T {
   requireModelHubStoragePlatform('Model Hub encrypted credential store');
   const processUid=process.getuid?.();
   if(processUid===undefined) throw badConfig();
@@ -102,7 +117,7 @@ function withPrivateRelayFiles<T>(configFile:string, run:(files:PrivateRelayFile
     };
     checkDirectory();
     const {text:source,stat}=readPrivateConfig(sourcePath,uid);
-    const candidatePath=join(dir,'gateway.authorized.json');
+    const candidatePath=join(dir,candidateFilename(slot));
     const checkSource=()=>{
       checkDirectory();
       const current=readPrivateConfig(sourcePath,uid);
@@ -119,17 +134,19 @@ function withPrivateRelayFiles<T>(configFile:string, run:(files:PrivateRelayFile
 }
 
 /** Offline deployment review only. Never starts or modifies a running Gateway or either store. */
-export function reviewLocalModelRelayAuthorization(configFile:string, aliases:readonly string[], approvedDigest?:string){
+export function reviewLocalModelRelayAuthorization(configFile:string,aliases:readonly string[],approvedDigest?:string,slotValue:unknown='primary'){
+  const slot=candidateSlot(slotValue);
   // Fail before reflecting invalid or credential-like command arguments in the review.
   if(!aliases.length) throw new Error('Specify at least one exact provider/model alias to authorize.');
   explicitRelayModels(aliases,[]);
   if(approvedDigest!==undefined&&!isDigest(approvedDigest)) throw reviewMismatch();
-  return withPrivateRelayFiles(configFile,({uid,directory,dir,candidatePath,source,checkDirectory,checkSource})=>{
+  return withPrivateRelayFiles(configFile,slot,({uid,directory,dir,candidatePath,source,checkDirectory,checkSource})=>{
     const active=interpret(source,dir);
     const bytes=proposedConfig(active,aliases);
-    const digests=reviewDigests(source,bytes);
+    const digests=reviewDigests(source,bytes,slot);
     const status={authorizationApplied:false,...digests,addedAliases:[...aliases],
-      preservedAliases:active.approved,caller:'key:model-issuer',candidatePath};
+      preservedAliases:active.approved,caller:'key:model-issuer',candidatePath,
+      ...(slot==='next'?{candidateSlot:slot}:{})};
     checkSource();
     if(approvedDigest===undefined) return {mode:'preview-only',...status};
     if(approvedDigest!==digests.reviewDigest) throw reviewMismatch();
@@ -170,16 +187,17 @@ export function reviewLocalModelRelayAuthorization(configFile:string, aliases:re
 }
 
 /** Return the exact reviewed snapshot for one local startup, not a path to load again. */
-export function loadReviewedLocalModelRelay(configFile:string,digest:string){
+export function loadReviewedLocalModelRelay(configFile:string,digest:string,slotValue:unknown='primary'){
+  const slot=candidateSlot(slotValue);
   if(!isDigest(digest)) throw reviewMismatch();
-  return withPrivateRelayFiles(configFile,({uid,dir,candidatePath,source,checkSource})=>{
+  return withPrivateRelayFiles(configFile,slot,({uid,dir,candidatePath,source,checkSource})=>{
     const original=interpret(source,dir);
     const readCandidate=()=>{
       try { return readPrivateConfig(candidatePath,uid); }
-      catch { throw new Error('The reviewed gateway.authorized.json is missing, nonprivate, or changed while reading. No listener was started.'); }
+      catch { throw new Error('The reviewed '+candidateFilename(slot)+' is missing, nonprivate, or changed while reading. No listener was started.'); }
     };
     const candidate=readCandidate();
-    if(reviewDigests(source,candidate.text).reviewDigest!==digest) throw reviewMismatch();
+    if(reviewDigests(source,candidate.text,slot).reviewDigest!==digest) throw reviewMismatch();
     const evaluated=interpret(candidate.text,dir);
     const retained=new Set(original.approved);
     const additions=evaluated.approved.filter(alias=>!retained.has(alias));

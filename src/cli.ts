@@ -130,15 +130,16 @@ program.command('review-model-relay-authorization')
   .requiredOption('--model <provider/model...>', 'Exact model aliases for discovery-only providers; never enter credentials')
   .option('--write-candidate <review-sha256>', 'Write a separate, non-overwriting candidate matching the prior review digest')
   .option('--interactive', 'Review and explicitly stage a separate candidate in one private terminal session')
-  .action(async ({config,model,writeCandidate,interactive}:{
-    config:string;model:string[];writeCandidate?:string;interactive?:boolean;
+  .option('--candidate-slot <slot>', 'Choose primary (default) or next; never replaces either candidate')
+  .action(async ({config,model,writeCandidate,interactive,candidateSlot}:{
+    config:string;model:string[];writeCandidate?:string;interactive?:boolean;candidateSlot?:string;
   })=>{
     try {
       if(interactive&&writeCandidate!==undefined) throw new Error('Choose either --interactive or --write-candidate, not both.');
       if(interactive&&(!process.stdin.isTTY||!process.stdout.isTTY))
         throw new Error('Interactive authorization review requires a private terminal. No candidate was written.');
       const {reviewLocalModelRelayAuthorization}=await import('./setup/local-model-authorization-review.js');
-      const review=reviewLocalModelRelayAuthorization(config,model,writeCandidate);
+      const review=reviewLocalModelRelayAuthorization(config,model,writeCandidate,candidateSlot);
       console.log(JSON.stringify(review,null,2));
       if(!interactive) return;
       const {createInterface}=await import('node:readline');
@@ -158,7 +159,7 @@ program.command('review-model-relay-authorization')
       }
       // Re-read and validate current source bytes with the exact displayed review.
       // Approval never changes a running Gateway or overwrites an existing candidate.
-      const candidate=reviewLocalModelRelayAuthorization(config,model,review.reviewDigest);
+      const candidate=reviewLocalModelRelayAuthorization(config,model,review.reviewDigest,candidateSlot);
       console.log(JSON.stringify(candidate,null,2));
     } catch (error) {
       console.error(error instanceof Error ? error.message : 'Local model authorization review failed.');
@@ -345,12 +346,15 @@ program
   .option('--no-watch', 'Disable config hot reload')
   .option('--prompt-roots', 'Read the two independently held roots for a dedicated local model relay in a private terminal')
   .option('--reviewed-model-relay <review-sha256>', 'Start a local relay from an exact reviewed candidate beside the original gateway.json; disables config reload')
+  .option('--candidate-slot <slot>', 'Choose primary (default) or next for reviewed local relay startup; no fallback')
   .option('--insecure', 'Allow starting without auth on a non-loopback address (trusted networks only)')
   .action(async (options) => {
     let gateway: Gateway | undefined;
     let watcher: ConfigWatcher | undefined;
     try {
       let readReviewed: (()=>Awaited<ReturnType<typeof loadConfig>>)|undefined;
+      if(options.candidateSlot!==undefined&&options.reviewedModelRelay===undefined)
+        throw new Error('--candidate-slot requires --reviewed-model-relay. No listener was started.');
       if(options.reviewedModelRelay!==undefined){
         if(!options.config||options.insecure||options.managedMetricsStore!==undefined)
           throw new Error('Reviewed local relay startup requires --config for the original gateway.json and disallows --insecure and --managed-metrics-store.');
@@ -358,7 +362,7 @@ program
           .some(key=>!!process.env[key]))
           throw new Error('Unset the MCP_GATEWAY_* configuration overrides before reviewed local relay startup.');
         const {loadReviewedLocalModelRelay}=await import('./setup/local-model-authorization-review.js');
-        readReviewed=()=>loadReviewedLocalModelRelay(options.config,options.reviewedModelRelay);
+        readReviewed=()=>loadReviewedLocalModelRelay(options.config,options.reviewedModelRelay,options.candidateSlot);
       }
       const config = readReviewed ? readReviewed() : await loadConfig(options.config);
 

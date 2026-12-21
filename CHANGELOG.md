@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Local relay operators can explicitly prepare and start a second reviewed candidate without replacing the primary. The next-slot digest is separate, and startup never falls back to the other slot.
+
 - The discovery Dashboard can copy either the existing preview template or a one-session interactive review command for the exact reviewed model selection, including across providers. The browser never stages or activates the candidate.
 
 - Added optional interactive offline model-relay review: the deployment operator can stage the exact displayed configuration candidate in one private terminal session, without manually copying the review digest. Applying it still requires a separate verified startup.

@@ -162,7 +162,7 @@ digest to explicitly start the checked candidate with the same storage roots:
 sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.json" --reviewed-model-relay "$REVIEW_DIGEST"
 ```
 
-In this mode, startup finds the fixed sibling `gateway.authorized.json` and
+By default, startup finds the fixed sibling `gateway.authorized.json` and
 requires both files to match the digest and the exact allowed change. It
 refuses missing, changed, or nonprivate files rather than falling back to an
 unreviewed configuration. If either file changes, perform a fresh review
@@ -178,6 +178,25 @@ both stores are preserved. Other discovery providers remain discovery-only,
 and unselected models stay denied. The manual option to start an operator
 configuration without a review digest is unchanged and does not provide
 these startup checks.
+
+#### Prepare a second candidate without replacing the first
+
+If `gateway.authorized.json` is already staged, select the second fixed slot
+with `--candidate-slot next` during both review and startup. This only creates
+`gateway.authorized.next.json`; neither slot can overwrite an existing file.
+There is no automatic selection, fallback, or change to a running Gateway.
+
+```sh
+sigilrail review-model-relay-authorization --config "$HOME/.sigilrail-model-relay/gateway.json" --model gemini/your-reviewed-exact-id anthropic/another-reviewed-exact-id --candidate-slot next --interactive
+sigilrail start --prompt-roots --config "$HOME/.sigilrail-model-relay/gateway.json" --reviewed-model-relay "$NEXT_REVIEW_DIGEST" --candidate-slot next
+```
+
+Use the review digest displayed for the **next** slot. It cannot be used with
+the primary slot, even if the candidates contain identical models. Every
+review starts from the original installer configuration, so list **all** the
+additional aliases you intend to use: models added only in another candidate
+are not silently inherited. The two slots do not prove freshness or make it
+safe to resume a policy you have retired.
 
 For a customized relay, retain the manual deployment path: stop the Gateway,
 remove `discoveryOnly` only from the reviewed slot, set `models` to the exact
