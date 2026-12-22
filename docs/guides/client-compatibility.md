@@ -83,7 +83,11 @@ or the optional [multimodal content policy](multimodal.md).
 - On an already connected upstream, resource, resource-template and prompt directories share one catalog refresh.
   If more change notifications arrive while it is reading, the gateway keeps the currently published directory and
   combines the pending notifications into one follow-up read. An intermediate refresh superseded by those
-  notifications is not published. Tool list refresh, resource subscriptions and invocation are unchanged.
+  notifications is not published. A resource, template or prompt list is replaced only after reading through its
+  last page. If the upstream explicitly rejects a stale catalog cursor with the matching catalog-changed reason,
+  the gateway may restart that read-only list once, within its existing 100-request ceiling per list. If the
+  read still cannot finish, that list retains its last complete view (empty on a new connection). This is not a
+  freshness guarantee. Tool list refresh, resource subscriptions and invocation are unchanged.
 - Downstream `GET` streams keep a per-session event buffer (`mcp.eventBufferSize`, default 256) for `Last-Event-ID`
   replay.
 - `notifications/cancelled` from a client aborts the upstream call; a client-side timeout leaves the session usable.

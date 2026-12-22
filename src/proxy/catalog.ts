@@ -2,7 +2,9 @@ import type { McpServerConfig, PromptInfo, ResourceInfo, ResourceTemplateInfo, S
 
 /** Load only when an upstream exposes resources or prompts beyond its tool catalog. */
 export async function listServerCatalog(config: Pick<McpServerConfig, 'id' | 'name'>,
-  caps: Record<string, unknown>, list: (method: string, key: string) => Promise<Record<string, unknown>[]>): Promise<ServerCatalog> {
+  caps: Record<string, unknown>, previous: ServerCatalog,
+  list: (method: string, key: string, changedReason: string) => Promise<Record<string, unknown>[] | undefined>,
+): Promise<ServerCatalog> {
   const pick = <T>(o: Record<string, unknown>, keys: string[]): Partial<T> => {
     const out: Record<string, unknown> = {};
     for (const k of keys) if (o[k] !== undefined) out[k] = o[k];
@@ -11,7 +13,9 @@ export async function listServerCatalog(config: Pick<McpServerConfig, 'id' | 'na
   const owner = { serverId: config.id, serverName: config.name };
   const catalog: ServerCatalog = { resources: [], resourceTemplates: [], prompts: [] };
   if (caps.resources) {
-    for (const r of await list('resources/list', 'resources')) {
+    const resources = await list('resources/list', 'resources', 'resource-catalog-changed');
+    if (!resources) catalog.resources = previous.resources;
+    else for (const r of resources) {
       if (typeof r.uri !== 'string') continue;
       catalog.resources.push({
         ...pick<ResourceInfo>(r, ['title', 'description', 'mimeType', 'size', 'annotations']),
@@ -20,7 +24,9 @@ export async function listServerCatalog(config: Pick<McpServerConfig, 'id' | 'na
         ...owner,
       });
     }
-    for (const t of await list('resources/templates/list', 'resourceTemplates')) {
+    const templates = await list('resources/templates/list', 'resourceTemplates', 'resource-template-catalog-changed');
+    if (!templates) catalog.resourceTemplates = previous.resourceTemplates;
+    else for (const t of templates) {
       if (typeof t.uriTemplate !== 'string') continue;
       catalog.resourceTemplates.push({
         ...pick<ResourceTemplateInfo>(t, ['title', 'description', 'mimeType', 'annotations']),
@@ -31,7 +37,9 @@ export async function listServerCatalog(config: Pick<McpServerConfig, 'id' | 'na
     }
   }
   if (caps.prompts) {
-    for (const p of await list('prompts/list', 'prompts')) {
+    const prompts = await list('prompts/list', 'prompts', 'prompt-catalog-changed');
+    if (!prompts) catalog.prompts = previous.prompts;
+    else for (const p of prompts) {
       if (typeof p.name !== 'string') continue;
       catalog.prompts.push({
         ...pick<PromptInfo>(p, ['title', 'description', 'arguments']),

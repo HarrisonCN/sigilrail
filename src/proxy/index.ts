@@ -503,7 +503,7 @@ export class McpProxy extends EventEmitter {
   }
 
   private _markConnected(session: Session): void {
-    // Discovery may return partial lists for unsupported methods. Only a live session can publish them.
+    // Optional catalogs may be empty; only a live session can publish them.
     if (session.channel.closeReason) throw session.channel.closeReason;
     if (session.closed) throw new Error(`Server "${session.config.id}" disconnected during handshake`);
     session.connectedAt = new Date();
@@ -550,31 +550,46 @@ export class McpProxy extends EventEmitter {
     return tools;
   }
 
-  /** Fetch every page of a list method (`resources/list`, `prompts/list`, …). */
-  private async _listAll(session: Session, method: string, key: string): Promise<Record<string, unknown>[]> {
+  /** Fetch a complete optional SDK directory, or leave its previously published list unchanged. */
+  private async _listAll(session: Session, method: string, key: string,
+    changedReason: string): Promise<Record<string, unknown>[] | undefined> {
     const timeout = session.config.timeout ?? DEFAULT_TIMEOUT_MS;
     const items: Record<string, unknown>[] = [];
     let cursor: string | undefined;
+    let restarted = false;
     for (let page = 0; page < MAX_TOOL_PAGES; page++) {
       const r = await this._sendRequest(session, method, cursor ? { cursor } : {}, timeout, false);
       if (!r.success) {
-        logger.warn(`Could not ${method} for "${session.config.id}": ${r.error?.message}`);
+        const error = r.error;
+        // A server may announce resources without implementing every optional listing.
+        if (!cursor && !restarted && error?.code === -32601) return [];
+        if (cursor && !restarted && error?.code === -32602 && isPlainObject(error.data) &&
+            error.data.reason === changedReason) {
+          // A read-only catalog restart; all its calls count against the same page ceiling.
+          cursor = undefined;
+          items.length = 0;
+          restarted = true;
+          continue;
+        }
         break;
       }
-      const result = (r.result ?? {}) as Record<string, unknown>;
-      const list = result[key];
-      if (Array.isArray(list)) for (const it of list) if (isPlainObject(it)) items.push(it);
-      cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
-      if (!cursor) break;
+      if (!isPlainObject(r.result) || !Array.isArray(r.result[key])) break;
+      for (const it of r.result[key]) if (isPlainObject(it)) items.push(it);
+      const next = r.result.nextCursor;
+      if (next == null || next === '') return items;
+      if (typeof next !== 'string' || next === cursor) break;
+      cursor = next;
     }
-    return items;
+    logger.warn(`Could not complete ${method} for "${session.config.id}"; keeping the prior directory`);
+    return undefined;
   }
 
   private async _listCatalog(session: Session): Promise<ServerCatalog> {
     const caps = session.capabilities;
     if (!caps?.resources && !caps?.prompts) return { resources: [], resourceTemplates: [], prompts: [] };
     const { listServerCatalog } = await import('./catalog.js');
-    return listServerCatalog(session.config, caps, (method, key) => this._listAll(session, method, key));
+    return listServerCatalog(session.config, caps, session.catalog,
+      (method, key, changedReason) => this._listAll(session, method, key, changedReason));
   }
 
   /** Whether a connected server announced a capability (e.g. "resources"). */

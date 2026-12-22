@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Incomplete upstream MCP resource and prompt directories no longer overwrite complete lists. A stale continuation with the matching directory-change reason can restart its read-only list once.
+
 - Coalesce resource and prompt catalog refreshes for a connected MCP server, so a burst of change notifications does not publish an intermediate directory after a newer change.
 
 - MCP prompt catalogs now continue through the caller's exact visible list. After a visible change, restart the listing rather than mixing pages from different catalogs.
