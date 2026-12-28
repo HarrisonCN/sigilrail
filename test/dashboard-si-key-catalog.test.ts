@@ -16,6 +16,7 @@ class Control {
   listeners: Record<string,()=>Promise<void>> = {};
   constructor(public value = '') {}
   replaceChildren(...rows: Control[]) { this.children = rows; }
+  setAttribute(_name:string,_value:string) { /* Catalog reset updates optional test field accessibility. */ }
   addEventListener(event: string, listener: ()=>Promise<void>) { this.listeners[event] = listener; }
 }
 

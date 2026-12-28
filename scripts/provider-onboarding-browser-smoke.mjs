@@ -573,9 +573,42 @@ try {
   const invoke = async model => nativeFetch(origin+'/v1/responses',{method:'POST',headers:sessionHeaders,body:JSON.stringify({model,input:'fixture request'})});
   assert.equal((await invoke('gemini/extra-allowed')).status,404);
   assert.deepEqual(calls,['list']);
-  assert.equal((await invoke('gemini/gemini-fixture')).status,200);
+  const testLimit=page.locator('#ukCallOutputTokens'),sendTest=page.locator('#ukCall');
+  await testLimit.waitFor();
+  assert.equal(await testLimit.getAttribute('max'),'64');
+  assert.equal(await testLimit.inputValue(),'');
+  for(const invalid of ['15','65','16.5']){
+    await testLimit.fill(invalid);
+    assert(await sendTest.isDisabled());
+    assert.equal(await testLimit.getAttribute('aria-invalid'),'true');
+    assert(await page.locator('#ukCallLimitError').isVisible());
+  }
+  await testLimit.fill('32');
+  assert(await sendTest.isEnabled());
+  assert(await page.locator('#ukCallLimitError').isHidden());
+  assert.deepEqual(calls,['list']);
+  const cancelMessage=page.waitForEvent('dialog');
+  const cancelClick=sendTest.click();
+  const cancelDialog=await cancelMessage;
+  assert(cancelDialog.message().includes('32 tokens'));
+  assert(cancelDialog.message().includes(alias));
+  await cancelDialog.dismiss();await cancelClick;
+  assert(await sendTest.isEnabled());
+  assert.deepEqual(calls,['list']);
+  page.once('dialog',dialog=>dialog.accept());
+  const [testAnswer]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/responses'&&r.request().method()==='POST'),sendTest.click(),
+  ]);
+  assert.equal(testAnswer.status(),200);
+  assert.deepEqual(testAnswer.request().postDataJSON(),{model:alias,input:'Reply with the word OK only.',store:false,stream:false,max_output_tokens:32});
+  assert.equal((await testAnswer.json()).max_output_tokens,32);
+  await page.locator('#ukCallText').filter({hasText:'fixture response'}).waitFor();
+  assert.equal(await page.locator('#ukCallText').textContent(),'fixture response');
+  assert(await sendTest.isDisabled());assert(await testLimit.isDisabled());
   assert.deepEqual(calls,['list','infer']);
-  assert.deepEqual(requestedGeminiLimits,[48]);
+  assert.deepEqual(requestedGeminiLimits,[32]);
+  assert.equal(await page.locator('#ukOutputTokens').inputValue(),'64');
+  assert.deepEqual(await template(),{selected_configured_aliases:[alias]});
   await page.locator('#ukRefresh').click();
   await page.waitForFunction(()=>document.querySelector('#ukList')?.textContent?.includes('Observed tokens: 6'));
   // This gateway has only process-local counters. Do not substitute them for history.
@@ -585,6 +618,8 @@ try {
   await page.getByRole('button',{name:'Last 24h usage',exact:true}).click();
   assert.deepEqual(await catalogIds(),[]);
   assert.deepEqual(await template(),{selected_configured_aliases:[]});
+  assert.equal(await testLimit.inputValue(),'');
+  assert(await page.locator('#ukCallResult').isHidden());
   // Pause via another authorized client; the same one-time view must forget its last
   // result on a fresh failed check. Resume to exercise the existing restart assertion.
   const admin = {authorization:'Bearer '+issuer};
@@ -719,6 +754,7 @@ try {
   assert.deepEqual(await models(),['gemini/gemini-fixture']);
   assert.equal((await invoke('gemini/gemini-fixture')).status,200);
   assert.deepEqual(calls,['list','infer','infer']);
+  assert.deepEqual(requestedGeminiLimits,[32,48]);
   const selection=page.locator('#mhModel'), prepare=page.locator('#mhPrepare');
   const grants=page.locator('#ukModels');
   const selected=()=>grants.evaluate(e=>Array.from(e.selectedOptions,o=>o.value));
@@ -828,12 +864,14 @@ try {
   console.log('SI Key preparation: caller denied, deliberate exact-model issue, late read discarded, removed alias not replaced after restart; no extra inference.');
 
   // Continue using a single displayed secret as the real local deployment
-  // narrows its model grants across restarts. This is a catalog-only check,
-  // not a call to the provider or a change to the previously issued key.
+  // narrows its model grants across restarts. A rejected output-cap test
+  // neither calls the provider nor changes the issued key. Later reads are
+  // catalog-only.
   const secondAlias='gemini/extra-allowed';
   const catalogBefore=outboundAttempts;
   await grants.selectOption([alias,secondAlias]);
   await page.locator('#ukName').fill('Catalog comparison fixture');
+  await page.locator('#ukOutputTokens').fill('64');
   await page.locator('#ukUseLocalBase').click();
   await page.locator('#ukCreate').click();
   await page.locator('#ukOnce').waitFor();
@@ -845,6 +883,25 @@ try {
   await coverage.filter({hasText:'All issued aliases are in this Gateway catalog snapshot. Provider access has not been verified.'}).waitFor();
   assert.deepEqual(await catalogIds(),[alias,secondAlias]);
   assert(await absent.isHidden());
+  // This key's issued ceiling is 64 but the current deployment ceiling is 48.
+  // Only the real local Gateway can refuse the smaller-but-still-over-policy request.
+  await page.locator('#ukModelId').selectOption(alias);
+  await testLimit.fill('49');
+  assert(await sendTest.isEnabled());
+  page.once('dialog',dialog=>dialog.accept());
+  const [limitRefused]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/responses'&&r.request().method()==='POST'),sendTest.click(),
+  ]);
+  assert.equal(limitRefused.status(),400);
+  assert.equal(limitRefused.request().postDataJSON().max_output_tokens,49);
+  assert.equal((await limitRefused.json()).error.code,'model_output_limit_exceeds_policy');
+  await page.locator('#ukStatus').filter({hasText:'This test was not sent. Its requested output limit exceeds the current authorized maximum.'}).waitFor();
+  assert(await sendTest.isDisabled());assert(await page.locator('#ukCallResult').isHidden());
+  await page.locator('#langBtn').click();
+  assert.match(await page.locator('#ukStatus').textContent(),/本次测试未提交。请求的输出 Token 超过当前已授权上限/);
+  await page.locator('#langBtn').click();
+  assert.equal(outboundAttempts,catalogBefore);
+  console.log('SI Key test output limit: real 32-token constrained Gemini request, 49-token request refused by current deployment before provider dispatch, bilingual diagnosis and no retry.');
 
   const restartCatalog=async models=>{
     await gateway.stop();
@@ -862,6 +919,7 @@ try {
   await coverage.filter({hasText:'The following issued aliases are missing from the current Gateway catalog.'}).waitFor();
   assert.deepEqual(await absent.locator('li').allTextContents(),[secondAlias]);
   assert.deepEqual(await catalogIds(),[alias]);
+  assert.equal(await testLimit.inputValue(),'');
   await page.locator('#ukFormat').selectOption('Model Catalog');
   assert.deepEqual(await template(),{selected_configured_aliases:[alias]});
   await page.locator('#langBtn').click();

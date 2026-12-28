@@ -423,20 +423,34 @@ provider acceptance, or a later dispatch. Ledger amounts remain available only
 to the separately configured budget observer.
 
 With the one-time SI Key still visible, select a Model ID returned by that
-catalog check and choose **Send test request**. After you confirm, the browser
+catalog check. Optionally enter **Output token limit for this test** (a whole
+number from 16 to 4096, no higher than the issued key's limit if present).
+Leave it blank to use the Gateway's current effective maximum. This field is
+independent of the next key's issuance settings and does not change the stored
+key. The selected model's current deployment limit is checked by the Gateway,
+not assumed from the catalog. Choose **Send test request**; if a limit was
+entered, the confirmation includes that exact number. After you confirm, the browser
 sends the fixed text prompt “Reply with the word OK only.” to the same loopback
 Gateway's `POST /v1/responses` using this SI Key, never a provider key. The Gateway
 still applies the current issuer/model policy, API enablement, credentials and
-limits. The optional test can incur provider charges and is sent only once per
-displayed secret. Closing the page or losing the response does not prove that the
-provider stopped or did not charge. No retries are sent automatically.
+limits. An explicit limit is sent as `max_output_tokens`; it does not lower
+conservative budget reservations. If the Gateway accepts the request, the
+browser requires a matching explicit limit in its completed Responses envelope
+before reporting completion. The optional test can incur provider charges and
+is sent only once per displayed secret. Closing the page or losing the response
+does not prove that the provider stopped or did not charge. No retries are sent automatically.
 
 When the local Gateway explicitly rejects the test before dispatch, the
-Dashboard distinguishes a credential problem, SI Key rate or restart
-protection, a local quote limit, and money or token reservation limits. Only
+Dashboard distinguishes an output request above the current authorized
+maximum, a credential problem, SI Key rate or restart protection, a local
+quote limit, and money or token reservation limits. It does not silently
+retry an over-policy or unconfirmed request with the default ceiling. Only
 the opt-in quoted deployment path has these budget checks; the lifetime
 amount allowance is not a provider bill. A missing or unrecognized response
 still leaves the provider outcome unknown.
+
+The optional test limit and response excerpt are cleared when the one-time
+secret or its catalog is discarded, including on refresh or Base URL changes.
 
 While the one-time key is visible, the Export Center uses **that key’s** issued
 aliases, not edits to the next grant. Choose **Use this loopback Gateway** and
