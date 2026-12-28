@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Local MCP catalog checks now support explicit MCP 2026-07-28 stateless mode, including modern-only Gateways, with the same bounded scope comparison and no protocol fallback.
+
 - SI Key Dashboard catalog checks now distinguish recognized local key, model-scope, rate-limit and configuration/state refusals, without treating them as provider errors or retrying.
 
 - In the one-time SI Key Dashboard catalog test, distinguish an exact match from a narrowed catalog and show missing issued aliases. Only confirmed aliases can be exported or tested; a failed check clears the comparison.

@@ -46,7 +46,7 @@ sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect unity__unity-cli-st
 
 Use `--expect-empty` instead to require no exposed tools. For a profile intended
 to expose only tools, add `--expect-tools-only` to either expectation so the
-same authenticated session also checks resource, resource-template and prompt
+same authenticated caller also checks resource, resource-template and prompt
 directory emptiness.
 
 ```bash
@@ -61,11 +61,24 @@ No non-tool identifiers or contents are printed. The check is point-in-time
 discovery of those directories, not a proof of later resource read or prompt
 invocation authorization.
 
-The command accepts only an explicit `http://127.0.0.1:<port>/mcp` and follows no redirects. It
+The command accepts only an explicit `http://127.0.0.1:<port>/mcp` and follows no redirects. By default it
 creates one [Streamable HTTP session](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management),
 reads the bounded, paginated [tool catalog](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools),
-and attempts to close that session. It does not call tools, read resources or
-prompts, or require an operator key.
+and attempts to close that session.
+
+For a Gateway running [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning),
+including a modern-only deployment, use the explicit stateless option:
+
+```bash
+sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --stateless --expect unity__unity-cli-status unreal__list_toolsets --expect-tools-only
+```
+
+This checks `server/discover` and sends metadata on each bounded list request
+instead of opening a session. It never falls back to a legacy handshake or
+another revision; a recognized version refusal reports `unsupported-protocol`.
+The same pagination, exact list comparison, and aggregate response limits
+apply in both modes. Neither calls tools, reads resources or prompts,
+or requires an operator key.
 
 Exit **0** means an exact match; **2** means a completed listing differed;
 **1** means the check failed or could not complete. JSON reports only requested
