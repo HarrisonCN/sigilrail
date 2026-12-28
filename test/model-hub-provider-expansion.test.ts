@@ -108,6 +108,25 @@ describe('expanded Model Hub native HTTP contracts', () => {
       body:c.id==='xai'?{model,input:requested.input,max_output_tokens:32,store:false}
         :{model,messages:[{role:'user',content:requested.input}],[c.limit]:32,stream:false}});
 
+    const chatLimit=(option:Record<string,number>)=>realFetch(new URL('/v1/chat/completions',url),{
+      method:'POST',headers,body:JSON.stringify({model:c.id+'/'+model,messages:[{role:'user',content:requested.input}],...option})});
+    const excessive=await chatLimit({max_tokens:145});
+    expect(excessive.status).toBe(400);
+    expect(await excessive.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
+    expect(seen).toHaveLength(2);
+    const chatResult=await chatLimit({max_tokens:32});
+    expect(chatResult.status).toBe(200);
+    expect(await chatResult.json()).toMatchObject({object:'chat.completion',model:c.id+'/'+model,usage:{total_tokens:24}});
+    expect(seen[2]).toEqual(seen[1]);
+    const completion=await chatLimit({max_completion_tokens:32});
+    if(c.id==='moonshot'){
+      expect(completion.status).toBe(200);
+      expect(seen[3]).toEqual(seen[1]);
+    } else {
+      expect(completion.status).toBe(400);
+      expect(seen).toHaveLength(3);
+    }
+
     if (c.id === 'xai') envelope={...response,status:'incomplete',output:[]};
     else if (c.id === 'zai') envelope={...response,choices:[{index:0,finish_reason:'sensitive'}]};
     else envelope={...response,choices:[{index:0,finish_reason:c.id==='deepseek'?'insufficient_system_resource':'length',
@@ -117,7 +136,7 @@ describe('expanded Model Hub native HTTP contracts', () => {
 
     redirect=true;
     expect(await (await call()).json()).toMatchObject({status:'unknown',error:'provider-outcome-unknown'});
-    expect(seen).toHaveLength(4);
-    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(seen).toHaveLength(c.id==='moonshot'?6:5);
+    expect(dispatch).toHaveBeenCalledTimes(c.id==='moonshot'?6:5);
   });
 });

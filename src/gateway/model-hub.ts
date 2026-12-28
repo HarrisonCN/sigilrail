@@ -797,9 +797,9 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const deploymentOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
     // A grant can reduce the requested output ceiling, never raise deployment policy.
     const authorizedOutputTokens = effectiveTextOutputTokens(deploymentOutputTokens, grant?.maxOutputTokens);
-    // Only the frozen non-streaming Responses projection can carry this option.
+    // Only a frozen, validated non-streaming SDK projection can carry this option.
     // Refuse rather than silently raising or ignoring the caller's requested limit.
-    const requestedOutputTokens = sdk==='responses' && !streaming && 'requestedOutputTokens' in request
+    const requestedOutputTokens = sdk && !streaming && 'requestedOutputTokens' in request
       ? request.requestedOutputTokens : undefined;
     if (requestedOutputTokens!==undefined && requestedOutputTokens>authorizedOutputTokens) {
       return sdkHandlers!.sdkError(res,400,'model_output_limit_exceeds_policy','Requested output limit exceeds the current authorized maximum');

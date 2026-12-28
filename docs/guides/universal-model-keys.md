@@ -364,8 +364,11 @@ For non-streaming Responses requests, an authorized caller may supply an
 explicit `max_output_tokens` (integer 16–4096) at or below both ceilings. The
 Gateway refuses larger values rather than silently increasing or dropping the
 requested limit. See [request-specific Responses output limit](omnigate-phase-ii.md#request-specific-responses-output-limit)
-for SDK examples and exact error behavior. Chat and streaming retain their
-existing limits.
+for SDK examples and exact error behavior. Non-streaming Chat Completions
+also accepts `max_tokens`, or for OpenAI and Moonshot/Kimi,
+`max_completion_tokens`, at or below both ceilings. See the
+[Chat output-limit subset](omnigate-phase-ii.md#request-specific-chat-completions-output-limit).
+Streaming retains the existing deployment and SI Key limits.
 
 This is a provider request setting for text output, not a local tokenizer,
 a maximum bill, a total input-plus-output limit or a per-minute allowance.

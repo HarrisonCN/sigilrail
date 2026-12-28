@@ -35,7 +35,10 @@ const qwenStreamingChat = streamingChat.extend({
   messages:z.array(message.extend({content:z.string().min(1).max(16*1024)
     .refine(value=>value.trim().length>0)})).min(1),
 });
-const chat = z.object({...base, messages:chatMessages}).strict();
+const outputLimit=z.number().int().min(16).max(4096);
+const chat = z.object({...base, messages:chatMessages,
+  max_tokens:outputLimit.optional(),max_completion_tokens:outputLimit.optional(),
+}).strict().refine(value=>value.max_tokens===undefined||value.max_completion_tokens===undefined);
 // Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
 const responsesMessage=z.discriminatedUnion('role',[
   z.object({role:z.literal('user'),type:z.literal('message').optional(),
@@ -45,7 +48,7 @@ const responsesMessage=z.discriminatedUnion('role',[
 ]);
 const responses = z.object({
   ...base, store:z.literal(false).optional(), instructions:text.optional(),
-  max_output_tokens:z.number().int().min(16).max(4096).optional(),
+  max_output_tokens:outputLimit.optional(),
   input:z.union([text, z.array(responsesMessage).min(1).max(16)]),
 }).strict();
 // A leading system message is caller text; this subset still rejects a
@@ -190,7 +193,13 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   if (extra.length) return undefined;
   const data = request.data;
   const instructions = 'instructions' in data ? data.instructions : undefined;
-  const requestedOutputTokens='max_output_tokens' in data ? data.max_output_tokens : undefined;
+  // Only OpenAI Responses and the existing Moonshot native Chat adapter
+  // have a supported corresponding completion-token field. Do not silently
+  // weaken that option into another provider's potentially visible-only limit.
+  if ('messages' in data && data.max_completion_tokens!==undefined &&
+      provider!=='openai' && provider!=='moonshot') return undefined;
+  const requestedOutputTokens='messages' in data ? data.max_tokens??data.max_completion_tokens :
+    data.max_output_tokens;
   const withOutputLimit=(projection:SdkNonStream|undefined):SdkInput|undefined => projection===undefined ? undefined :
     requestedOutputTokens===undefined ? projection : Object.freeze({...projection,requestedOutputTokens});
   const input = 'messages' in data

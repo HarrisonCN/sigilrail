@@ -237,6 +237,36 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     expect(requestedOutputLimits).toEqual([16,24,16,20]);
   });
 
+  it('honors explicit Chat limits for the current persisted SI Key and deployment ceilings',async()=>{
+    const created=await call('/api/v1/ai/keys',owner,{...grant,maxOutputTokens:24});
+    expect(created.status).toBe(201);
+    const {apiKey,key}=await created.json();
+    const requested=(credential:string,option:Record<string,number>)=>call('/v1/chat/completions',credential,{...chat,...option});
+    for(const field of ['max_tokens','max_completion_tokens']){
+      const tooHigh=await requested(apiKey,{[field]:25});
+      expect(tooHigh.status).toBe(400);
+      expect(await tooHigh.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
+      expect((await requested(owner,{[field]:33})).status).toBe(400);
+    }
+    expect((await requested(apiKey,{max_tokens:16,max_completion_tokens:16})).status).toBe(400);
+    expect(providerCalls).toBe(0);
+    expect(await (await call('/api/v1/ai/keys',owner)).json()).toMatchObject({keys:[{localAttempts:0}]});
+    expect((await requested(apiKey,{max_tokens:16})).status).toBe(200);
+    expect((await requested(apiKey,{max_completion_tokens:24})).status).toBe(200);
+    expect((await requested(owner,{max_completion_tokens:16})).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([16,24,16]);
+    await gateway.stop();
+    const next=config();
+    gateway=new Gateway({...next,modelHub:{...next.modelHub!,openai:{...provider,maxOutputTokens:20}}});
+    await gateway.start();base='http://127.0.0.1:'+gateway.address()!.port;
+    expect((await requested(apiKey,{max_tokens:21})).status).toBe(400);
+    expect((await requested(apiKey,{max_completion_tokens:20})).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([16,24,16,20]);
+    expect((await call('/api/v1/ai/keys/'+key.id,owner,undefined,'DELETE')).status).toBe(204);
+    expect((await requested(apiKey,{max_tokens:16})).status).toBe(401);
+    expect(requestedOutputLimits).toEqual([16,24,16,20]);
+  });
+
   it('requires restart for cost policy changes and leaves the previous generation intact', async () => {
     const { apiKey } = await mint();
     const before = config();

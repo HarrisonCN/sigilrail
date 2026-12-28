@@ -138,6 +138,8 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     for (const [path,actor,body] of [
       ['/v1/responses',owner,text],
       ['/v1/chat/completions',key,{model:alias,messages:[{role:'user',content:'test'}]}],
+      ['/v1/chat/completions',key,{model:alias,messages:[{role:'user',content:'test'}],max_tokens:16}],
+      ['/v1/chat/completions',key,{model:alias,messages:[{role:'user',content:'test'}],max_completion_tokens:16}],
       ['/v1/responses',key,{...text,instructions:'another mode'}],
       ['/v1/responses',key,{...text,input:[{role:'user',content:'another mode'}]}],
       ['/api/v1/ai/inference',owner,{provider:'openai',model:target,input:'test'}],
