@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- MCP sessions track the observed concrete resource and resource-template lists separately. Reading one list no longer causes redundant resource-directory refresh notifications or marks the other list as observed.
+
 - Local MCP catalog checks can optionally require empty resource, resource-template and prompt directories alongside the exact tool list, without retrieving contents.
 
 - Relay opt-in MCP prompt retrieval progress through the existing per-request SSE path, without changing authorization, cancellation or prompt routing.

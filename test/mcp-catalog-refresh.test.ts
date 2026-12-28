@@ -109,3 +109,84 @@ it('coalesces ordinary upstream directory edits and never publishes the supersed
     await upstream.close();
   }
 }, 15_000);
+
+it('keeps concrete resource and template list observations separate during ordinary catalog refreshes', async () => {
+  let resourceName = 'scene', templateName = 'object', promptName = 'initial';
+  const upstream = await startStreamableHttpServer({
+    buildServer: () => {
+      const fixture = new McpServer({ name: 'editor-directory-fixture', version: '1' }, {
+        capabilities: { resources: { listChanged: true }, prompts: { listChanged: true } },
+      });
+      fixture.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+        resources: [{ uri: 'fixture://editor/' + resourceName, name: resourceName }],
+      }));
+      fixture.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+        resourceTemplates: [{ uriTemplate: 'fixture://editor/' + templateName + '/{id}', name: templateName }],
+      }));
+      fixture.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+        prompts: [{ name: promptName }],
+      }));
+      return fixture;
+    },
+  });
+  const key = randomBytes(32).toString('base64url');
+  const hash = 'sha256:' + createHash('sha256').update(key).digest('hex');
+  let gateway: Gateway | undefined;
+  const client = new Client({ name: 'editor-directory-client', version: '1' });
+  const events: string[] = [];
+  client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => { events.push('resources'); });
+  client.setNotificationHandler(PromptListChangedNotificationSchema, async () => { events.push('prompts'); });
+  const resourceNames = async () => (await client.listResources()).resources.map(r => r.name);
+  const templateNames = async () => (await client.listResourceTemplates()).resourceTemplates.map(t => t.name);
+
+  try {
+    gateway = new Gateway({ ...validateConfig({
+      version: 13,
+      host: '127.0.0.1',
+      auth: { strategy: 'api-key', apiKeys: [{ name: 'directory-client', key: hash, scope: { servers: ['editor'] } }] },
+      mcp: { allowedOrigins: [] },
+      servers: [{ id: 'editor', name: 'Editor directory fixture', transport: 'streamable-http', url: upstream.url }],
+    }), port: 0, logLevel: 'error' });
+    await gateway.start();
+    await client.connect(new StreamableHTTPClientTransport(
+      new URL('http://127.0.0.1:' + gateway.address()!.port + '/mcp'),
+      { requestInit: { headers: { authorization: 'Bearer ' + key } } },
+    ));
+    expect(await resourceNames()).toEqual(['scene']);
+    expect(await templateNames()).toEqual(['object']);
+    expect((await client.listPrompts()).prompts.map(p => p.name)).toEqual(['initial']);
+    await expect.poll(() => gateway!.getMcpEndpoint()!.getSessions()[0]?.streams).toBe(1);
+    expect(upstream.servers).toHaveLength(1);
+    const peer = upstream.servers[0]!.server;
+    // Prompt notifications follow any resource notification in the same
+    // refresh. They provide a positive synchronization marker, rather than
+    // assuming no event occurred because a short sleep elapsed.
+    async function refresh(nextPrompt: string, changeResources: boolean, expected: string[]) {
+      const start = events.length;
+      promptName = nextPrompt;
+      if (changeResources) await peer.sendResourceListChanged();
+      else await peer.sendPromptListChanged();
+      await expect.poll(() => events.slice(start)).toContain('prompts');
+      expect(events.slice(start)).toEqual(expected);
+      expect((await client.listPrompts()).prompts.map(p => p.name)).toEqual([nextPrompt]);
+    }
+
+    await refresh('prompt-only', false, ['prompts']);
+    templateName = 'asset';
+    // Reading a concrete resource directory does not observe a template.
+    expect(await resourceNames()).toEqual(['scene']);
+    await refresh('template-edited', true, ['resources', 'prompts']);
+    expect(await templateNames()).toEqual(['asset']);
+    await refresh('prompt-again', false, ['prompts']);
+
+    resourceName = 'overview';
+    expect(await templateNames()).toEqual(['asset']);
+    await refresh('resource-edited', true, ['resources', 'prompts']);
+    expect(await resourceNames()).toEqual(['overview']);
+    await refresh('final-prompt-only', false, ['prompts']);
+  } finally {
+    await client.close();
+    await gateway?.stop();
+    await upstream.close();
+  }
+}, 15_000);
