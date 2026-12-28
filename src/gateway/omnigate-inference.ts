@@ -15,7 +15,8 @@ export type SdkInference = 'chat' | 'responses';
 export { streamResponsesText } from './omnigate-responses-stream.js';
 export { streamTextChat } from './omnigate-chat-stream.js';
 export type SdkStream = ResponsesTextStreamRequest | AnthropicChatStream | GeminiChatStream | CompatibleChatStream;
-export type SdkInput = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | GeminiDialogue | SdkStream;
+type SdkNonStream = Readonly<ModelInference> | OpenAiDialogue | AnthropicDialogue | GeminiDialogue;
+export type SdkInput = (SdkNonStream & Readonly<{requestedOutputTokens?:number}>) | SdkStream;
 
 const base = {model:z.string().max(138), stream:z.literal(false).optional()};
 const text = ModelInferenceSchema.shape.input;
@@ -44,11 +45,13 @@ const responsesMessage=z.discriminatedUnion('role',[
 ]);
 const responses = z.object({
   ...base, store:z.literal(false).optional(), instructions:text.optional(),
+  max_output_tokens:z.number().int().min(16).max(4096).optional(),
   input:z.union([text, z.array(responsesMessage).min(1).max(16)]),
 }).strict();
 // A leading system message is caller text; this subset still rejects a
-// separate instructions field, stored continuation, and other item types.
-const streaming = responses.omit({instructions:true}).extend({stream:z.literal(true)});
+// separate instructions field, request-specific output limit, stored
+// continuation, and other item types.
+const streaming = responses.omit({instructions:true,max_output_tokens:true}).extend({stream:z.literal(true)});
 
 type ChatMessage = z.infer<typeof message>;
 
@@ -187,20 +190,23 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   if (extra.length) return undefined;
   const data = request.data;
   const instructions = 'instructions' in data ? data.instructions : undefined;
+  const requestedOutputTokens='max_output_tokens' in data ? data.max_output_tokens : undefined;
+  const withOutputLimit=(projection:SdkNonStream|undefined):SdkInput|undefined => projection===undefined ? undefined :
+    requestedOutputTokens===undefined ? projection : Object.freeze({...projection,requestedOutputTokens});
   const input = 'messages' in data
     ? (singleUser(data.messages) ?? data.messages)
     : data.input;
   if (typeof input === 'string' && instructions === undefined) {
     const parsed = ModelInferenceSchema.safeParse({provider, model, input});
-    return parsed.success ? Object.freeze(parsed.data) : undefined;
+    return withOutputLimit(parsed.success ? Object.freeze(parsed.data) : undefined);
   }
   if (!model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
   if ((provider==='anthropic' || provider==='gemini') && 'messages' in data) {
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
     const history=nativeChatHistory(data.messages);
     if (!history) return undefined;
-    if (provider==='anthropic') return anthropicHistory(model,history);
-    return Object.freeze({provider,model,input:geminiHistory(history)});
+    if (provider==='anthropic') return withOutputLimit(anthropicHistory(model,history));
+    return withOutputLimit(Object.freeze({provider,model,input:geminiHistory(history)}));
   }
   if ((provider === 'gemini' || provider === 'anthropic') && 'input' in data) {
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
@@ -208,15 +214,15 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     // projecting. Each upstream text block stays separate and ordered.
     const history=nativeResponsesHistory(data.input,instructions);
     if (!history) return undefined;
-    if (provider==='anthropic') return anthropicResponsesHistory(model,history);
-    return Object.freeze({provider,model,input:geminiHistory(history)});
+    if (provider==='anthropic') return withOutputLimit(anthropicResponsesHistory(model,history));
+    return withOutputLimit(Object.freeze({provider,model,input:geminiHistory(history)}));
   }
   if (provider !== 'openai') return undefined;
 
   const bounded=boundedOpenAiInput(input,instructions);
-  return bounded===undefined ? undefined : Object.freeze({
+  return withOutputLimit(bounded===undefined ? undefined : Object.freeze({
     provider,model,input:bounded,...(instructions===undefined?{}:{instructions}),
-  });
+  }));
 }
 
 export function sdkError(res: Response, status: number, code: string, message: string, attemptId?: string): void {
@@ -250,6 +256,8 @@ export function sdkResult(kind: SdkInference, res: Response, request: SdkInput,
     res.json({
       id:'resp_'+attemptId, object:'response', created_at:created, model, status:'completed',
       error:null, incomplete_details:null, parallel_tool_calls:false, tools:[], tool_choice:'none',
+      ...('requestedOutputTokens' in request && request.requestedOutputTokens!==undefined
+        ? {max_output_tokens:request.requestedOutputTokens} : {}),
       output:[{id:'msg_'+attemptId, type:'message', role:'assistant', status:'completed',
         content:[{type:'output_text',text,annotations:[],logprobs:[]}]}],
       usage:known ? {input_tokens:inputTokens, output_tokens:outputTokens, total_tokens:totalTokens,

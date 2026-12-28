@@ -450,30 +450,33 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       const grant=await issued.json(), apiKey=grant.apiKey;
       expect((await(await send('/v1/models',apiKey)).json()).data.map((row:{id:string})=>row.id).sort()).toEqual([nativeAlias,openaiAlias].sort());
       const response=(body:unknown)=>send('/v1/responses',apiKey,'POST',body);
-      expect((await response({model:withheld,input,instructions:'Reply briefly.'})).status).toBe(404);
+      expect((await response({model:withheld,input,instructions:'Reply briefly.',max_output_tokens:32})).status).toBe(404);
+      const overLimit=await response({model:nativeAlias,input,instructions:'Reply briefly.',max_output_tokens:65});
+      expect(overLimit.status).toBe(400);
+      expect(await overLimit.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
       expect(seen).toHaveLength(0);
-      const first=await response({model:nativeAlias,input,instructions:'Reply briefly.',store:false});
+      const first=await response({model:nativeAlias,input,instructions:'Reply briefly.',store:false,max_output_tokens:32});
       expect(first.status).toBe(200);
-      expect(await first.json()).toMatchObject({object:'response',model:nativeAlias,status:'completed',output:[{content:[{text:reply}]}],
+      expect(await first.json()).toMatchObject({object:'response',model:nativeAlias,status:'completed',max_output_tokens:32,output:[{content:[{text:reply}]}],
         usage:{input_tokens:provider==='gemini'?7:9,output_tokens:provider==='gemini'?3:1,total_tokens:10,
           input_tokens_details:{cached_tokens:2},output_tokens_details:{reasoning_tokens:provider==='gemini'?1:null}}});
       const noUsage=await response({model:nativeAlias,input:[{role:'system',content:'No reported usage'},...input]});
       expect(noUsage.status).toBe(200);expect(await noUsage.json()).toMatchObject({model:nativeAlias,usage:null});
-      const primary=await response({model:openaiAlias,input:'One colour.'});
-      expect(primary.status).toBe(200);expect(await primary.json()).toMatchObject({model:openaiAlias,output:[{content:[{text:'OpenAI fixture reply'}]}]});
+      const primary=await response({model:openaiAlias,input:'One colour.',max_output_tokens:16});
+      expect(primary.status).toBe(200);expect(await primary.json()).toMatchObject({model:openaiAlias,max_output_tokens:16,output:[{content:[{text:'OpenAI fixture reply'}]}]});
       const unknown=await response({model:nativeAlias,input,instructions:'Unknown local result'});
       expect(unknown.status).toBe(502);expect(unknown.headers.get('x-should-retry')).toBe('false');
       expect(await unknown.json()).toMatchObject({error:{code:'provider_outcome_unknown'}});
-      const native=(system:string)=>provider==='gemini'?({route:'/gemini',auth:undefined,google:providerSecret,anthropic:undefined,version:undefined,
-        body:{contents,systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens:64,candidateCount:1}}}):
+      const native=(system:string,maxOutputTokens=64)=>provider==='gemini'?({route:'/gemini',auth:undefined,google:providerSecret,anthropic:undefined,version:undefined,
+        body:{contents,systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens,candidateCount:1}}}):
         ({route:'/anthropic',auth:undefined,google:undefined,anthropic:providerSecret,version:'2023-06-01',
-          body:{model,max_tokens:64,messages,system}});
-      expect(seen).toEqual([native('Reply briefly.'),native('No reported usage'),
+          body:{model,max_tokens:maxOutputTokens,messages,system}});
+      expect(seen).toEqual([native('Reply briefly.',32),native('No reported usage'),
         {route:'/openai',auth:'Bearer '+openaiSecret,google:undefined,anthropic:undefined,version:undefined,
-          body:{model:'fixture-text',input:'One colour.',max_output_tokens:64,store:false}},native('Unknown local result')]);
+          body:{model:'fixture-text',input:'One colour.',max_output_tokens:16,store:false}},native('Unknown local result')]);
       expect((await send('/api/v1/ai/keys/'+grant.key.id,setup.issuerKey,'DELETE')).status).toBe(204);
       await gateway!.stop();gateway=undefined;base=await start();
-      expect((await response({model:nativeAlias,input,instructions:'Reply briefly.'})).status).toBe(401);
+      expect((await response({model:nativeAlias,input,instructions:'Reply briefly.',max_output_tokens:32})).status).toBe(401);
       expect(seen).toHaveLength(4);
       const usage=await send('/api/v1/token-usage',setup.issuerKey);
       expect(usage.status).toBe(200);const {events}=await usage.json();

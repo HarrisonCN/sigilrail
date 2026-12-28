@@ -360,10 +360,17 @@ provider uses the lower of this value and the deployment's current provider
 output ceiling. Omitting it leaves the deployment ceiling in force. Rotation,
 pause/resume and process restart preserve the stored value. A runtime that
 does not understand capped key records refuses to open that stored state.
+For non-streaming Responses requests, an authorized caller may supply an
+explicit `max_output_tokens` (integer 16–4096) at or below both ceilings. The
+Gateway refuses larger values rather than silently increasing or dropping the
+requested limit. See [request-specific Responses output limit](omnigate-phase-ii.md#request-specific-responses-output-limit)
+for SDK examples and exact error behavior. Chat and streaming retain their
+existing limits.
 
 This is a provider request setting for text output, not a local tokenizer,
 a maximum bill, a total input-plus-output limit or a per-minute allowance.
-It does not reduce the existing conservative money or Token reservations.
+Neither the key ceiling nor a smaller request-specific ceiling reduces the
+existing conservative deployment-level money or Token reservations.
 
 ### Read-only effective scope preview
 

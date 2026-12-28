@@ -207,6 +207,36 @@ describe.skipIf(process.platform === 'win32')('Model Hub monetary policy boundar
     expect(requestedOutputLimits).toEqual([32, 32, 16, 16, 32]);
   });
 
+  it('honors explicit smaller Responses limits without consuming admission for an out-of-policy limit',async()=>{
+    const created=await call('/api/v1/ai/keys',owner,{...grant,maxOutputTokens:24});
+    expect(created.status).toBe(201);
+    const {apiKey}=await created.json();
+    const request=(credential:string,limit:number)=>call('/v1/responses',credential,{...responses,max_output_tokens:limit});
+    const tooHigh=await request(apiKey,25);
+    expect(tooHigh.status).toBe(400);
+    expect(await tooHigh.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
+    expect((await request(owner,33)).status).toBe(400);
+    expect((await call('/api/v1/ai/inference',owner,{...native,requestedOutputTokens:16})).status).toBe(400);
+    expect(providerCalls).toBe(0);
+    const report=await call('/api/v1/ai/keys',owner);
+    expect(await report.json()).toMatchObject({keys:[{localAttempts:0}]});
+    for(const limit of [16,24]) {
+      const answer=await request(apiKey,limit);
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({max_output_tokens:limit,usage:{total_tokens:7}});
+    }
+    expect((await request(owner,16)).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([16,24,16]);
+    await gateway.stop();
+    const next=config();
+    gateway=new Gateway({...next,modelHub:{...next.modelHub!,openai:{...provider,maxOutputTokens:20}}});
+    await gateway.start();base='http://127.0.0.1:'+gateway.address()!.port;
+    // The stored key has not changed; the newly current deployment cap is lower.
+    expect((await request(apiKey,21)).status).toBe(400);
+    expect((await request(apiKey,20)).status).toBe(200);
+    expect(requestedOutputLimits).toEqual([16,24,16,20]);
+  });
+
   it('requires restart for cost policy changes and leaves the previous generation intact', async () => {
     const { apiKey } = await mint();
     const before = config();

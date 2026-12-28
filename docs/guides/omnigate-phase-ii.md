@@ -42,7 +42,50 @@ All configured text providers accept one plain `user` message on
 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 or one plain string on [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create).
 Both allow omitted `stream` or `stream:false`; Responses also allows omitted
-`store` or `store:false`. The configured output limit cannot be overridden.
+`store` or `store:false`. A non-streaming Responses caller may optionally
+request a smaller `max_output_tokens` value; it cannot increase the effective
+operator or issued-key ceiling.
+
+### Request-specific Responses output limit
+
+For an already authorized model on the non-streaming `/v1/responses` text
+adapter, pass an integer `max_output_tokens` from 16 to 4096. This also applies
+to the supported structured text dialogue subsets below. For example:
+
+```python
+result = client.responses.create(
+    model=os.environ["SIGILRAIL_MODEL_ALIAS"],
+    input="Give one concise answer.",
+    max_output_tokens=32,
+)
+```
+
+The Gateway validates the caller's number against the lower of the current
+deployment ceiling and any issued SI Key ceiling at final authorized dispatch.
+An above-policy request returns HTTP 400 with
+`model_output_limit_exceeds_policy` before outbound submission, SI Key
+provider-attempt accounting or a budget hold. Ordinary request rate limits
+still apply. Invalid numbers return the ordinary
+unsupported-request error. If the field is omitted, the previous configured
+ceiling remains in force. A successful response echoes the explicit
+`max_output_tokens` that was requested and sent.
+
+The eight existing adapters translate the value using their unchanged native
+output-limit parameter (`max_output_tokens`, `max_tokens`,
+`max_completion_tokens`, or Gemini `generationConfig.maxOutputTokens`). The
+setting is not a local tokenizer, a total input/output bound or a guarantee of
+vendor metering: reasoning and billable-output semantics vary. In the strict
+quoted OpenAI path, the single-attempt quote and authenticated USD, cumulative
+Token and rolling-minute Token reservations still use the full deployment
+bound, not the smaller caller request. Unknown outcomes and recovery rules
+remain unchanged. Chat Completions, Responses streaming and the native
+preview do not accept this request option in this increment.
+
+The controlled Gateway tests exercise all eight existing adapter fields;
+separately installed official OpenAI JS and Python SDKs can be tested with
+`node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs --anthropic-responses-limit`
+or `--gemini-responses-limit` (Python SDK importable by `python3`). No live
+vendor account or billing qualification is implied.
 
 ### Bounded dialogue for OpenAI aliases
 
