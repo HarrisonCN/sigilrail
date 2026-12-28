@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- SI Key Dashboard catalog checks now distinguish recognized local key, model-scope, rate-limit and configuration/state refusals, without treating them as provider errors or retrying.
+
 - In the one-time SI Key Dashboard catalog test, distinguish an exact match from a narrowed catalog and show missing issued aliases. Only confirmed aliases can be exported or tested; a failed check clears the comparison.
 
 - Relay opt-in MCP completion progress for prompt and resource-template arguments through the existing per-request SSE path, without changing completion routing or cancellation.

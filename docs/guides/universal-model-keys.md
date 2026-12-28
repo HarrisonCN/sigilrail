@@ -423,7 +423,12 @@ then **Test model catalog**. Select a Model ID from the key’s latest successfu
 The successful catalog test compares the exact issued aliases with the
 returned list. If permissions have narrowed, the panel lists the missing
 issued aliases separately and offers only returned aliases for export and test
-requests. If the gateway refuses the catalog entirely, no model is confirmed.
+requests. If the Gateway refuses the catalog entirely, no model is confirmed.
+For recognized local error responses, the Dashboard distinguishes a refused SI
+Key (without guessing whether it expired, paused or was revoked), denied model
+scope, Gateway rate limiting, unavailable local catalog configuration, and
+unavailable key or rate-limit state. Unrecognized errors remain unconfirmed;
+no provider is checked and no automatic retry is sent.
 This snapshot is not a live authorization. A failed test, refresh after testing
 or Base URL edit discards both the tested list and its comparison. Clear the
 secret to return the templates to the draft selection. Neither the test nor

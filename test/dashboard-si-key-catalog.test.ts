@@ -3,8 +3,8 @@ import { Script, createContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 
 const html = readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8');
-const review = html.slice(html.indexOf('function ukRenderCatalogCoverage('), html.indexOf('function ukClear()'));
-const action = html.slice(html.indexOf("$('#ukTest').addEventListener('click'"), html.indexOf('// Bound the small local response'));
+const review = html.slice(html.indexOf('const ukCatalogNotices ='), html.indexOf('function ukClear()'));
+const action = html.slice(html.indexOf('function ukCatalogFailure('), html.indexOf('// Only exact status/code pairs'));
 const first = 'gemini/synthetic-a', second = 'openai/synthetic-b';
 
 class Control {
@@ -31,10 +31,10 @@ function harness() {
   const fetch = vi.fn();
   const ctx = createContext({
     $: el, uk, fetch, t: (key: string) => key,
-    ukSafeBase: () => base, ukStatus: (key: string) => { uk.status = key; },
+    ukSafeBase: () => base,
     ukExport: vi.fn(), state: { view: 'universal-keys' },
     document: { createElement: () => new Control() },
-    AbortController, setTimeout, clearTimeout,
+    AbortController, TextDecoder, setTimeout, clearTimeout,
     Option: class extends Control {
       constructor(text: string, value: string) { super(value); this.textContent=text; }
     },
@@ -94,4 +94,35 @@ it('clears the comparison along with a discarded catalog read', async () => {
   expect(h.el('#ukCatalogMissing').children).toEqual([]);
   expect(h.el('#ukModelId').children).toEqual([]);
   expect(h.uk.issued.catalog).toEqual([]);
+});
+
+it.each([
+  [401,{error:'invalid-model-api-key'},'ukCatalogKeyRefused'],
+  [403,{error:{type:'invalid_request_error',code:'model_access_denied',message:'No model catalog access',param:null}},'ukCatalogScopeRefused'],
+  [403,{error:'model-access-denied',status:'not-dispatched'},'ukCatalogScopeRefused'],
+  [429,{error:'rate-limited',status:'not-dispatched'},'ukCatalogRateLimited'],
+  [429,{error:'Too Many Requests',message:'Try later',retryAfter:10},'ukCatalogRateLimited'],
+  [404,{error:'model-hub-unavailable',status:'not-dispatched'},'ukCatalogDisabled'],
+  [404,{error:{type:'invalid_request_error',code:'not_found',message:'Model catalog is unavailable',param:null}},'ukCatalogDisabled'],
+  [503,{error:'model-key-store-unavailable'},'ukCatalogStateUnavailable'],
+  [503,{error:'rate-limit-unavailable',status:'not-dispatched'},'ukCatalogStateUnavailable'],
+  [502,{error:'temporarily-unavailable'},'ukNoCatalog'],
+] as const)('reports a local catalog refusal (%s) and clears the previous result', async (status,body,message)=>{
+  const h=harness();
+  h.fetch.mockResolvedValueOnce(listing([second]))
+    .mockResolvedValueOnce(new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}}));
+  await h.run();
+  expect(h.el('#ukCatalogCoverage').textContent).toBe('ukCatalogNarrowed');
+  await h.run();
+  expect(h.uk.status).toBe(message);
+  expect(h.el('#ukCatalogHint').textContent).toBe(message);
+  expect(h.el('#ukCatalogHint').dataset.i18n).toBe(message);
+  expect(h.el('#ukCatalogCoverage').textContent).toBe('');
+  expect(h.el('#ukCatalogMissing').children).toEqual([]);
+  expect(h.el('#ukModelId').children).toEqual([]);
+  expect(h.uk.issued.catalog).toEqual([]);
+  expect(h.fetch).toHaveBeenCalledTimes(2);
+  h.forget();
+  expect(h.uk.status).toBe('ukReady');
+  expect(h.el('#ukCatalogHint').textContent).toBe('ukCatalogHint');
 });

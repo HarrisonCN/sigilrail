@@ -1495,6 +1495,11 @@ const I18N = {
     ukNoScope: "No confirmed Model ID. Test this key’s catalog before exporting model settings.",
     ukChecking: "Checking this key’s Gateway catalog…",
     ukNoCatalog: "Could not confirm a model for this key. Check the key’s status and test again.",
+    ukCatalogKeyRefused: "The Gateway refused this SI Key. Refresh its status and check the issuer, expiry, pause, rotation or revocation before retrying.",
+    ukCatalogScopeRefused: "The Gateway refused model catalog access. Check this key’s current model scope and the deployment’s model permissions.",
+    ukCatalogRateLimited: "The Gateway limited the catalog check. Wait before testing again. No automatic retry was sent.",
+    ukCatalogDisabled: "The local model catalog is unavailable. Ask the deployment operator to check Model Hub and SDK catalog settings.",
+    ukCatalogStateUnavailable: "The Gateway could not verify the required local key or rate-limit state. Ask the deployment operator to check its service status.",
     ukDone: "Clear secret",
     ukExport: "Export Center",
     ukExportHelp: "Templates contain placeholders only. Explicitly enter this Gateway’s loopback Base URL to include it; no public address is inferred.",
@@ -1855,6 +1860,11 @@ const I18N = {
     ukNoScope: "暂未确认模型 ID。请先测试本次密钥的目录，再导出模型配置。",
     ukChecking: "正在检查本次密钥的网关目录…",
     ukNoCatalog: "无法确认本次密钥的可用模型，请检查密钥状态后重新测试。",
+    ukCatalogKeyRefused: "网关拒绝了这把 SI Key。请刷新密钥状态，检查签发者、有效期、暂停、轮换或吊销情况后再测试。",
+    ukCatalogScopeRefused: "网关拒绝模型目录访问。请检查这把密钥的当前模型范围及部署授权。",
+    ukCatalogRateLimited: "网关已限制本次目录检查。请稍后再测试，未发送自动重试。",
+    ukCatalogDisabled: "本地模型目录不可用。请部署管理员检查 Model Hub 和 SDK 模型目录配置。",
+    ukCatalogStateUnavailable: "网关无法验证必要的本地密钥或限流状态。请部署管理员检查服务状态。",
     ukDone: "清除密钥",
     ukExport: "导出中心",
     ukExportHelp: "模板不含真实密钥。仅在你明确填写后加入当前回环网关的 Base URL，不自动推断外网地址。",
@@ -4321,10 +4331,14 @@ document.addEventListener('sigilrail-dashboard-auth-accepted', () => {
   try { sessionStorage.setItem(ukHandoffStorage,JSON.stringify({at:Date.now(),models:uk.handoff})); }
   catch { /* The issuer can still select from the current authorized catalog. */ }
 });
+const ukCatalogNotices = new Set([
+  'ukChecking','ukNoCatalog','ukBadBase','ukCatalogKeyRefused','ukCatalogScopeRefused',
+  'ukCatalogRateLimited','ukCatalogDisabled','ukCatalogStateUnavailable',
+]);
 function ukStatus(message) {
   uk.status = message;
   $('#ukStatus').textContent = t(message);
-  const inline = ['ukChecking','ukNoCatalog','ukBadBase'].includes(message) ? message : 'ukCatalogHint';
+  const inline = ukCatalogNotices.has(message) ? message : 'ukCatalogHint';
   $('#ukCatalogHint').dataset.i18n = inline;
   $('#ukCatalogHint').textContent = t(inline);
 }
@@ -4358,7 +4372,7 @@ function ukForgetCatalog() {
   $('#ukCatalog').hidden = true;
   $('#ukCatalogHint').hidden = false;
   $('#ukCallText').textContent = ''; $('#ukCallResult').hidden = true;
-  if (['ukChecking','ukTested','ukNoCatalog','ukBadBase'].includes(uk.status) || uk.status.startsWith('ukCall'))
+  if (ukCatalogNotices.has(uk.status) || uk.status==='ukTested' || uk.status.startsWith('ukCall'))
     ukStatus(uk.ready?'ukReady':'ukUnavailable');
 }
 function ukClear() {
@@ -4789,6 +4803,20 @@ $('#ukCopyModel').addEventListener('click',async()=>{
   try { await navigator.clipboard.writeText(id); if (uk.issued?.catalog===models) report('ukCopied'); }
   catch { if (uk.issued?.catalog===models) report('ukFailure'); }
 });
+// Diagnose only exact status/envelope pairs from the local catalog route.
+function ukCatalogFailure(status, body) {
+  const err = body?.error;
+  if (status===401 && err==='invalid-model-api-key') return 'ukCatalogKeyRefused';
+  if (status===403 && (err==='model-access-denied' && body.status==='not-dispatched' ||
+      err?.type==='invalid_request_error' && err.code==='model_access_denied')) return 'ukCatalogScopeRefused';
+  if (status===429 && (err==='rate-limited' && body.status==='not-dispatched' ||
+      err==='Too Many Requests' && Number.isSafeInteger(body.retryAfter) && body.retryAfter>0)) return 'ukCatalogRateLimited';
+  if (status===404 && (err==='model-hub-unavailable' && body.status==='not-dispatched' ||
+      err?.type==='invalid_request_error' && err.code==='not_found')) return 'ukCatalogDisabled';
+  if (status===503 && (err==='model-key-store-unavailable' ||
+      err==='rate-limit-unavailable' && body.status==='not-dispatched')) return 'ukCatalogStateUnavailable';
+  return 'ukNoCatalog';
+}
 $('#ukTest').addEventListener('click',async()=>{
   const issued = uk.issued, base = ukSafeBase();
   if (uk.op || !uk.secret || !issued?.grant.length || issued.request) return;
@@ -4802,7 +4830,15 @@ $('#ukTest').addEventListener('click',async()=>{
   try {
     const result = await fetch(base+'/models',{headers:{authorization:'Bearer '+uk.secret},redirect:'error',
       cache:'no-store',signal:request.signal});
-    if (result.status!==200 || !current()) throw Error();
+    if (!current()) return;
+    if (result.status!==200) {
+      // Only a bounded, structured local error can refine a generic refusal.
+      const detail = await readModelHubJson(result,16*1024);
+      if (!current()) return;
+      if (request.signal.aborted) throw Error();
+      ukStatus(ukCatalogFailure(result.status,detail));
+      return;
+    }
     const body = await result.json();
     if (!current() || request.signal.aborted || body?.object!=='list' || !Array.isArray(body.data) ||
         !body.data.length || body.data.length>issued.grant.length) throw Error();
