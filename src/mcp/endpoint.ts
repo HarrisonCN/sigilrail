@@ -139,7 +139,9 @@ interface DownstreamSession {
   inflight: Map<string, AbortController>;
   /** Fingerprint of the tool list this session last saw. */
   toolsFingerprint?: string;
+  /** The two resource directories are observed separately, but share one notification. */
   resourcesFingerprint?: string;
+  resourceTemplatesFingerprint?: string;
   promptsFingerprint?: string;
   eventSeq: number;
   /** Recently sent server-to-client events, for `Last-Event-ID` replay (resumability). */
@@ -855,7 +857,7 @@ export class McpEndpoint {
       clientSeq: 0,
     };
     session.toolsFingerprint = this.fingerprint(this.toolIndex(session.auth));
-    session.resourcesFingerprint = this.resourcesFingerprint(session.auth);
+    this.observeResourceCatalogs(session);
     session.promptsFingerprint = this.promptsFingerprint(session.auth);
     this.sessions.set(session.id, session);
     this.storeSession(session);
@@ -943,7 +945,7 @@ export class McpEndpoint {
       clientSeq: 0,
     };
     session.toolsFingerprint = this.fingerprint(this.toolIndex(session.auth));
-    session.resourcesFingerprint = this.resourcesFingerprint(session.auth);
+    this.observeResourceCatalogs(session);
     session.promptsFingerprint = this.promptsFingerprint(session.auth);
     this.sessions.set(id, session);
     logger.debug(`MCP session ${id.slice(0, 8)} adopted from the shared state store`);
@@ -1205,13 +1207,21 @@ export class McpEndpoint {
         return this.callTool(session, req, res, msg, signal, single, stream);
       case 'resources/list':
       case 'resources/templates/list': {
-        const list = msg.method === 'resources/list' ? this.resources(session.auth) : undefined;
-        if (list && isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
+        const resources = msg.method === 'resources/list';
+        let view: unknown[];
+        if (resources) {
+          const list = this.resources(session.auth);
+          if (isFirstPage(msg)) session.resourcesFingerprint = hashList(list);
+          view = list.map(toMcpResource);
+        } else {
+          const list = this.templates(session.auth);
+          if (isFirstPage(msg)) session.resourceTemplatesFingerprint = hashList(list);
+          view = list.map(toMcpResourceTemplate);
+        }
         const { listVisibleCatalogPage } = await import('./tool-cursor.js');
         return { jsonrpc: '2.0', id, ...listVisibleCatalogPage(
           isObject(msg.params) ? msg.params.cursor : undefined,
-          list ? list.map(toMcpResource) : this.templates(session.auth).map(toMcpResourceTemplate),
-          session.clientId, session.protocolVersion, this.cfg.pageSize, list ? 'resources' : 'resourceTemplates',
+          view, session.clientId, session.protocolVersion, this.cfg.pageSize, resources ? 'resources' : 'resourceTemplates',
         ) };
       }
       case 'resources/read':
@@ -1258,6 +1268,17 @@ export class McpEndpoint {
 
   private resourcesFingerprint(identity: ClientIdentity): string {
     return hashList([...this.resources(identity), ...this.templates(identity)]);
+  }
+
+  // A stateful caller can observe either list without observing the other.
+  // Refresh both baselines together only when considering a shared notification.
+  private observeResourceCatalogs(session: DownstreamSession): boolean {
+    const resources = hashList(this.resources(session.auth));
+    const templates = hashList(this.templates(session.auth));
+    const changed = resources !== session.resourcesFingerprint || templates !== session.resourceTemplatesFingerprint;
+    session.resourcesFingerprint = resources;
+    session.resourceTemplatesFingerprint = templates;
+    return changed;
   }
 
   private promptsFingerprint(identity: ClientIdentity): string {
@@ -1760,9 +1781,7 @@ export class McpEndpoint {
       if (current) s.auth = { ...s.auth, scope: current.scope };
       if (s.streams.length === 0) continue;
       this.notifyToolListChanged(s);
-      const rfp = this.resourcesFingerprint(s.auth);
-      if (rfp !== s.resourcesFingerprint) {
-        s.resourcesFingerprint = rfp;
+      if (this.observeResourceCatalogs(s)) {
         this.send(s, { jsonrpc: '2.0', method: 'notifications/resources/list_changed' });
       }
       const pfp = this.promptsFingerprint(s.auth);
