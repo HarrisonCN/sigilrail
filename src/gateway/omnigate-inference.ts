@@ -172,9 +172,9 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     if (provider==='anthropic') return anthropicHistory(model,history);
     return Object.freeze({provider,model,input:geminiHistory(history)});
   }
-  if (provider === 'gemini' && 'input' in data) {
-    if (!geminiModelId.test(model)) return undefined;
-    // Reuse the native Gemini Chat projection for the Responses text subset.
+  if ((provider === 'gemini' || provider === 'anthropic') && 'input' in data) {
+    if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
+    // Reuse the existing native Chat projections for the Responses text subset.
     // Do not flatten typed parts, duplicate the system instruction or introduce
     // provider-side continuation; all role boundaries and byte limits remain.
     const messages:ChatMessage[]=[];
@@ -188,7 +188,9 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
       messages.unshift({role:'system',content:instructions});
     }
     const history=nativeChatHistory(messages);
-    return history ? Object.freeze({provider,model,input:geminiHistory(history)}) : undefined;
+    if (!history) return undefined;
+    if (provider==='anthropic') return anthropicHistory(model,history);
+    return Object.freeze({provider,model,input:geminiHistory(history)});
   }
   if (provider !== 'openai') return undefined;
 

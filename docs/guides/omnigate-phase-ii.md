@@ -116,16 +116,18 @@ system text in `systemInstruction`. The client resends the precise history;
 this is not provider-side continuation. [Gemini Chat streaming](#bounded-gemini-chat-streaming-experimental)
 is a separate opt-in. The non-streaming Responses subset below uses the same native projection.
 
-### Bounded Gemini Responses dialogue
+<a id="bounded-gemini-responses-dialogue"></a>
 
-An explicitly authorized `gemini/<configured-id>` also accepts a non-streaming
-Responses request with a flat string and optional `instructions`, or a plain
+### Bounded Anthropic and Gemini Responses dialogue
+
+An explicitly authorized `anthropic/<configured-id>` or `gemini/<configured-id>`
+also accepts a non-streaming Responses request with a flat string and optional `instructions`, or a plain
 string-only array of alternating user/assistant turns with an optional leading
 system message **or** `instructions`. For example:
 
 ```python
 result = client.responses.create(
-    model=os.environ["SIGILRAIL_GEMINI_ALIAS"],
+    model=os.environ["SIGILRAIL_MODEL_ALIAS"],
     instructions="Reply briefly.",
     input=[
         {"role": "user", "content": "Suggest a colour."},
@@ -137,30 +139,36 @@ result = client.responses.create(
 print(result.output_text)
 ```
 
-The caller resends the complete text history. The existing pinned Gemini
+The caller resends the complete text history. Anthropic uses the same pinned
+[Messages API](https://platform.claude.com/docs/en/api/messages/create) as Chat,
+with exact `user`/`assistant` string turns in `messages` and optional top-level
+`system`. No API version change or provider-side stored conversation is made.
+The existing pinned Gemini
 [GenerateContent method](https://aistudio.google.com/api-reference/generate-content/generate-content)
-receives exact `user`/`model` turns and optional `systemInstruction`, using the
-same 8 KiB UTF-8 total text limit and at most eight user turns as Gemini Chat.
+receives exact `user`/`model` turns and optional `systemInstruction`. Both
+Responses projections retain the same 8 KiB total UTF-8 text limit and at most
+eight user turns as their Chat subsets.
 The Gateway's outer JSON body cap and existing per-key output, RPM, concurrency
 and deployment restrictions remain. The `store:false` flag is accepted at the
 compatibility surface; this does not assert provider-side retention settings.
 Responses streaming, typed text parts, stored-response IDs, tool calls and
 media are not included. Other providers' supported dialogue shapes are unchanged.
 
-The local qualification test uses a real encrypted Provider Vault, SI Key store,
-Gateway and two loopback HTTP fixtures. It checks ordered history, exact
-credentials and aliases, known and missing usage, unknown transport outcomes
+The local qualification tests each use a real encrypted Provider Vault, SI Key store,
+Gateway and two loopback HTTP fixtures (Anthropic/OpenAI or Gemini/OpenAI).
+They check ordered history, exact credentials and aliases, known and missing usage, unknown transport outcomes
 without retry, and denial after revocation and restart. This is not a live
-Gemini account or billing qualification. To exercise the same Responses mode
+provider account or billing qualification. To exercise the same Responses mode
 with separately installed official OpenAI JavaScript and Python SDKs, use
 `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs --gemini-responses-dialogue`
-with the Python SDK importable by `python3`. This mode uses only isolated
+or `--anthropic-responses-dialogue`, with the Python SDK importable by
+`python3`. These modes use only isolated
 loopback fixtures.
 
 An SI Key can use both native provider and OpenAI aliases if individually granted.
 This does not change model grants, the loopback boundary, or the strict
 quote profile, which still permits only its specified flat OpenAI
-Responses request. Anthropic Responses stays flat. [Anthropic Chat streaming](#bounded-anthropic-chat-streaming-experimental)
+Responses request. [Anthropic Chat streaming](#bounded-anthropic-chat-streaming-experimental)
 remains a separate opt-in. Tools, images and other non-text inputs are not enabled.
 
 After building, run `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs`
@@ -571,7 +579,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
-| Gemini Responses dialogue | Bounded non-streaming plain-text history; controlled SI Key, JS 7.74.0/Python 3.68.0 SDKs, exact role/usage and restart tests |
+| Gemini / Anthropic Responses dialogue | Bounded non-streaming plain-text history; controlled SI Key, JS 7.74.0/Python 3.68.0 SDKs, exact role/usage and restart tests |
 | DeepSeek Chat stream | Opt-in answer text; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in Singapore endpoint preview; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage and cancellation tests |

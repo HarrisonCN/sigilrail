@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- OMNIGATE: authorized Anthropic aliases now accept the same bounded non-streaming Responses plain-text dialogue as Gemini, preserving the existing native Messages role/system projection, provider endpoint and SI Key limits.
+
 - OMNIGATE: authorized Gemini aliases now accept bounded non-streaming Responses dialogue with plain ordered text and optional leading system text or instructions, reusing the existing native Gemini dispatch and SI Key limits.
 
 - SI Key onboarding: an independent local Dashboard form checks the catalog for an explicitly supplied saved key after restart or reload without issuance, rotation, or inference; transient input and catalog output clear on lifecycle changes.
