@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
 import { validateConfig } from '../src/config/loader.js';
@@ -92,6 +92,137 @@ it('checks the exact paginated catalog with existing gateway scope and leaves to
     await Promise.all(fixtures.map(fixture => fixture.close()));
   }
 }, 30_000);
+
+it('optionally verifies tools-only catalogs through the real CLI and scoped Gateway without retrieving contents', async () => {
+  const keys = Array.from({ length: 3 }, () => randomBytes(32).toString('base64url'));
+  let executions = 0;
+  let gateway: Gateway | undefined;
+  const fixtures: Awaited<ReturnType<typeof startStreamableHttpServer>>[] = [];
+
+  async function startFixture() {
+    const fixture = await startStreamableHttpServer({
+      buildServer: () => {
+        const server = new McpServer({ name: 'catalog-qualification-fixture', version: '1' });
+        server.registerTool('status', {}, async () => {
+          executions++;
+          return { content: [{ type: 'text', text: 'Not executed' }] };
+        });
+        for (const id of ['one', 'two']) {
+          server.registerResource('private-scene-' + id, 'scene://synthetic/private-' + id, {}, async uri => {
+            executions++;
+            return { contents: [{ uri: uri.href, text: 'Private fixture content' }] };
+          });
+        }
+        server.registerResource('private-template', new ResourceTemplate('scene://synthetic/{item}', { list: undefined }), {}, async uri => {
+          executions++;
+          return { contents: [{ uri: uri.href, text: 'Private fixture content' }] };
+        });
+        server.registerPrompt('private-prompt', {}, () => {
+          executions++;
+          return { messages: [] };
+        });
+        return server;
+      },
+    });
+    fixtures.push(fixture);
+    return fixture.url;
+  }
+
+  async function execute(key: string, url: string, args: string[]) {
+    let stdout: string, stderr: string, status = 0;
+    try {
+      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...args],
+        { env: { ...process.env, SIGILRAIL_MCP_CLIENT_KEY: key }, timeout: 10_000 }));
+    } catch (error) {
+      const result = error as { code?: number; stdout?: string; stderr?: string };
+      if (typeof result.code !== 'number' || typeof result.stdout !== 'string') throw error;
+      ({ code: status, stdout, stderr = '' } = result);
+    }
+    const display = stdout + stderr;
+    for (const secret of [key, 'scene://synthetic', 'private-scene', 'private-template', 'private-prompt', 'Private fixture content']) {
+      expect(display).not.toContain(secret);
+    }
+    return { status, body: JSON.parse(stdout) };
+  }
+
+  try {
+    const [toolsOnly, regular] = await Promise.all([startFixture(), startFixture()]);
+    gateway = new Gateway({ ...validateConfig({
+      version: 13, host: '127.0.0.1',
+      auth: { strategy: 'api-key', apiKeys: [
+        { name: 'tools-only', key: digest(keys[0]!), scope: { servers: ['restricted'], tools: ['restricted/status'] } },
+        { name: 'regular', key: digest(keys[1]!), scope: { servers: ['regular'], tools: ['regular/status'] } },
+        { name: 'empty', key: digest(keys[2]!), scope: { servers: [] } },
+      ] },
+      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [] },
+      servers: [
+        { id: 'restricted', name: 'Restricted fixture', transport: 'streamable-http', url: toolsOnly, toolsOnly: true },
+        { id: 'regular', name: 'Regular fixture', transport: 'streamable-http', url: regular },
+      ],
+    }), port: 0, logLevel: 'error' });
+    await gateway.start();
+    const url = 'http://127.0.0.1:' + gateway.address()!.port + '/mcp';
+    // The existing tool-only comparison remains backward-compatible.
+    expect(await execute(keys[1]!, url, ['--expect', 'regular__status'])).toEqual({
+      status: 0, body: { status: 'match', toolCount: 1, missing: [], unexpectedCount: 0 },
+    });
+    expect(await execute(keys[0]!, url, ['--expect', 'restricted__status', '--expect-tools-only'])).toEqual({
+      status: 0, body: { status: 'match', toolCount: 1, missing: [], unexpectedCount: 0, nonemptyCatalogs: [] },
+    });
+    expect(await execute(keys[1]!, url, ['--expect', 'regular__status', '--expect-tools-only'])).toEqual({
+      status: 2, body: { status: 'mismatch', toolCount: 1, missing: [], unexpectedCount: 0,
+        nonemptyCatalogs: ['resources', 'resourceTemplates', 'prompts'] },
+    });
+    expect(await execute(keys[2]!, url, ['--expect-empty', '--expect-tools-only'])).toEqual({
+      status: 0, body: { status: 'match', toolCount: 0, missing: [], unexpectedCount: 0, nonemptyCatalogs: [] },
+    });
+    expect(executions).toBe(0);
+    expect(fixtures.every(fixture => fixture.seenHeaders.every(headers => headers.authorization === undefined))).toBe(true);
+  } finally {
+    await gateway?.stop();
+    await Promise.all(fixtures.map(fixture => fixture.close()));
+  }
+}, 30_000);
+
+for (const failure of ['empty-continuation', 'malformed', 'nonempty-continuation', 'oversize', 'missing-capability'] as const) {
+  it('requires an empty terminal non-tool catalog: ' + failure, async ({ onTestFinished }) => {
+    const methods: string[] = [];
+    const json = (id: number, result: unknown, headers: HeadersInit = {}) =>
+      Response.json({ jsonrpc: '2.0', id, result }, { headers });
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+      if (request.method === 'DELETE') {
+        methods.push('DELETE');
+        return new Response(null, { status: 204 });
+      }
+      const rpc = JSON.parse(String(request.body));
+      methods.push(rpc.method);
+      if (rpc.method === 'initialize') return json(rpc.id,
+        { protocolVersion: '2025-11-25', capabilities: failure === 'missing-capability' ? { tools: {} } : { tools: {}, resources: {}, prompts: {} } }, { 'mcp-session-id': 'local-fixture' });
+      if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (rpc.method === 'tools/list') return json(rpc.id, { tools: [{ name: 'one', inputSchema: { type: 'object' } }] });
+      if (rpc.method === 'resources/list') {
+        expect(rpc.params).toEqual({});
+        return json(rpc.id, failure === 'empty-continuation' ? { resources: [], nextCursor: 'more' } :
+          failure === 'malformed' ? { resources: [{ name: 'invalid' }] } :
+          failure === 'oversize' ? { resources: [{ name: 'synthetic', uri: 'scene://synthetic', description: 'x'.repeat(1024 * 1024) }] } :
+          { resources: [{ name: 'private', uri: 'scene://synthetic/private' }], nextCursor: 'more' });
+      }
+      if (rpc.method === 'resources/templates/list') return json(rpc.id, { resourceTemplates: [] });
+      if (rpc.method === 'prompts/list') return json(rpc.id, { prompts: [] });
+      throw new Error('Unexpected request');
+    }));
+    onTestFinished(() => vi.unstubAllGlobals());
+    const result = await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', ['one'], false, true);
+    if (failure === 'nonempty-continuation') {
+      expect(result).toEqual({ status: 'mismatch', toolCount: 1, missing: [], unexpectedCount: 0, nonemptyCatalogs: ['resources'] });
+      expect(methods).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list', 'DELETE']);
+    } else {
+      expect(result).toEqual({ status: 'error', reason: failure === 'oversize' ? 'limit-exceeded' : 'invalid-catalog' });
+      expect(methods).toEqual(failure === 'missing-capability' ? ['initialize', 'DELETE'] :
+        ['initialize', 'notifications/initialized', 'tools/list', 'resources/list', 'DELETE']);
+    }
+  });
+}
 
 it('refuses non-loopback, ambiguous inputs and absent credentials before network access', async ({ onTestFinished }) => {
   const spy = vi.fn();

@@ -1998,9 +1998,10 @@ program.command('check-mcp-tools <url>')
   .description('Compare one local authenticated MCP tool catalog against an exact list, without calling tools')
   .option('--expect <name...>', 'Expected case-sensitive tool names')
   .option('--expect-empty', 'Expect the caller to see no tools')
-  .action(async (url: string, { expect = [], expectEmpty }: { expect?: string[]; expectEmpty?: boolean }) => {
+  .option('--expect-tools-only', 'Also expect empty resource, resource-template and prompt directories')
+  .action(async (url: string, { expect = [], expectEmpty, expectToolsOnly }: { expect?: string[]; expectEmpty?: boolean; expectToolsOnly?: boolean }) => {
     const { checkMcpToolCatalog } = await import('./mcp/catalog-check.js');
-    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty);
+    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty, expectToolsOnly);
     console.log(JSON.stringify(result));
     process.exitCode = result.status === 'match' ? 0 : result.status === 'mismatch' ? 2 : 1;
   });
