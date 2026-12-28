@@ -13,6 +13,7 @@ import { hashApiKey } from '../src/auth/middleware.js';
 import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 import { ModelHubSchema } from '../src/providers/model-hub-config.js';
+import { TokenUsageLedger } from '../src/observability/token-usage.js';
 import { loadReviewedLocalModelRelay, reviewLocalModelRelayAuthorization } from '../src/setup/local-model-authorization-review.js';
 import { parseLocalRelayPort, provisionLocalModelRelay, relayRootNames } from '../src/setup/local-model-relay.js';
 
@@ -377,6 +378,94 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       try { await closed; } finally {clearTimeout(limit);}
     }
   },60_000);
+  it('relays bounded Gemini Responses dialogue and OpenAI text with the same persisted scoped SI Key',async()=>{
+    const geminiSecret=root(), openaiSecret=root(), openaiAlias='openai/fixture-text', withheld='gemini/withheld-model';
+    const contents=[{role:'user',parts:[{text:' First colour. '}]},{role:'model',parts:[{text:'Teal.'}]},
+      {role:'user',parts:[{text:'它的色值？'}]}];
+    const turns=[{role:'user',content:' First colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
+    const seen:Array<{route:string;auth:string|undefined;google:string|string[]|undefined;body:any}>=[];
+    const fixture=createServer(async(req,res)=>{
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw); seen.push({route:req.url!,auth:req.headers.authorization,google:req.headers['x-goog-api-key'],body});
+      res.setHeader('content-type','application/json');
+      if(req.url==='/gemini'&&req.headers['x-goog-api-key']===geminiSecret){
+        if(body.systemInstruction?.parts[0]?.text==='Unknown local result')return req.socket.destroy();
+        const reported=body.systemInstruction?.parts[0]?.text!=='No reported usage';
+        return res.end(JSON.stringify({modelVersion:'fixture-revision',candidates:[{finishReason:'STOP',content:{role:'model',parts:[
+          {thought:true,text:'hidden fixture thought'},{text:'Gemini fixture reply'},
+        ]}}],...(reported?{usageMetadata:{promptTokenCount:7,candidatesTokenCount:2,thoughtsTokenCount:1,
+          cachedContentTokenCount:2,totalTokenCount:10}}:{})}));
+      }
+      if(req.url==='/openai'&&req.headers.authorization==='Bearer '+openaiSecret){
+        return res.end(JSON.stringify({object:'response',model:'fixture-text',status:'completed',output:[{type:'message',role:'assistant',
+          content:[{type:'output_text',text:'OpenAI fixture reply'}]}],usage:{input_tokens:4,output_tokens:2,total_tokens:6}}));
+      }
+      res.writeHead(401).end();
+    });
+    await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+    try {
+      vi.spyOn(globalThis,'fetch').mockImplementation((target,options)=>{
+        const endpoint=String(target);
+        const route=endpoint==='https://generativelanguage.googleapis.com/v1beta/models/one-text-model:generateContent'?'/gemini':
+          endpoint==='https://api.openai.com/v1/responses'?'/openai':undefined;
+        if(!route||options?.redirect!=='manual')throw Error('Unexpected provider destination');
+        return nativeFetch('http://127.0.0.1:'+(fixture.address() as AddressInfo).port+route,options);
+      });
+      const setup=await provisionLocalModelRelay(dir,[alias,openaiAlias,withheld]);
+      const config=await loadConfig(setup.configPath), usageFile=join(dir,'usage.sqlite');
+      new TokenUsageLedger({enabled:true},usageFile).close();
+      const runtime={...config,port:0,logLevel:'error' as const,tokenIntelligence:{enabled:true,sqlitePath:usageFile}};
+      const start=async()=>{gateway=new Gateway(runtime);await gateway.start();return 'http://127.0.0.1:'+gateway.address()!.port;};
+      let base=await start();
+      const send=(path:string,key:string,method='GET',body?:unknown)=>nativeFetch(base+path,{method,headers:{authorization:'Bearer '+key,
+        ...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+      const slots=await send('/api/v1/ai/credentials',setup.managerKey);
+      expect(slots.status).toBe(200);
+      for(const row of (await slots.json()).credentials){
+        const value=row.provider==='gemini'?geminiSecret:openaiSecret;
+        expect((await send('/api/v1/ai/credentials/'+row.provider,setup.managerKey,'PUT',{secret:value,expectedRevision:row.revision})).status).toBe(200);
+      }
+      const issued=await send('/api/v1/ai/keys',setup.issuerKey,'POST',{models:[alias,openaiAlias],ttlSeconds:240,rpm:6,concurrency:1,maxOutputTokens:64});
+      expect(issued.status).toBe(201);
+      const grant=await issued.json(), apiKey=grant.apiKey;
+      expect((await(await send('/v1/models',apiKey)).json()).data.map((row:{id:string})=>row.id).sort()).toEqual([alias,openaiAlias].sort());
+      const response=(body:unknown)=>send('/v1/responses',apiKey,'POST',body);
+      expect((await response({model:withheld,input:turns,instructions:'Reply briefly.'})).status).toBe(404);
+      expect(seen).toHaveLength(0);
+      const first=await response({model:alias,input:turns,instructions:'Reply briefly.',store:false});
+      expect(first.status).toBe(200);
+      expect(await first.json()).toMatchObject({object:'response',model:alias,status:'completed',output:[{content:[{text:'Gemini fixture reply'}]}],
+        usage:{input_tokens:7,output_tokens:3,total_tokens:10,input_tokens_details:{cached_tokens:2},output_tokens_details:{reasoning_tokens:1}}});
+      const noUsage=await response({model:alias,input:[{role:'system',content:'No reported usage'},...turns]});
+      expect(noUsage.status).toBe(200);expect(await noUsage.json()).toMatchObject({model:alias,usage:null});
+      const primary=await response({model:openaiAlias,input:'One colour.'});
+      expect(primary.status).toBe(200);expect(await primary.json()).toMatchObject({model:openaiAlias,output:[{content:[{text:'OpenAI fixture reply'}]}]});
+      const unknown=await response({model:alias,input:turns,instructions:'Unknown local result'});
+      expect(unknown.status).toBe(502);expect(unknown.headers.get('x-should-retry')).toBe('false');
+      expect(await unknown.json()).toMatchObject({error:{code:'provider_outcome_unknown'}});
+      const gemini=(system:string)=>({route:'/gemini',auth:undefined,google:geminiSecret,body:{contents,
+        systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens:64,candidateCount:1}}});
+      expect(seen).toEqual([gemini('Reply briefly.'),gemini('No reported usage'),
+        {route:'/openai',auth:'Bearer '+openaiSecret,google:undefined,body:{model:'fixture-text',input:'One colour.',max_output_tokens:64,store:false}},
+        gemini('Unknown local result')]);
+      expect((await send('/api/v1/ai/keys/'+grant.key.id,setup.issuerKey,'DELETE')).status).toBe(204);
+      await gateway!.stop();gateway=undefined;base=await start();
+      expect((await response({model:alias,input:turns,instructions:'Reply briefly.'})).status).toBe(401);
+      expect(seen).toHaveLength(4);
+      const usage=await send('/api/v1/token-usage',setup.issuerKey);
+      expect(usage.status).toBe(200);const {events}=await usage.json();
+      expect(events).toHaveLength(4);expect(new Set(events.map((event:{attemptId:string})=>event.attemptId)).size).toBe(4);
+      expect(events.every((event:any)=>event.siKeyId===grant.key.id&&event.invocationSurface==='si-key'&&event.cost===null)).toBe(true);
+      const geminiEvents=events.filter((event:any)=>event.provider==='gemini');
+      expect(geminiEvents).toHaveLength(3);
+      expect(geminiEvents.filter((event:any)=>event.totalTokens===10&&event.status==='success')).toHaveLength(1);
+      expect(geminiEvents.filter((event:any)=>event.totalTokens===null)).toHaveLength(2);
+      expect(geminiEvents.filter((event:any)=>event.status==='unknown')).toHaveLength(1);
+      for(const privateText of [geminiSecret,openaiSecret,apiKey,...turns.map(turn=>turn.content),'Reply briefly.', 'hidden fixture thought'])
+        expect(JSON.stringify(events)).not.toContain(privateText);
+    } finally {fixture.closeAllConnections();if(fixture.listening)await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
+  },30_000);
+
   it('allows catalog discovery before authorization, then reuses that vault entry for an explicitly authorized SI Key after restart',async()=>{
     const secret='fixture-gemini-secret-'+root();
     const model='one-text-model';
