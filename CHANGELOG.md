@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- SI Key onboarding: an independent local Dashboard form checks the catalog for an explicitly supplied saved key after restart or reload without issuance, rotation, or inference; transient input and catalog output clear on lifecycle changes.
+
 - MCP interoperability: `check-mcp-tools --expect-catalog` optionally compares exact caller-visible resource URIs, resource-template identifiers and prompt names across bounded pages in legacy and stateless modes, reports counts only, and never retrieves content or calls tools.
 
 - Local MCP catalog checks now support explicit MCP 2026-07-28 stateless mode, including modern-only Gateways, with the same bounded scope comparison and no protocol fallback.

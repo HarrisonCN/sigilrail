@@ -286,6 +286,21 @@ the retention decision is made; removing the option does not delete files.
 
 ## Check an existing SI Key without another model call
 
+In the direct `127.0.0.1` Dashboard, sign in as the authorized SI Key issuer
+and open **Model Hub → Universal API Keys → Check an existing SI Key**. Paste
+a key that you saved earlier, including after a Gateway restart or browser
+reload, and explicitly choose **Check saved key catalog**. The password input
+is cleared before the request; this independent form sends the supplied key
+only to the current origin's `GET /v1/models`. It does not retrieve the key
+from storage, rotate, mint, change the next issuance draft, or run inference.
+Only the returned model aliases and a local status are shown. Clear the check
+when done; leaving the view, hiding the page, refreshing key management or
+changing Dashboard identity clears the form and aborts any pending check.
+The key is never put into browser storage or an export template. A successful
+catalog remains a point-in-time observation, not a provider entitlement or
+billing confirmation. The form is unavailable in demos and on non-loopback
+origins. Use the CLI below when you prefer keeping your SI Key outside the browser.
+
 After saving the one-time value in your own credential store, you can check the
 same SI Key after closing the Dashboard or restarting the Gateway. Provide
 `SIGILRAIL_SI_KEY` via your private process environment, not as a command
