@@ -581,7 +581,7 @@ MCP Streamable HTTP, protocol **2025-06-18** (2025-03-26 accepted). Path configu
 
 | Method | Purpose |
 |---|---|
-| `POST /mcp` | JSON-RPC requests / notifications / batches. Answers `application/json`, or `text/event-stream` for a single `tools/call` with `_meta.progressToken` once progress arrives (see below); notifications-only bodies → `202`. |
+| `POST /mcp` | JSON-RPC requests / notifications / batches. Answers `application/json`, or `text/event-stream` for a single `tools/call`, `resources/read` or `prompts/get` with `_meta.progressToken` once progress arrives (see below); notifications-only bodies → `202`. |
 | `GET /mcp` | `text/event-stream` for server→client notifications (`Accept: text/event-stream`, else `406`). |
 | `DELETE /mcp` | End the session → `204`. |
 
@@ -639,12 +639,13 @@ replay of each change. An unchanged view, including changes outside the client's
 scope, does not trigger a new notification. If the session has expired, open a
 new session and list tools again.
 
-**Progress.** A `tools/call` or `resources/read` with `params._meta.progressToken`,
+**Progress.** A `tools/call`, `resources/read` or `prompts/get` with `params._meta.progressToken`,
 sent alone (not in a batch) by a client accepting `text/event-stream`, is forwarded
 with a gateway-generated token. Upstream `notifications/progress` are translated
 back to the client's token and followed by the result on the same SSE stream.
-Without progress the answer stays `application/json`. Resource reads still use
-the existing URI routing and authorization; a progress token never grants access.
+Without progress the answer stays `application/json`. Resource reads and prompts still use
+the existing URI/name routing and authorization; a progress token never grants access.
+Cancelling the in-flight request ends its progress stream without replaying the prompt.
 
 **Tool names.** `toolNaming: auto` keeps names unless two (visible) servers share one; then each copy is
 `<serverId>__<tool>`. `prefix` always prefixes. In `auto` mode the prefixed alias is also accepted.
