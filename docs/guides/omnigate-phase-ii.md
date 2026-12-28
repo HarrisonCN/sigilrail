@@ -88,9 +88,10 @@ The adapter preserves these parts in order; their text shares the same total
 UTF-8 budget with all other messages and instructions. Historical assistant
 and system items remain string-only. This shape remains distinct from flat
 input even if it is the only item, so it is refused by the strict
-flat-text quote profile. Chat, the native preview, and other providers do not
-accept this typed form. The OpenAI streaming subset below uses the same
-history bounds without a separate `instructions` field.
+flat-text quote profile. Anthropic and Gemini accept the same typed form on
+the non-streaming Responses subset described below. Chat, the native preview
+and other providers do not accept it. The OpenAI streaming subset uses the
+same history bounds without a separate `instructions` field.
 
 Other roles, images, files, tools, storage, previous-response references,
 unknown fields, query parameters and sampling options return errors rather
@@ -122,8 +123,10 @@ is a separate opt-in. The non-streaming Responses subset below uses the same nat
 
 An explicitly authorized `anthropic/<configured-id>` or `gemini/<configured-id>`
 also accepts a non-streaming Responses request with a flat string and optional `instructions`, or a plain
-string-only array of alternating user/assistant turns with an optional leading
-system message **or** `instructions`. For example:
+array of alternating user/assistant text turns with an optional leading
+system message **or** `instructions`. User messages may be plain strings or
+one to eight ordered `input_text` parts. Assistant and system messages remain
+string-only. For example:
 
 ```python
 result = client.responses.create(
@@ -132,7 +135,10 @@ result = client.responses.create(
     input=[
         {"role": "user", "content": "Suggest a colour."},
         {"role": "assistant", "content": "Teal."},
-        {"role": "user", "content": "Give its hex value."},
+        {"role": "user", "content": [
+            {"type": "input_text", "text": "Give its hex value."},
+            {"type": "input_text", "text": "Answer in uppercase."},
+        ]},
     ],
     store=False,
 )
@@ -141,28 +147,33 @@ print(result.output_text)
 
 The caller resends the complete text history. Anthropic uses the same pinned
 [Messages API](https://platform.claude.com/docs/en/api/messages/create) as Chat,
-with exact `user`/`assistant` string turns in `messages` and optional top-level
-`system`. No API version change or provider-side stored conversation is made.
+with exact `user`/`assistant` turns in `messages` and optional top-level
+`system`. A typed user message maps to separate native `{type:"text",text:...}`
+blocks in the original order; string messages remain strings. No API version
+change or provider-side stored conversation is made.
 The existing pinned Gemini
 [GenerateContent method](https://aistudio.google.com/api-reference/generate-content/generate-content)
-receives exact `user`/`model` turns and optional `systemInstruction`. Both
-Responses projections retain the same 8 KiB total UTF-8 text limit and at most
-eight user turns as their Chat subsets.
+receives exact `user`/`model` turns and optional `systemInstruction`, mapping
+each typed text block to a separate native `parts` entry. Both projections
+preserve fragment text and order rather than concatenating it. All fragments,
+historical answers and instructions share the same 8 KiB total UTF-8 budget
+and at most eight user turns as the Chat subsets.
 The Gateway's outer JSON body cap and existing per-key output, RPM, concurrency
 and deployment restrictions remain. The `store:false` flag is accepted at the
 compatibility surface; this does not assert provider-side retention settings.
-Responses streaming, typed text parts, stored-response IDs, tool calls and
-media are not included. Other providers' supported dialogue shapes are unchanged.
+Responses streaming for these two providers, typed assistant or system
+content, stored-response IDs, tool calls and media are not included. Other providers' supported dialogue shapes are unchanged.
 
 The local qualification tests each use a real encrypted Provider Vault, SI Key store,
 Gateway and two loopback HTTP fixtures (Anthropic/OpenAI or Gemini/OpenAI).
-They check ordered history, exact credentials and aliases, known and missing usage, unknown transport outcomes
+They check string and multipart text history, exact credentials and aliases, known and missing usage, unknown transport outcomes
 without retry, and denial after revocation and restart. This is not a live
 provider account or billing qualification. To exercise the same Responses mode
 with separately installed official OpenAI JavaScript and Python SDKs, use
 `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs --gemini-responses-dialogue`
-or `--anthropic-responses-dialogue`, with the Python SDK importable by
-`python3`. These modes use only isolated
+or `--anthropic-responses-dialogue` for string turns; use
+`--gemini-responses-parts` or `--anthropic-responses-parts` for typed user
+text blocks. The Python SDK must be importable by `python3`. These modes use only isolated
 loopback fixtures.
 
 An SI Key can use both native provider and OpenAI aliases if individually granted.
@@ -579,7 +590,7 @@ with `--xai --si-key` uses protected loopback fixtures, not a vendor account.
 | Text playground | After building, run <code>node scripts/omnigate/playground-stream-smoke.mjs /path/to/playwright/index.mjs</code> with Chromium installed. Verifies visible text before final output, interruption, cancellation, timeout, account/navigation changes and one observation per attempt against a loopback fixture. |
 | Anthropic Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK and cancellation tests |
 | Gemini Chat stream | Opt-in bounded plain-text dialogue; controlled SI Key, SDK, usage and cancellation tests |
-| Gemini / Anthropic Responses dialogue | Bounded non-streaming plain-text history; controlled SI Key, JS 7.74.0/Python 3.68.0 SDKs, exact role/usage and restart tests |
+| Gemini / Anthropic Responses dialogue | Bounded non-streaming text history with ordered user text parts; controlled SI Key, JS 7.74.0/Python 3.68.0 SDKs, exact role/usage and restart tests |
 | DeepSeek Chat stream | Opt-in answer text; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Kimi Chat stream | Opt-in single-turn answer text preview; controlled SI Key, SDK, usage, redaction and cancellation tests |
 | Qwen Chat stream | Opt-in Singapore endpoint preview; non-thinking dialogue for two exact aliases; controlled SI Key, SDK, usage and cancellation tests |

@@ -378,12 +378,22 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       try { await closed; } finally {clearTimeout(limit);}
     }
   },60_000);
-  it.each(['gemini','anthropic'] as const)('relays bounded %s Responses dialogue and OpenAI text with the same persisted scoped SI Key',async provider=>{
+  it.each([['gemini',false],['anthropic',false],['gemini',true],['anthropic',true]] as const)('relays bounded %s Responses dialogue (typed parts: %s) and OpenAI text with the same persisted scoped SI Key',async (provider,typed)=>{
     const providerSecret=root(), openaiSecret=root(), openaiAlias='openai/fixture-text', model='one-text-model';
     const nativeAlias=provider+'/'+model, withheld=provider+'/withheld-model', reply=provider+' fixture reply';
-    const contents=[{role:'user',parts:[{text:' First colour. '}]},{role:'model',parts:[{text:'Teal.'}]},
-      {role:'user',parts:[{text:'它的色值？'}]}];
-    const turns=[{role:'user',content:' First colour. '},{role:'assistant',content:'Teal.'},{role:'user',content:'它的色值？'}];
+    const initialParts=[' First colour. ','保留顺序。'];
+    const finalParts=['它的色值？',' 仅回答色值。'];
+    const contents=[{role:'user',parts:(typed?initialParts:initialParts.slice(0,1)).map(text=>({text}))},
+      {role:'model',parts:[{text:'Teal.'}]},{role:'user',parts:(typed?finalParts:finalParts.slice(0,1)).map(text=>({text}))}];
+    const turns=[{role:'user',content:initialParts[0]},{role:'assistant',content:'Teal.'},{role:'user',content:finalParts[0]}];
+    const input=typed ? [
+      {role:'user',type:'message',content:initialParts.map(text=>({type:'input_text',text}))},turns[1],
+      {role:'user',content:finalParts.map(text=>({type:'input_text',text}))},
+    ] : turns;
+    const messages=typed ? [
+      {role:'user',content:initialParts.map(text=>({type:'text',text}))},turns[1],
+      {role:'user',content:finalParts.map(text=>({type:'text',text}))},
+    ] : turns;
     const seen:Array<{route:string;auth:string|undefined;google:string|string[]|undefined;anthropic:string|string[]|undefined;version:string|string[]|undefined;body:any}>=[];
     const fixture=createServer(async(req,res)=>{
       let raw='';for await(const chunk of req)raw+=chunk;
@@ -440,30 +450,30 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       const grant=await issued.json(), apiKey=grant.apiKey;
       expect((await(await send('/v1/models',apiKey)).json()).data.map((row:{id:string})=>row.id).sort()).toEqual([nativeAlias,openaiAlias].sort());
       const response=(body:unknown)=>send('/v1/responses',apiKey,'POST',body);
-      expect((await response({model:withheld,input:turns,instructions:'Reply briefly.'})).status).toBe(404);
+      expect((await response({model:withheld,input,instructions:'Reply briefly.'})).status).toBe(404);
       expect(seen).toHaveLength(0);
-      const first=await response({model:nativeAlias,input:turns,instructions:'Reply briefly.',store:false});
+      const first=await response({model:nativeAlias,input,instructions:'Reply briefly.',store:false});
       expect(first.status).toBe(200);
       expect(await first.json()).toMatchObject({object:'response',model:nativeAlias,status:'completed',output:[{content:[{text:reply}]}],
         usage:{input_tokens:provider==='gemini'?7:9,output_tokens:provider==='gemini'?3:1,total_tokens:10,
           input_tokens_details:{cached_tokens:2},output_tokens_details:{reasoning_tokens:provider==='gemini'?1:null}}});
-      const noUsage=await response({model:nativeAlias,input:[{role:'system',content:'No reported usage'},...turns]});
+      const noUsage=await response({model:nativeAlias,input:[{role:'system',content:'No reported usage'},...input]});
       expect(noUsage.status).toBe(200);expect(await noUsage.json()).toMatchObject({model:nativeAlias,usage:null});
       const primary=await response({model:openaiAlias,input:'One colour.'});
       expect(primary.status).toBe(200);expect(await primary.json()).toMatchObject({model:openaiAlias,output:[{content:[{text:'OpenAI fixture reply'}]}]});
-      const unknown=await response({model:nativeAlias,input:turns,instructions:'Unknown local result'});
+      const unknown=await response({model:nativeAlias,input,instructions:'Unknown local result'});
       expect(unknown.status).toBe(502);expect(unknown.headers.get('x-should-retry')).toBe('false');
       expect(await unknown.json()).toMatchObject({error:{code:'provider_outcome_unknown'}});
       const native=(system:string)=>provider==='gemini'?({route:'/gemini',auth:undefined,google:providerSecret,anthropic:undefined,version:undefined,
         body:{contents,systemInstruction:{parts:[{text:system}]},generationConfig:{maxOutputTokens:64,candidateCount:1}}}):
         ({route:'/anthropic',auth:undefined,google:undefined,anthropic:providerSecret,version:'2023-06-01',
-          body:{model,max_tokens:64,messages:turns,system}});
+          body:{model,max_tokens:64,messages,system}});
       expect(seen).toEqual([native('Reply briefly.'),native('No reported usage'),
         {route:'/openai',auth:'Bearer '+openaiSecret,google:undefined,anthropic:undefined,version:undefined,
           body:{model:'fixture-text',input:'One colour.',max_output_tokens:64,store:false}},native('Unknown local result')]);
       expect((await send('/api/v1/ai/keys/'+grant.key.id,setup.issuerKey,'DELETE')).status).toBe(204);
       await gateway!.stop();gateway=undefined;base=await start();
-      expect((await response({model:nativeAlias,input:turns,instructions:'Reply briefly.'})).status).toBe(401);
+      expect((await response({model:nativeAlias,input,instructions:'Reply briefly.'})).status).toBe(401);
       expect(seen).toHaveLength(4);
       const usage=await send('/api/v1/token-usage',setup.issuerKey);
       expect(usage.status).toBe(200);const {events}=await usage.json();
@@ -474,7 +484,7 @@ describe.skipIf(process.platform==='win32')('opt-in local text relay configurati
       expect(nativeEvents.filter((event:any)=>event.totalTokens===10&&event.status==='success')).toHaveLength(1);
       expect(nativeEvents.filter((event:any)=>event.totalTokens===null)).toHaveLength(2);
       expect(nativeEvents.filter((event:any)=>event.status==='unknown')).toHaveLength(1);
-      for(const privateText of [providerSecret,openaiSecret,apiKey,...turns.map(turn=>turn.content),'Reply briefly.', 'hidden fixture thought'])
+      for(const privateText of [providerSecret,openaiSecret,apiKey,...(typed?[...initialParts,...finalParts]:[initialParts[0],finalParts[0]]),'Teal.','Reply briefly.', 'hidden fixture thought'])
         expect(JSON.stringify(events)).not.toContain(privateText);
     } finally {fixture.closeAllConnections();if(fixture.listening)await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
   },30_000);

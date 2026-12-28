@@ -1,9 +1,9 @@
 import { normalizeTokenUsage } from '../observability/token-normalize.js';
-import { anthropicMessagesEndpoint, anthropicMessagesVersion, type AnthropicDialogue } from './anthropic-text.js';
+import { anthropicMessagesEndpoint, anthropicMessagesVersion, type AnthropicDialogue, type AnthropicTextTurn } from './anthropic-text.js';
 import { exchangeTextStream, readTextEvents, safeTextPrefix } from './text-stream-transport.js';
 import { actualTextModel, bodySchema as object, type InferenceResult, type TextOptions } from './text-transport.js';
 
-export type AnthropicChatStream = (AnthropicDialogue|Readonly<{provider:'anthropic';model:string;input:string}>)
+export type AnthropicChatStream = (AnthropicDialogue<AnthropicTextTurn>|Readonly<{provider:'anthropic';model:string;input:string}>)
   & Readonly<{stream:true;includeUsage:boolean}>;
 
 function check(condition:unknown):asserts condition {

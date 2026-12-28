@@ -217,7 +217,7 @@ it('bounds and deeply freezes text parts without changing role, flat-input or st
   const dialogue={model,input:[...turns.slice(0,2),typedUser],stream:true};
   expect(sdkInput('responses',dialogue)).toBeUndefined();
   expect(sdkInput('responses',dialogue,true)).toMatchObject({input:dialogue.input,stream:true});
-  for(const body of [{model:'gemini/fixture',input:[typedUser]},
+  for(const body of [{model:'xai/fixture',input:[typedUser]},
     {model,input:[{...typedUser,role:'system'},...turns]},
     {model,input:[turns[0],{...typedUser,role:'assistant'},turns[2]]}]){
     expect(sdkInput('responses',body,true)).toBeUndefined();
@@ -322,7 +322,7 @@ it('refuses ambiguous or unsupported Anthropic Responses input and preserves fla
   vi.stubEnv('SIGILRAIL_PROVIDER_OMNIGATE_PRIVATE',credential);
   const url = await start({modelHub:{...hub,anthropic:{...hub.anthropic!,clientIds:['key:inference']}}});
   expect((await post(url,'/v1/responses',{model,input:[system,...turns],instructions:'Duplicate system'})).status).toBe(400);
-  expect((await post(url,'/v1/responses',{model,input:[{role:'user',content:[{type:'input_text',text:'Hi'}]}]})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:[{role:'user',content:[{type:'input_image',image_url:'fixture'}]}]})).status).toBe(400);
   expect((await post(url,'/v1/chat/completions',{...chat,model})).status).toBe(200);
   expect(outward).toHaveBeenCalledTimes(1);
   expect(outward.mock.calls[0]![0]).toBe('https://api.anthropic.com/v1/messages');
@@ -452,10 +452,47 @@ it.each(['gemini','anthropic'])('reuses the bounded native %s history for plain 
   for(const candidate of [
     {model,input:[...full,...turns.slice(1)]}, {model,input:[system,...turns],instructions:'Duplicate'},
     {model,input:turns.slice(0,2)}, {model,input:turns.slice(1)}, {model,input:[system]},
-    {model,input:[...turns,system]}, {model,input:[{role:'user',content:[{type:'input_text',text:'not a plain string'}]}]},
+    {model,input:[...turns,system]}, {model,input:[{role:'user',content:[{type:'input_image',image_url:'fixture'}]}]},
     {model,input:turns,store:true}, {model,input:turns,previous_response_id:'existing'},
     {model,input:turns,tools:[]}, {model,input:turns,stream:true}, {model:'gemini/not:an-id',input:turns},
   ]) expect(sdkInput('responses',candidate,true)).toBeUndefined();
+});
+
+it.each(['gemini','anthropic'])('keeps ordered typed user text as native %s blocks under the same history bounds',provider=>{
+  const model=provider+'/fixture';
+  const last={role:'user',content:[{type:'input_text',text:'Last part '},{type:'input_text',text:'色彩'}]};
+  const submitted={model,input:[{...typedUser,content:parts.map(p=>({...p}))},turns[1]!,last],instructions:system.content};
+  const expected=provider==='gemini' ? {provider,model:'fixture',input:{contents:[
+    {role:'user',parts:parts.map(p=>({text:p.text}))}, {role:'model',parts:[{text:turns[1]!.content}]},
+    {role:'user',parts:last.content.map(p=>({text:p.text}))},
+  ],systemInstruction:{parts:[{text:system.content}]}}} : {provider,model:'fixture',input:[
+    {role:'user',content:parts.map(p=>({type:'text',text:p.text}))},turns[1],
+    {role:'user',content:last.content.map(p=>({type:'text',text:p.text}))},
+  ],system:system.content};
+  const projected=sdkInput('responses',submitted,true);
+  expect(projected).toEqual(expected);
+  const deepFrozen=(value:unknown):boolean=>value===null||typeof value!=='object'||
+    (Object.isFrozen(value)&&Object.values(value).every(deepFrozen));
+  expect(deepFrozen(projected)).toBe(true);
+  submitted.input[0]!.content= 'changed';
+  last.content[0]!.text='changed';
+  expect(projected).toEqual(expected);
+  const input=[{...typedUser,content:parts.map(p=>({...p,text:'界'.repeat(1365)}))}];
+  expect(sdkInput('responses',{model,input,instructions:'ok'})).toBeDefined();
+  expect(sdkInput('responses',{model,input,instructions:'bad'})).toBeUndefined();
+  const eight={...typedUser,content:Array.from({length:8},(_,i)=>({type:'input_text',text:'part '+i}))};
+  expect(sdkInput('responses',{model,input:[eight]})).toBeDefined();
+  for(const content of [[],[{type:'input_text',text:' '}],[...eight.content,parts[0]],
+    [{type:'input_text',text:'text',file_id:'fixture'}],[{type:'input_image',image_url:'fixture'}],
+    [{type:'input_file',file_id:'fixture'}],[{type:'output_text',text:'unsupported'}]])
+    expect(sdkInput('responses',{model,input:[{...typedUser,content}]})).toBeUndefined();
+  for(const body of [{model,input:[{...typedUser,role:'system'},...turns]},
+    {model,input:[turns[0],{...typedUser,role:'assistant'},turns[2]]},
+    {model,input:[system,typedUser],instructions:'Duplicate'},
+    {model,input:[typedUser],stream:true},{model,input:[typedUser],store:true}])
+    expect(sdkInput('responses',body,true)).toBeUndefined();
+  expect(sdkInput('chat',{model,messages:[typedUser]},true)).toBeUndefined();
+  expect(sdkInput('chat',{model,messages:[typedUser],stream:true},true)).toBeUndefined();
 });
 
 it('records one usage event per dialogue, not one per item, without prompt or response bodies', async () => {
