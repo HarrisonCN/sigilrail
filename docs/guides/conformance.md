@@ -89,3 +89,30 @@ run it again against the new first page. This checks discovery at that
 moment, not how the gateway would authorize an invocation later. A missing
 tool may reflect an unavailable or changed upstream, a naming change, or the
 caller's restricted scope. Do not widen a key just to make a check pass.
+
+
+For integrations that intentionally expose non-tool directories, add an exact
+catalog expectation instead of `--expect-tools-only`:
+
+```bash
+sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect editor__status --expect-catalog '{"resources":["scene://demo/overview"],"resourceTemplates":["scene://demo/asset/{id}"],"prompts":["editor__describe"]}'
+```
+
+This is a synthetic example: use the actual identifiers from your deployment.
+`resources`, `resourceTemplates` and `prompts` are optional arrays of literal,
+case-sensitive URI, URI-template and exposed prompt names respectively. Omit a
+field to leave that directory unchecked; use `[]` to require an empty directory.
+At least one field is required, with no more than 64 unique expected identifiers
+in total (512 characters per identifier). Supply only non-sensitive identifiers
+on the command line; never include private filesystem paths or secrets. The
+command does not open or resolve any URI. It checks up to 20 pages and 2,048
+entries per selected directory, sharing the existing 1 MiB response budget
+and six-second request deadline across all discovery requests.
+
+The `catalogs` result reports only `count`, `missingCount` and `unexpectedCount`
+for each selected directory; even unexpected identifiers are never printed.
+A same-size list with different identifiers is a mismatch. A directory that
+changes during pagination fails with `catalog-changed` rather than returning
+partial counts. Checks are sequential point-in-time directory observations,
+not an atomic cross-directory snapshot or a grant to retrieve content. The
+same behavior applies in stateless mode. Existing tool-only output is unchanged.

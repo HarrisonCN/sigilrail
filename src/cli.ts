@@ -2000,10 +2000,11 @@ program.command('check-mcp-tools <url>')
   .option('--expect-empty', 'Expect the caller to see no tools')
   .option('--expect-tools-only', 'Also expect empty resource, resource-template and prompt directories')
   .option('--stateless', 'Use MCP 2026-07-28 without opening a session (no version fallback)')
-  .action(async (url: string, { expect = [], expectEmpty, expectToolsOnly, stateless }:
-    { expect?: string[]; expectEmpty?: boolean; expectToolsOnly?: boolean; stateless?: boolean }) => {
+  .option('--expect-catalog <json>', 'Exact optional resources, resourceTemplates and prompts identifier arrays (read-only)')
+  .action(async (url: string, { expect = [], expectEmpty, expectToolsOnly, stateless, expectCatalog }:
+    { expect?: string[]; expectEmpty?: boolean; expectToolsOnly?: boolean; stateless?: boolean; expectCatalog?: string }) => {
     const { checkMcpToolCatalog } = await import('./mcp/catalog-check.js');
-    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty, expectToolsOnly, stateless);
+    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty, expectToolsOnly, stateless, expectCatalog);
     console.log(JSON.stringify(result));
     process.exitCode = result.status === 'match' ? 0 : result.status === 'mismatch' ? 2 : 1;
   });

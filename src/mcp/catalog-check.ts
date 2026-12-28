@@ -4,7 +4,7 @@ import { TOOL_CATALOG_CHANGED } from './tool-cursor.js';
 import { ERR_UNSUPPORTED_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO, META_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION } from './modern.js';
 
 const MAX_PAGES = 20;
-const MAX_TOOLS = 2048;
+const MAX_ENTRIES = 2048;
 const MAX_BYTES = 1024 * 1024;
 const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -12,21 +12,43 @@ const record = (value: unknown): value is Record<string, unknown> =>
 
 type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded' | 'catalog-changed' | 'unsupported-protocol';
 const OTHER_CATALOGS = [
-  { method: 'resources/list', field: 'resources', identity: 'uri' },
-  { method: 'resources/templates/list', field: 'resourceTemplates', identity: 'uriTemplate' },
-  { method: 'prompts/list', field: 'prompts', identity: 'name' },
+  { method: 'resources/list', field: 'resources', identity: 'uri', changeReason: 'resource-catalog-changed' },
+  { method: 'resources/templates/list', field: 'resourceTemplates', identity: 'uriTemplate', changeReason: 'resource-template-catalog-changed' },
+  { method: 'prompts/list', field: 'prompts', identity: 'name', changeReason: 'prompt-catalog-changed' },
 ] as const;
 type OtherCatalog = (typeof OTHER_CATALOGS)[number]['field'];
+type OtherExpectations = Partial<Record<OtherCatalog, readonly string[]>>;
+type DirectoryCounts = { count: number; missingCount: number; unexpectedCount: number };
 type Result =
-  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number; nonemptyCatalogs?: OtherCatalog[] }
+  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number; nonemptyCatalogs?: OtherCatalog[]; catalogs?: Partial<Record<OtherCatalog, DirectoryCounts>> }
   | { status: 'error'; reason: Reason };
 
 class CheckError extends Error {
   constructor(readonly reason: Reason) { super(reason); }
 }
 
+// The expectations are explicit identifiers, compared literally, never resolved as
+// URLs or printed. An omitted directory is not checked; [] requires emptiness.
+function parseOtherExpectations(json: string): OtherExpectations {
+  if (typeof json !== 'string' || json.length > 65536) throw new CheckError('invalid-input');
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { throw new CheckError('invalid-input'); }
+  if (!record(value) || !Object.keys(value).length) throw new CheckError('invalid-input');
+  const result: OtherExpectations = {};
+  let count = 0;
+  for (const [field, entries] of Object.entries(value)) {
+    const catalog = OTHER_CATALOGS.find(c => c.field === field);
+    if (!catalog || !Array.isArray(entries) || count + entries.length > 64 ||
+        entries.some(id => typeof id !== 'string' || !id.length || id.length > 512 || /[\u0000-\u001f\u007f]/.test(id)) ||
+        new Set(entries).size !== entries.length) throw new CheckError('invalid-input');
+    count += entries.length;
+    result[catalog.field] = entries;
+  }
+  return result;
+}
+
 export async function checkMcpToolCatalog(
-  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false, stateless = false,
+  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false, stateless = false, expectCatalog?: string,
 ): Promise<Result> {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(address);
   if (!match || Number(match[1]) > 65535 || !key || !/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(key) ||
@@ -35,6 +57,12 @@ export async function checkMcpToolCatalog(
     return { status: 'error', reason: 'invalid-input' };
   }
 
+  let directoryExpectations: OtherExpectations | undefined;
+  if (expectCatalog !== undefined) {
+    if (expectToolsOnly) return { status: 'error', reason: 'invalid-input' };
+    try { directoryExpectations = parseOtherExpectations(expectCatalog); }
+    catch { return { status: 'error', reason: 'invalid-input' }; }
+  }
   const signal = AbortSignal.timeout(6000);
   let remaining = MAX_BYTES;
   let session: string | undefined;
@@ -125,9 +153,11 @@ export async function checkMcpToolCatalog(
     if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id) {
       throw new CheckError('invalid-catalog');
     }
-    if (message.method === 'tools/list' && id > 2 && value.result === undefined &&
+    const changeReason = message.method === 'tools/list' ? TOOL_CATALOG_CHANGED :
+      OTHER_CATALOGS.find(c => c.method === message.method)?.changeReason;
+    if (changeReason && record(message.params) && typeof message.params.cursor === 'string' && value.result === undefined &&
         record(value.error) && value.error.code === -32602 && record(value.error.data) &&
-        value.error.data.reason === TOOL_CATALOG_CHANGED) throw new CheckError('catalog-changed');
+        value.error.data.reason === changeReason) throw new CheckError('catalog-changed');
     if (!record(value.result) || 'error' in value || (stateless && value.result.resultType !== 'complete')) {
       throw new CheckError('invalid-catalog');
     }
@@ -155,13 +185,51 @@ export async function checkMcpToolCatalog(
     return nonempty;
   }
 
+  async function compareOtherCatalogs(firstId: number, expectations: OtherExpectations): Promise<Partial<Record<OtherCatalog, DirectoryCounts>>> {
+    const counts: Partial<Record<OtherCatalog, DirectoryCounts>> = {};
+    for (const { method, field, identity } of OTHER_CATALOGS) {
+      const wanted = expectations[field];
+      if (wanted === undefined) continue;
+      const ids = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const { result: listing } = await post({ method, params: cursor === undefined ? {} : { cursor } }, firstId++);
+        const entries = listing?.[field];
+        if (!Array.isArray(entries)) throw new CheckError('invalid-catalog');
+        for (const entry of entries) {
+          if (!record(entry) || typeof entry.name !== 'string' || !entry.name.length) throw new CheckError('invalid-catalog');
+          const id = entry[identity];
+          if (typeof id !== 'string' || !id.length || ids.has(id)) throw new CheckError('invalid-catalog');
+          ids.add(id);
+          if (ids.size > MAX_ENTRIES) throw new CheckError('limit-exceeded');
+        }
+        const next = listing?.nextCursor;
+        if (next === undefined) {
+          const missingCount = wanted.filter(id => !ids.has(id)).length;
+          counts[field] = { count: ids.size, missingCount, unexpectedCount: ids.size - wanted.length + missingCount };
+          break;
+        }
+        if (typeof next !== 'string' || !next.length || next.length > 256 || cursors.has(next) || !entries.length) {
+          throw new CheckError('invalid-catalog');
+        }
+        cursors.add(next);
+        cursor = next;
+      }
+      if (!counts[field]) throw new CheckError('limit-exceeded');
+    }
+    return counts;
+  }
+
   try {
     const { result } = await post(stateless ? { method: 'server/discover', params: {} } : {
       method: 'initialize',
       params: { protocolVersion: PROTOCOL_VERSIONS[0], capabilities: {}, clientInfo: { name: 'sigilrail-tool-check', version: '1' } },
     }, 1);
     if (!record(result?.capabilities) || !record(result.capabilities.tools) ||
-        (expectToolsOnly && (!record(result.capabilities.resources) || !record(result.capabilities.prompts)))) {
+        (expectToolsOnly && (!record(result.capabilities.resources) || !record(result.capabilities.prompts))) ||
+        ((directoryExpectations?.resources !== undefined || directoryExpectations?.resourceTemplates !== undefined) && !record(result.capabilities.resources)) ||
+        (directoryExpectations?.prompts !== undefined && !record(result.capabilities.prompts))) {
       throw new CheckError('invalid-catalog');
     }
     if (stateless) {
@@ -186,15 +254,17 @@ export async function checkMcpToolCatalog(
         if (!record(tool) || typeof tool.name !== 'string' || !NAME.test(tool.name) || names.has(tool.name) ||
             !record(tool.inputSchema) || tool.inputSchema.type !== 'object') throw new CheckError('invalid-catalog');
         names.add(tool.name);
-        if (names.size > MAX_TOOLS) throw new CheckError('limit-exceeded');
+        if (names.size > MAX_ENTRIES) throw new CheckError('limit-exceeded');
       }
       const next = listing.nextCursor;
       if (next === undefined) {
         const missing = expected.filter(name => !names.has(name)).sort();
         const unexpectedCount = names.size - expected.length + missing.length;
         const nonemptyCatalogs = expectToolsOnly ? await checkOtherCatalogs(page + 3) : undefined;
-        return { status: missing.length || unexpectedCount || nonemptyCatalogs?.length ? 'mismatch' : 'match',
-          toolCount: names.size, missing, unexpectedCount, ...(nonemptyCatalogs ? { nonemptyCatalogs } : {}) };
+        const catalogs = directoryExpectations ? await compareOtherCatalogs(page + 3, directoryExpectations) : undefined;
+        const directoryMismatch = catalogs && Object.values(catalogs).some(c => c.missingCount || c.unexpectedCount);
+        return { status: missing.length || unexpectedCount || nonemptyCatalogs?.length || directoryMismatch ? 'mismatch' : 'match',
+          toolCount: names.size, missing, unexpectedCount, ...(nonemptyCatalogs ? { nonemptyCatalogs } : {}), ...(catalogs ? { catalogs } : {}) };
       }
       if (typeof next !== 'string' || next.length === 0 || next.length > 256 || cursors.has(next) || !listing.tools.length) {
         throw new CheckError('invalid-catalog');
