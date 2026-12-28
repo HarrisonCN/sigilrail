@@ -13,16 +13,18 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--anthropic-responses-dialogue'||mode==='--anthropic-responses-parts'||mode==='--anthropic-responses-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--qwen-dialogue-stream'||mode==='--zai-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--stream|--anthropic-dialogue-stream|--anthropic-responses-dialogue|--anthropic-responses-parts|--anthropic-responses-limit|--gemini-stream|--gemini-dialogue|--gemini-responses-dialogue|--gemini-responses-parts|--gemini-responses-limit|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--qwen-dialogue-stream|--zai-stream]');
+assert(entry&&!extra.length&&(mode===undefined||mode==='--anthropic-chat-limit'||mode==='--gemini-chat-limit'||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--anthropic-responses-dialogue'||mode==='--anthropic-responses-parts'||mode==='--anthropic-responses-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--qwen-dialogue-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--anthropic-chat-limit|--gemini-chat-limit|--stream|--anthropic-dialogue-stream|--anthropic-responses-dialogue|--anthropic-responses-parts|--anthropic-responses-limit|--gemini-stream|--gemini-dialogue|--gemini-responses-dialogue|--gemini-responses-parts|--gemini-responses-limit|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--qwen-dialogue-stream|--zai-stream]');
 const deepseekDialogueStream=mode==='--deepseek-dialogue-stream';
 const qwenDialogueStream=mode==='--qwen-dialogue-stream';
 const nonThinkingDialogue=deepseekDialogueStream||qwenDialogueStream;
 const dialogueStream=mode==='--gemini-dialogue-stream'||mode==='--anthropic-dialogue-stream'||nonThinkingDialogue;
 const responsesParts=mode==='--gemini-responses-parts'||mode==='--anthropic-responses-parts';
 const responsesLimit=mode==='--gemini-responses-limit'||mode==='--anthropic-responses-limit';
+const chatLimit=mode==='--anthropic-chat-limit'||mode==='--gemini-chat-limit';
+const explicitLimit=responsesLimit||chatLimit;
 const responsesDialogue=responsesParts||responsesLimit||mode==='--gemini-responses-dialogue'||mode==='--anthropic-responses-dialogue';
-const streaming=mode!==undefined&&mode!=='--gemini-dialogue'&&!responsesDialogue, gemini=mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream'||qwenDialogueStream, zai=mode==='--zai-stream';
+const streaming=mode!==undefined&&mode!=='--gemini-dialogue'&&!responsesDialogue&&!chatLimit, gemini=mode==='--gemini-chat-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream'||qwenDialogueStream, zai=mode==='--zai-stream';
 const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
 const providerModel=zai?'fixture-glm':qwen?(qwenDialogueStream?'qwen-plus':'fixture-qwen'):moonshot?'fixture-kimi':deepseek?(deepseekDialogueStream?'deepseek-flash':'fixture-deepseek'):gemini?'fixture-gemini':'fixture-claude';
 const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
@@ -139,12 +141,12 @@ try {
     const set=await write('/api/v1/ai/credentials/'+row.provider,managerKey,'PUT',{secret:keys[row.provider],expectedRevision:row.revision});
     assert.equal(set.status,200);
   }
-  const issued=await write('/api/v1/ai/keys',issuerKey,'POST',{models:allowed,rpm:6,concurrency:1,ttlSeconds:240,...(responsesLimit?{maxOutputTokens:64}:{})});
+  const issued=await write('/api/v1/ai/keys',issuerKey,'POST',{models:allowed,rpm:6,concurrency:1,ttlSeconds:240,...(explicitLimit?{maxOutputTokens:64}:{})});
   assert.equal(issued.status,201);
   const grant=await issued.json();
   assert.match(grant.apiKey,/^sk-si-[A-Za-z0-9_-]+$/);
   const client=new OpenAI({apiKey:grant.apiKey,baseURL:origin()+'/v1',fetch:nativeFetch});
-  const create=async(model,content,limit=responsesLimit?32:undefined)=>{
+  const create=async(model,content,limit=explicitLimit?32:undefined)=>{
     if(responsesDialogue){
       const target=model.startsWith(provider+'/');
       const result=await client.responses.create({model,store:false,...(limit===undefined?{}:{max_output_tokens:limit}),...(target?
@@ -155,7 +157,8 @@ try {
       return {model:result.model,choices:[{message:{content:result.output_text}}],usage:{total_tokens:result.usage.total_tokens,
         prompt_tokens_details:result.usage.input_tokens_details}};
     }
-    if(!streaming||!model.startsWith(provider+'/'))return client.chat.completions.create({model,messages:content});
+    if(!streaming||!model.startsWith(provider+'/'))return client.chat.completions.create({model,messages:content,
+      ...(chatLimit&&limit!==undefined?{[model.startsWith('openai/')?'max_completion_tokens':'max_tokens']:limit}:{})});
     const events=[];
     for await(const chunk of await client.chat.completions.create({model,messages:content,
       stream:true,stream_options:{include_usage:true}}))events.push(chunk);
@@ -166,7 +169,7 @@ try {
   };
   assert.deepEqual((await client.models.list()).data.map(row=>row.id).sort(),[...allowed].sort());
   await assert.rejects(create(withheld,messages('not authorized')),e=>e.status===404);
-  if(responsesLimit)await assert.rejects(create(allowed[0],messages('outside output limit'),65),
+  if(explicitLimit)await assert.rejects(create(allowed[0],messages('outside output limit'),65),
     e=>e.status===400&&e.code==='model_output_limit_exceeds_policy');
   assert.equal(requests.length,0);
   const anthropic=await create(allowed[0],messages('Reply briefly.'));
@@ -188,9 +191,9 @@ try {
     'stream=os.environ["SDK_STREAM"]=="1"',
     'responses_mode=os.environ["SDK_RESPONSES"]=="1"',
     'parts_mode=os.environ["SDK_RESPONSES_PARTS"]=="1"',
-    'limit_mode=os.environ["SDK_RESPONSES_LIMIT"]=="1"',
+    'limit_mode=os.environ["SDK_EXPLICIT_LIMIT"]=="1"',
     'def response_input(history):\n return [({"role":"user","type":"message","content":[{"type":"input_text","text":t} for t in (turn["content"]," 保留文本边界。")]} if turn["role"]=="user" else turn) for turn in history] if parts_mode else history',
-    'def chat(model,messages,limit=32 if limit_mode else None):\n if responses_mode:\n  from types import SimpleNamespace as N\n  r=c.responses.create(model=model,store=False,**({"max_output_tokens":limit} if limit is not None else {}),**({"input":response_input(messages[1:]),"instructions":messages[0]["content"]} if model.startswith(provider+"/") else {"input":messages[0]["content"]}))\n  assert r.object=="response" and r.status=="completed"\n  if limit is not None: assert r.max_output_tokens==limit\n  return N(model=r.model,choices=[N(message=N(content=r.output_text))],usage=r.usage)\n if not stream or not model.startswith(provider+"/"): return c.chat.completions.create(model=model,messages=messages)\n events=list(c.chat.completions.create(model=model,messages=messages,stream=True,stream_options={"include_usage":True}))\n assert any(e.choices and e.choices[0].finish_reason=="stop" for e in events)\n from types import SimpleNamespace as N\n text="".join(e.choices[0].delta.content or "" for e in events if e.choices)\n return N(model=events[0].model,choices=[N(message=N(content=text))],usage=events[-1].usage)',
+    'def chat(model,messages,limit=32 if limit_mode else None):\n if responses_mode:\n  from types import SimpleNamespace as N\n  r=c.responses.create(model=model,store=False,**({"max_output_tokens":limit} if limit is not None else {}),**({"input":response_input(messages[1:]),"instructions":messages[0]["content"]} if model.startswith(provider+"/") else {"input":messages[0]["content"]}))\n  assert r.object=="response" and r.status=="completed"\n  if limit is not None: assert r.max_output_tokens==limit\n  return N(model=r.model,choices=[N(message=N(content=r.output_text))],usage=r.usage)\n if not stream or not model.startswith(provider+"/"): return c.chat.completions.create(model=model,messages=messages,**({("max_completion_tokens" if model.startswith("openai/") else "max_tokens"):limit} if limit is not None else {}))\n events=list(c.chat.completions.create(model=model,messages=messages,stream=True,stream_options={"include_usage":True}))\n assert any(e.choices and e.choices[0].finish_reason=="stop" for e in events)\n from types import SimpleNamespace as N\n text="".join(e.choices[0].delta.content or "" for e in events if e.choices)\n return N(model=events[0].model,choices=[N(message=N(content=text))],usage=events[-1].usage)',
     'use_history=os.environ["SDK_HISTORY"]=="1"',
     'prefix=[row for i in range(7) for row in ({"role":"user","content":"界"*2800 if i==0 else f"Earlier user {i}"},{"role":"assistant","content":f"Earlier assistant {i}"})] if provider=="qwen" and use_history else []',
     'def history(system): return [{"role":"user","content":system}] if stream and not use_history else [{"role":"system","content":system},*prefix,*turns]',
@@ -203,7 +206,7 @@ try {
     'assert chat(o,[turns[0]]).choices[0].message.content=="OpenAI fixture"',
     'refusal(a,history("unknown fixture"),502,"provider_outcome_unknown")',
     'print("OpenAI Python SDK",openai.__version__)',
-  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey,SDK_STREAM:streaming?'1':'0',SDK_RESPONSES:responsesDialogue?'1':'0',SDK_RESPONSES_PARTS:responsesParts?'1':'0',SDK_RESPONSES_LIMIT:responsesLimit?'1':'0',SDK_HISTORY:dialogueStream?'1':'0',
+  ].join('\n')],{env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SDK_BASE:origin()+'/v1',SDK_KEY:grant.apiKey,SDK_STREAM:streaming?'1':'0',SDK_RESPONSES:responsesDialogue?'1':'0',SDK_RESPONSES_PARTS:responsesParts?'1':'0',SDK_EXPLICIT_LIMIT:explicitLimit?'1':'0',SDK_HISTORY:dialogueStream?'1':'0',
     SDK_MODEL:allowed[0],SDK_WITHHELD:withheld,SDK_PROVIDER:provider,SDK_OUTPUT:generatedText},
     stdio:'inherit',timeout:30000});
   await new Promise((ok,fail)=>{py.on('error',fail);py.on('exit',code=>code===0?ok():fail(Error('Python SDK failed: '+code)));});
@@ -217,12 +220,12 @@ try {
     version:undefined,body:{...(streaming&&!dialogueStream?{contents:[{role:'user',parts:[{text:system}]}]}:{
       contents:turns.map(turn=>({role:turn.role==='assistant'?'model':'user',parts:chunks(turn).map(text=>({text}))})),
       systemInstruction:{parts:[{text:system}]},
-    }),generationConfig:{maxOutputTokens:responsesLimit?32:1024,candidateCount:1}}}
+    }),generationConfig:{maxOutputTokens:explicitLimit?32:1024,candidateCount:1}}}
     :{path:'/anthropic',auth:undefined,credential:keys.anthropic,googleCredential:undefined,version:'2023-06-01',body:{
-      model:'fixture-claude',max_tokens:responsesLimit?32:1024,
+      model:'fixture-claude',max_tokens:explicitLimit?32:1024,
       ...(streaming&&!dialogueStream?{messages:messages(system)}:{messages:responsesParts?turns.map(turn=>turn.role==='user'?{role:'user',content:chunks(turn).map(text=>({type:'text',text}))}:turn):turns,system}),...(streaming?{stream:true}:{})}};
   const oo={path:'/openai',auth:'Bearer '+keys.openai,credential:undefined,googleCredential:undefined,version:undefined,body:{
-    model:'fixture-gpt',max_output_tokens:responsesLimit?32:1024,input:turns[0].content,store:false}};
+    model:'fixture-gpt',max_output_tokens:explicitLimit?32:1024,input:turns[0].content,store:false}};
   const expected=[aa('Reply briefly.'),oo,aa('unknown fixture')];
   assert.deepEqual(requests,[...expected,...expected]);
 
@@ -231,7 +234,7 @@ try {
   gateway=new Gateway(fixtureConfig);
   await gateway.start();
   const refused=await write(responsesDialogue?'/v1/responses':'/v1/chat/completions',grant.apiKey,'POST',responsesDialogue?
-    {model:allowed[0],input:responsesInput(turns),instructions:'revoked',...(responsesLimit?{max_output_tokens:32}:{})}:{model:allowed[0],messages:messages('revoked')});
+    {model:allowed[0],input:responsesInput(turns),instructions:'revoked',...(responsesLimit?{max_output_tokens:32}:{})}:{model:allowed[0],messages:messages('revoked'),...(chatLimit?{max_tokens:32}:{})});
   assert.equal(refused.status,401);
   assert.deepEqual(requests,[...expected,...expected]);
   const read=await send('/api/v1/token-usage',issuerKey);
@@ -248,7 +251,7 @@ try {
   for(const hidden of [...Object.values(keys),grant.apiKey,...[...qwenHistory,...turns].map(t=>t.content),generatedText,privateReasoning,extraPart,'Reply briefly.']){
     assert(!JSON.stringify(events).includes(hidden));
   }
-  console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(responsesLimit?'Responses request output limit':responsesParts?'Responses typed dialogue':responsesDialogue?'Responses dialogue':dialogueStream?'dialogue stream':streaming?'stream':'dialogue')+
+  console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(chatLimit?'Chat request output limit':responsesLimit?'Responses request output limit':responsesParts?'Responses typed dialogue':responsesDialogue?'Responses dialogue':dialogueStream?'dialogue stream':streaming?'stream':'dialogue')+
     '/OpenAI text), six durable observations, two null-use unknowns, no retry; scope, RPM and post-restart revocation refused.');
 } finally {
   globalThis.fetch=nativeFetch;

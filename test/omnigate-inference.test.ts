@@ -60,7 +60,7 @@ it('uses the compiled adapter once for each real Gateway request, converts the e
   expect(outward).toHaveBeenCalledTimes(3);
 });
 
-it('binds only bounded non-streaming Responses output limits to the immutable projection',()=>{
+it('binds bounded non-streaming Responses output limits to the immutable projection',()=>{
   const base={model:chat.model,input:'Hello'};
   expect(sdkInput('responses',base)).not.toHaveProperty('requestedOutputTokens');
   for(const max_output_tokens of [16,4096]) {
@@ -75,9 +75,57 @@ it('binds only bounded non-streaming Responses output limits to the immutable pr
   for(const max_output_tokens of [0,15,4097,16.5,'32',null])
     expect(sdkInput('responses',{...base,max_output_tokens})).toBeUndefined();
   expect(sdkInput('responses',{...base,max_output_tokens:16,stream:true},true)).toBeUndefined();
-  expect(sdkInput('chat',{...chat,max_tokens:16},true)).toBeUndefined();
+  expect(sdkInput('chat',{...chat,max_tokens:16,stream:true},true)).toBeUndefined();
   expect(sdkInput('chat',{...chat,max_output_tokens:16},true)).toBeUndefined();
   expect(sdkInput('responses',{...base,requestedOutputTokens:16})).toBeUndefined();
+});
+
+it('binds only one valid Chat output option to non-streaming text, without broadening completion-token semantics',()=>{
+  expect(sdkInput('chat',chat)).not.toHaveProperty('requestedOutputTokens');
+  for(const provider of ['openai','anthropic','gemini','xai','moonshot','deepseek','qwen','zai']){
+    const base={...chat,model:provider+'/fixture'};
+    for(const max_tokens of [16,4096]){
+      const submitted={...base,max_tokens};
+      const projected=sdkInput('chat',submitted,true);
+      expect(projected).toMatchObject({requestedOutputTokens:max_tokens,input:'Hello'});
+      submitted.max_tokens=32;
+      expect(projected).toMatchObject({requestedOutputTokens:max_tokens});
+      expect(Object.isFrozen(projected)).toBe(true);
+    }
+    const completed=sdkInput('chat',{...base,max_completion_tokens:32});
+    if(provider==='openai'||provider==='moonshot')expect(completed).toMatchObject({requestedOutputTokens:32});
+    else expect(completed).toBeUndefined();
+    for(const field of ['max_tokens','max_completion_tokens']){
+      for(const value of [0,15,4097,16.5,'32',null]){
+        expect(sdkInput('chat',{...base,[field]:value},true)).toBeUndefined();
+      }
+      expect(sdkInput('chat',{...base,[field]:32,stream:true},true)).toBeUndefined();
+      expect(sdkInput('responses',{model:base.model,input:'Hello',[field]:32},true)).toBeUndefined();
+    }
+    expect(sdkInput('chat',{...base,max_tokens:32,max_completion_tokens:32},true)).toBeUndefined();
+    expect(sdkInput('chat',{...base,requestedOutputTokens:32},true)).toBeUndefined();
+  }
+});
+
+it('applies the requested legacy or completion output cap to a real OpenAI-compatible Gateway request',async()=>{
+  const outward=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>Response.json({
+    object:'response',status:'completed',output,usage,
+  }));
+  const url=await start();
+  for(const field of ['max_tokens','max_completion_tokens']){
+    const high=await post(url,'/v1/chat/completions',{...chat,[field]:65});
+    expect(high.status).toBe(400);
+    expect(await high.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
+  }
+  expect(outward).not.toHaveBeenCalled();
+  for(const options of [{max_tokens:16},{max_completion_tokens:32},{}]){
+    const response=await post(url,'/v1/chat/completions',{...chat,...options});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({model:chat.model,object:'chat.completion',usage:{total_tokens:6}});
+  }
+  expect(outward.mock.calls.map(([endpoint,options])=>({endpoint,body:JSON.parse(String(options?.body))}))).toEqual(
+    [16,32,64].map(max_output_tokens=>({endpoint:'https://api.openai.com/v1/responses',
+      body:{model:'fixture-model',input:'Hello',store:false,max_output_tokens}})));
 });
 
 it('rejects unsupported parameters, unauthorized aliases, untrusted origins, and wrong identities without dispatch', async () => {

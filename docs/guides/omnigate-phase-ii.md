@@ -78,14 +78,55 @@ vendor metering: reasoning and billable-output semantics vary. In the strict
 quoted OpenAI path, the single-attempt quote and authenticated USD, cumulative
 Token and rolling-minute Token reservations still use the full deployment
 bound, not the smaller caller request. Unknown outcomes and recovery rules
-remain unchanged. Chat Completions, Responses streaming and the native
-preview do not accept this request option in this increment.
+remain unchanged. Responses streaming and the native preview do not accept
+this request option.
 
 The controlled Gateway tests exercise all eight existing adapter fields;
 separately installed official OpenAI JS and Python SDKs can be tested with
 `node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs --anthropic-responses-limit`
 or `--gemini-responses-limit` (Python SDK importable by `python3`). No live
 vendor account or billing qualification is implied.
+
+### Request-specific Chat Completions output limit
+
+For the existing non-streaming text subset of `/v1/chat/completions`, an
+authorized client can also pass integer `max_tokens` (16–4096) for any of the
+eight providers. The modern `max_completion_tokens` spelling is additionally
+accepted for OpenAI and Moonshot/Kimi aliases, where the adapter has a
+corresponding native output/completion control. Supply at most one spelling;
+both together are rejected even when equal. The modern completion spelling
+is not accepted on the other providers, where the corresponding completion
+and reasoning-token semantics are not established. See the upstream
+[OpenAI Chat reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)
+and [Kimi Chat reference](https://platform.kimi.ai/docs/api/chat).
+
+```python
+reply = client.chat.completions.create(
+    model=os.environ["SIGILRAIL_MODEL_ALIAS"],
+    messages=[{"role": "user", "content": "Give one concise answer."}],
+    max_tokens=32,
+)
+```
+
+The validated value takes the same immutable projection and final
+authorization path as the Responses option above: it must be no greater
+than either the current deployment or issued SI Key ceiling. Omitting both
+fields preserves the previous default. Above-policy values return
+`model_output_limit_exceeds_policy` before a provider attempt or reservation.
+Invalid numbers, ambiguous fields and unsupported completion spellings use
+the existing unsupported-request error. The Chat completion envelope and
+usage reporting are unchanged; the value is sent using the provider's
+existing native output parameter, not asserted as a local count, total
+input/output cap or unified vendor bill. The strict quoted Responses-only
+profile still rejects Chat, regardless of either field. All streaming
+requests and native preview calls retain their prior parameter restrictions.
+
+Controlled regression tests check native field mapping and persisted SI Key
+limits, including a lower deployment ceiling after restart. For official
+OpenAI SDK tests with isolated upstream fixtures, run the smoke script above
+with `--anthropic-chat-limit` or `--gemini-chat-limit`. Both modes test
+legacy `max_tokens` on that provider and `max_completion_tokens` on OpenAI
+through the same scoped SI Key. These tests are not live-account tests.
 
 ### Bounded dialogue for OpenAI aliases
 
