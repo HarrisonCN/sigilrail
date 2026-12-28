@@ -607,8 +607,13 @@ try {
   await remember(peer,caller);
   assert.deepEqual(await catalogIds(),[alias]);
   assert.equal((await change('pause')).status,204);
-  await page.locator('#ukTest').click();
-  await page.locator('#ukCatalogHint').filter({hasText:'Could not confirm a model for this key'}).waitFor();
+  const [pausedCatalog]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/models'),
+    page.locator('#ukTest').click(),
+  ]);
+  assert.equal(pausedCatalog.status(),401);
+  assert.deepEqual(await pausedCatalog.json(),{error:'invalid-model-api-key'});
+  await page.locator('#ukCatalogHint').filter({hasText:'The Gateway refused this SI Key.'}).waitFor();
   assert.deepEqual(await catalogIds(),[]);
   assert.deepEqual(await template(),{selected_configured_aliases:[]});
   assert.equal((await change('resume')).status,204);
@@ -870,7 +875,11 @@ try {
     page.locator('#ukTest').click(),
   ]);
   assert.equal(refused.status(),403);
-  await page.locator('#ukCatalogHint').filter({hasText:'Could not confirm a model for this key'}).waitFor();
+  assert.equal((await refused.json()).error.code,'model_access_denied');
+  await page.locator('#ukCatalogHint').filter({hasText:'The Gateway refused model catalog access.'}).waitFor();
+  await page.locator('#langBtn').click();
+  assert.match(await page.locator('#ukCatalogHint').textContent(),/网关拒绝模型目录访问/);
+  await page.locator('#langBtn').click();
   assert.equal(await coverage.textContent(),'');
   assert(await absent.isHidden());
   assert.equal(await absent.locator('li').count(),0);
@@ -881,6 +890,7 @@ try {
   assert.deepEqual(errors,[]);
   await page.locator('#ukDone').click();
   console.log('SI Key catalog comparison: same issued key, two real Gateway restarts, exact match then narrowed listing then refused catalog; browser comparison cleared, no provider call.');
+  console.log('SI Key catalog refusal diagnostics: real pause 401 and no-model-scope 403 separated; bilingual status and cleared comparison, no provider call.');
 
   // The same dashboard distinguishes an actual ambiguous dispatch from a
   // proven pre-dispatch limit, without ever contacting a live supplier.

@@ -573,3 +573,24 @@ it('keeps bounded SDK dialogue on the original SI alias, RPM, usage and revocati
   expect(outbound).toHaveBeenCalledTimes(1);
   expect(outbound.mock.calls[0]?.[1]?.headers).toMatchObject({authorization:'Bearer '+secret});
 });
+
+it('reports the normal Gateway rate limit on a persisted SI Key catalog without inference', async ()=>{
+  const outbound=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('unexpected supplier call'));
+  let base=await start();
+  const issued=await create(base);
+  expect(issued.status).toBe(201);
+  const {apiKey}=await issued.json();
+  await gateway!.stop();
+  gateway=new Gateway({host:'127.0.0.1',port:0,logLevel:'error',servers:[],auth,modelHub:hub(),
+    rateLimit:{limit:1,windowSeconds:60}});
+  await gateway.start();
+  base='http://127.0.0.1:'+gateway.address()!.port;
+  const catalog=await call(base,'/v1/models',apiKey);
+  expect(catalog.status).toBe(200);
+  expect((await catalog.json()).data.map((model:{id:string})=>model.id)).toEqual([alias,second]);
+  const limited=await call(base,'/v1/models',apiKey);
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toEqual({error:'rate-limited',status:'not-dispatched'});
+  expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+  expect(outbound).not.toHaveBeenCalled();
+});
