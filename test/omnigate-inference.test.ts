@@ -259,10 +259,11 @@ it('rejects invalid dialogue, storage, unsupported adapters and unauthorized ali
     {input:turns,instructions:'  '},{input:[{type:'other',role:'user',content:'hi'}]}]) {
     expect((await post(url,'/v1/responses',{model,...fields})).status).toBe(400);
   }
-  for (const alias of ['anthropic/fixture-private','xai/x','openai/not/valid','openai/']) {
+  for (const alias of ['xai/x','openai/not/valid','openai/']) {
     expect((await post(url,'/v1/responses',{model:alias,input:turns})).status).toBe(400);
   }
   expect((await post(url,'/v1/responses',{model:'gemini/unknown',input:turns})).status).toBe(404);
+  expect((await post(url,'/v1/responses',{model:'anthropic/fixture-private',input:turns})).status).toBe(404);
   expect((await post(url,'/api/v1/ai/inference',{provider:'openai',model:'fixture-model',input:turns})).status).toBe(400);
   expect((await post(url,'/v1/responses',{model:'openai/other',input:turns})).status).toBe(404);
   expect((await post(url,'/v1/responses',{model,input:turns},{authorization:'Bearer wrong'})).status).toBe(401);
@@ -314,14 +315,14 @@ it('takes a detached immutable snapshot before asynchronous credentials or admis
   expect(Array.isArray(request!.input) && request!.input.every(item=>Object.isFrozen(item))).toBe(true);
 });
 
-it('does not turn Responses history or instructions into Anthropic Messages; flat Chat is unchanged', async () => {
+it('refuses ambiguous or unsupported Anthropic Responses input and preserves flat Chat', async () => {
   const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'))
     .mockResolvedValueOnce(Response.json({type:'message',role:'assistant',content:[{type:'text',text:'Hi'}],stop_reason:'end_turn'}));
   const model = 'anthropic/fixture-private';
   vi.stubEnv('SIGILRAIL_PROVIDER_OMNIGATE_PRIVATE',credential);
   const url = await start({modelHub:{...hub,anthropic:{...hub.anthropic!,clientIds:['key:inference']}}});
-  expect((await post(url,'/v1/responses',{model,input:turns})).status).toBe(400);
-  expect((await post(url,'/v1/responses',{model,input:'Hi',instructions:system.content})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:[system,...turns],instructions:'Duplicate system'})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:[{role:'user',content:[{type:'input_text',text:'Hi'}]}]})).status).toBe(400);
   expect((await post(url,'/v1/chat/completions',{...chat,model})).status).toBe(200);
   expect(outward).toHaveBeenCalledTimes(1);
   expect(outward.mock.calls[0]![0]).toBe('https://api.anthropic.com/v1/messages');
@@ -357,7 +358,7 @@ it('maps only ordered, bounded string Chat turns to Anthropic Messages and keeps
     {...body,messages:[{role:'developer',content:'not accepted'},...turns]},
     {...body,stream:true}, {...body,tools:[]}, {...body,max_tokens:1000},
   ])expect((await post(url,'/v1/chat/completions',candidate)).status).toBe(400);
-  expect((await post(url,'/v1/responses',{model,input:turns})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:turns.slice(0,2)})).status).toBe(400);
   expect((await post(url,'/v1/chat/completions',{...body,model:'anthropic/missing'})).status).toBe(404);
   expect((await post(url,'/v1/chat/completions',body,{authorization:'Bearer invalid'})).status).toBe(401);
   expect(outward).not.toHaveBeenCalled();
@@ -432,8 +433,8 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
   ]);
 });
 
-it('reuses the bounded native Gemini history for plain Responses input and optional instructions', () => {
-  const model='gemini/fixture-gemini';
+it.each(['gemini','anthropic'])('reuses the bounded native %s history for plain Responses input and optional instructions', provider => {
+  const model=provider+'/fixture';
   const expected=sdkInput('chat',{model,messages:[system,...turns]});
   expect(sdkInput('responses',{model,input:turns,instructions:system.content,store:false})).toEqual(expected);
   expect(sdkInput('responses',{model,input:[system,...turns.map(turn=>({...turn,type:'message'}))]})).toEqual(expected);
