@@ -117,14 +117,16 @@ it.each(['legacy', 'stateless'] as const)('optionally verifies tools-only catalo
             return { contents: [{ uri: uri.href, text: 'Private fixture content' }] };
           });
         }
-        server.registerResource('private-template', new ResourceTemplate('scene://synthetic/{item}', { list: undefined }), {}, async uri => {
-          executions++;
-          return { contents: [{ uri: uri.href, text: 'Private fixture content' }] };
-        });
-        server.registerPrompt('private-prompt', {}, () => {
-          executions++;
-          return { messages: [] };
-        });
+        for (const id of ['one', 'two']) {
+          server.registerResource('private-template-' + id, new ResourceTemplate('scene://synthetic/' + id + '/{item}', { list: undefined }), {}, async uri => {
+            executions++;
+            return { contents: [{ uri: uri.href, text: 'Private fixture content' }] };
+          });
+          server.registerPrompt('private-prompt-' + id, {}, () => {
+            executions++;
+            return { messages: [] };
+          });
+        }
         return server;
       },
     });
@@ -180,6 +182,32 @@ it.each(['legacy', 'stateless'] as const)('optionally verifies tools-only catalo
     });
     expect(await execute(keys[2]!, url, ['--expect-empty', '--expect-tools-only'])).toEqual({
       status: 0, body: { status: 'match', toolCount: 0, missing: [], unexpectedCount: 0, nonemptyCatalogs: [] },
+    });
+    // Exact expectations compare the full paginated mixed catalog, not just
+    // its size. The synthetic resources remain unread, even on a mismatch.
+    const expected = {
+      resources: ['scene://synthetic/private-one', 'scene://synthetic/private-two'],
+      resourceTemplates: ['scene://synthetic/one/{item}', 'scene://synthetic/two/{item}'],
+      prompts: ['regular__private-prompt-one', 'regular__private-prompt-two'],
+    };
+    const exact = { count: 2, missingCount: 0, unexpectedCount: 0 };
+    expect(await execute(keys[1]!, url, ['--expect', 'regular__status', '--expect-catalog', JSON.stringify(expected)])).toEqual({
+      status: 0, body: { status: 'match', toolCount: 1, missing: [], unexpectedCount: 0,
+        catalogs: { resources: exact, resourceTemplates: exact, prompts: exact } },
+    });
+    expect(await execute(keys[1]!, url, ['--expect', 'regular__status', '--expect-catalog', JSON.stringify({
+      resources: [expected.resources[0], 'scene://synthetic/different'], resourceTemplates: [],
+    })])).toEqual({ status: 2, body: { status: 'mismatch', toolCount: 1, missing: [], unexpectedCount: 0,
+      catalogs: { resources: { count: 2, missingCount: 1, unexpectedCount: 1 },
+        resourceTemplates: { count: 2, missingCount: 0, unexpectedCount: 2 } } },
+    });
+    expect(await execute(keys[0]!, url, ['--expect', 'restricted__status', '--expect-catalog', JSON.stringify(expected)])).toEqual({
+      status: 2, body: { status: 'mismatch', toolCount: 1, missing: [], unexpectedCount: 0,
+        catalogs: Object.fromEntries(Object.keys(expected).map(field => [field, { count: 0, missingCount: 2, unexpectedCount: 0 }])) },
+    });
+    expect(await execute(keys[2]!, url, ['--expect-empty', '--expect-catalog', '{"prompts":[]}'])).toEqual({
+      status: 0, body: { status: 'match', toolCount: 0, missing: [], unexpectedCount: 0,
+        catalogs: { prompts: { count: 0, missingCount: 0, unexpectedCount: 0 } } },
     });
     expect(gateway.getMcpEndpoint()!.getSessions()).toHaveLength(0);
     expect(executions).toBe(0);
@@ -352,4 +380,69 @@ it('uses the exact modern envelope for each page and stops on a changed stateles
   expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', ['one'], false, false, true))
     .toEqual({ status: 'error', reason: 'catalog-changed' });
   expect(methods).toEqual(['server/discover', 'tools/list', 'tools/list']);
+});
+
+it('requires a bounded explicit directory selection before contacting the local Gateway', async ({ onTestFinished }) => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const address = 'http://127.0.0.1:4071/mcp';
+  for (const json of ['{', '{}', '[]', '{"other":[]}', '{"resources":"scene://fixture"}',
+    '{"prompts":["overview","overview"]}', '{"resourceTemplates":[""]}',
+    JSON.stringify({ resources: Array.from({ length: 65 }, (_, i) => `scene://fixture/${i}`) }),
+    JSON.stringify({ prompts: ['x'.repeat(513)] })]) {
+    expect(await checkMcpToolCatalog(address, 'fixture', [], true, false, false, json))
+      .toEqual({ status: 'error', reason: 'invalid-input' });
+  }
+  expect(await checkMcpToolCatalog(address, 'fixture', [], true, true, false, '{"prompts":[]}'))
+    .toEqual({ status: 'error', reason: 'invalid-input' });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['resources/list', 'resources', 'uri', 'resource-catalog-changed'],
+  ['resources/templates/list', 'resourceTemplates', 'uriTemplate', 'resource-template-catalog-changed'],
+  ['prompts/list', 'prompts', 'name', 'prompt-catalog-changed'],
+])('reports a normal changed %s continuation without retry or partial counts', async (method, field, identity, reason) => {
+  const methods: string[] = [];
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+      const rpc = JSON.parse(String(request.body));
+      methods.push(rpc.method);
+      const answer = (result: unknown) => Response.json({ jsonrpc: '2.0', id: rpc.id, result: { resultType: 'complete', ...(result as object) } });
+      if (rpc.method === 'server/discover') return answer({ supportedVersions: ['2026-07-28'], capabilities: { tools: {}, resources: {}, prompts: {} } });
+      if (rpc.method === 'tools/list') return answer({ tools: [] });
+      expect(rpc.method).toBe(method);
+      if (!rpc.params.cursor) return answer({ [field]: [{ name: 'first', [identity]: 'first' }], nextCursor: 'next-page' });
+      expect(rpc.params.cursor).toBe('next-page');
+      return Response.json({ jsonrpc: '2.0', id: rpc.id,
+        error: { code: -32602, message: 'Restart listing', data: { reason } } });
+    }));
+    expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', [], true, false, true,
+      JSON.stringify({ [field]: ['first', 'second'] }))).toEqual({ status: 'error', reason: 'catalog-changed' });
+    expect(methods).toEqual(['server/discover', 'tools/list', method, method]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it.each([20, 21])('bounds a normal paginated directory to twenty pages (%i available)', async total => {
+  const expected = Array.from({ length: total }, (_, i) => `prompt-${i}`);
+  let requests = 0;
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+      const rpc = JSON.parse(String(request.body));
+      const answer = (result: Record<string, unknown>) => Response.json({ jsonrpc: '2.0', id: rpc.id, result: { resultType: 'complete', ...result } });
+      if (rpc.method === 'server/discover') return answer({ supportedVersions: ['2026-07-28'], capabilities: { tools: {}, prompts: {} } });
+      if (rpc.method === 'tools/list') return answer({ tools: [] });
+      expect(rpc.method).toBe('prompts/list');
+      expect(rpc.params.cursor).toBe(requests === 0 ? undefined : `page-${requests}`);
+      const name = expected[requests++]!;
+      return answer({ prompts: [{ name }], ...(requests < total ? { nextCursor: `page-${requests}` } : {}) });
+    }));
+    const result = await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', [], true, false, true,
+      JSON.stringify({ prompts: expected }));
+    expect(result).toEqual(total === 20 ? { status: 'match', toolCount: 0, missing: [], unexpectedCount: 0,
+      catalogs: { prompts: { count: 20, missingCount: 0, unexpectedCount: 0 } } } : { status: 'error', reason: 'limit-exceeded' });
+    expect(requests).toBe(20);
+  } finally { vi.unstubAllGlobals(); }
 });
