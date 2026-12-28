@@ -1999,9 +1999,11 @@ program.command('check-mcp-tools <url>')
   .option('--expect <name...>', 'Expected case-sensitive tool names')
   .option('--expect-empty', 'Expect the caller to see no tools')
   .option('--expect-tools-only', 'Also expect empty resource, resource-template and prompt directories')
-  .action(async (url: string, { expect = [], expectEmpty, expectToolsOnly }: { expect?: string[]; expectEmpty?: boolean; expectToolsOnly?: boolean }) => {
+  .option('--stateless', 'Use MCP 2026-07-28 without opening a session (no version fallback)')
+  .action(async (url: string, { expect = [], expectEmpty, expectToolsOnly, stateless }:
+    { expect?: string[]; expectEmpty?: boolean; expectToolsOnly?: boolean; stateless?: boolean }) => {
     const { checkMcpToolCatalog } = await import('./mcp/catalog-check.js');
-    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty, expectToolsOnly);
+    const result = await checkMcpToolCatalog(url, process.env.SIGILRAIL_MCP_CLIENT_KEY, expect, expectEmpty, expectToolsOnly, stateless);
     console.log(JSON.stringify(result));
     process.exitCode = result.status === 'match' ? 0 : result.status === 'mismatch' ? 2 : 1;
   });

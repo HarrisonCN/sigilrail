@@ -15,7 +15,7 @@ const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const run = promisify(execFile);
 const digest = (key: string) => 'sha256:' + createHash('sha256').update(key).digest('hex');
 
-it('checks the exact paginated catalog with existing gateway scope and leaves tools untouched', async () => {
+it.each(['legacy', 'stateless'] as const)('checks the exact paginated catalog with existing gateway scope (%s) and leaves tools untouched', async mode => {
   const ordinary = randomBytes(32).toString('base64url');
   const wider = randomBytes(32).toString('base64url');
   let dispatches = 0;
@@ -42,7 +42,7 @@ it('checks the exact paginated catalog with existing gateway scope and leaves to
     let stderr: string;
     let status = 0;
     try {
-      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...args], { env, timeout: 10_000 }));
+      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...(mode === 'stateless' ? ['--stateless'] : []), ...args], { env, timeout: 10_000 }));
     } catch (error) {
       const result = error as { code?: number; stdout?: string; stderr?: string };
       if (typeof result.code !== 'number' || typeof result.stdout !== 'string') throw error;
@@ -63,7 +63,8 @@ it('checks the exact paginated catalog with existing gateway scope and leaves to
         { name: 'unity', key: digest(ordinary), scope: { servers: ['unity'], tools: ['unity/unity-cli-status'] } },
         { name: 'both', key: digest(wider), scope: { servers: ['unity', 'unreal'], tools: ['unity/unity-cli-status', 'unreal/list_toolsets'] } },
       ] },
-      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [] },
+      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [],
+        protocolVersions: [mode === 'stateless' ? '2026-07-28' : '2025-11-25'] },
       servers: [
         { id: 'unity', name: 'Unity fixture', transport: 'streamable-http', url: unity, toolsOnly: true },
         { id: 'unreal', name: 'Unreal fixture', transport: 'streamable-http', url: unreal, toolsOnly: true },
@@ -83,8 +84,11 @@ it('checks the exact paginated catalog with existing gateway scope and leaves to
     expect(extras).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 2, missing: [], unexpectedCount: 1 } });
     expect(extras.display).not.toContain(unrealName);
 
-    expect(await execute(randomBytes(32).toString('base64url'), url, ['--expect-empty']))
-      .toMatchObject({ status: 1, body: { status: 'error', reason: 'authentication-refused' } });
+    if (mode === 'legacy') {
+      expect(await execute(randomBytes(32).toString('base64url'), url, ['--expect-empty']))
+        .toMatchObject({ status: 1, body: { status: 'error', reason: 'authentication-refused' } });
+    }
+    expect(gateway.getMcpEndpoint()!.getSessions()).toHaveLength(0);
     expect(dispatches).toBe(0);
     expect(fixtures.every(fixture => fixture.seenHeaders.every(headers => headers.authorization === undefined))).toBe(true);
   } finally {
@@ -93,7 +97,7 @@ it('checks the exact paginated catalog with existing gateway scope and leaves to
   }
 }, 30_000);
 
-it('optionally verifies tools-only catalogs through the real CLI and scoped Gateway without retrieving contents', async () => {
+it.each(['legacy', 'stateless'] as const)('optionally verifies tools-only catalogs through the real CLI and scoped Gateway (%s) without retrieving contents', async mode => {
   const keys = Array.from({ length: 3 }, () => randomBytes(32).toString('base64url'));
   let executions = 0;
   let gateway: Gateway | undefined;
@@ -131,7 +135,7 @@ it('optionally verifies tools-only catalogs through the real CLI and scoped Gate
   async function execute(key: string, url: string, args: string[]) {
     let stdout: string, stderr: string, status = 0;
     try {
-      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...args],
+      ({ stdout, stderr } = await run(process.execPath, ['--import', 'tsx', cli, 'check-mcp-tools', url, ...(mode === 'stateless' ? ['--stateless'] : []), ...args],
         { env: { ...process.env, SIGILRAIL_MCP_CLIENT_KEY: key }, timeout: 10_000 }));
     } catch (error) {
       const result = error as { code?: number; stdout?: string; stderr?: string };
@@ -154,7 +158,8 @@ it('optionally verifies tools-only catalogs through the real CLI and scoped Gate
         { name: 'regular', key: digest(keys[1]!), scope: { servers: ['regular'], tools: ['regular/status'] } },
         { name: 'empty', key: digest(keys[2]!), scope: { servers: [] } },
       ] },
-      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [] },
+      mcp: { toolNaming: 'prefix', pageSize: 1, allowedOrigins: [],
+        protocolVersions: [mode === 'stateless' ? '2026-07-28' : '2025-11-25'] },
       servers: [
         { id: 'restricted', name: 'Restricted fixture', transport: 'streamable-http', url: toolsOnly, toolsOnly: true },
         { id: 'regular', name: 'Regular fixture', transport: 'streamable-http', url: regular },
@@ -176,6 +181,7 @@ it('optionally verifies tools-only catalogs through the real CLI and scoped Gate
     expect(await execute(keys[2]!, url, ['--expect-empty', '--expect-tools-only'])).toEqual({
       status: 0, body: { status: 'match', toolCount: 0, missing: [], unexpectedCount: 0, nonemptyCatalogs: [] },
     });
+    expect(gateway.getMcpEndpoint()!.getSessions()).toHaveLength(0);
     expect(executions).toBe(0);
     expect(fixtures.every(fixture => fixture.seenHeaders.every(headers => headers.authorization === undefined))).toBe(true);
   } finally {
@@ -294,4 +300,56 @@ for (const failure of ['cursor', 'oversize', 'changed'] as const) it('rejects a 
   expect(methods[0]).toBe('initialize');
   expect(methods.at(-1)).toBe('DELETE');
   expect(methods).not.toContain('tools/call');
+});
+
+it('reports an explicit stateless version refusal on a legacy-only Gateway without negotiating down', async () => {
+  const key = randomBytes(32).toString('base64url');
+  const gateway = new Gateway({ ...validateConfig({
+    version: 13, host: '127.0.0.1',
+    auth: { strategy: 'api-key', apiKeys: [{ name: 'catalog-check', key: digest(key) }] },
+    mcp: { protocolVersions: ['2025-11-25'], allowedOrigins: [] },
+    servers: [],
+  }), port: 0, logLevel: 'error' });
+  try {
+    await gateway.start();
+    const url = 'http://127.0.0.1:' + gateway.address()!.port + '/mcp';
+    expect(await checkMcpToolCatalog(url, key, [], true, false, true))
+      .toEqual({ status: 'error', reason: 'unsupported-protocol' });
+    expect(gateway.getMcpEndpoint()!.getSessions()).toHaveLength(0);
+    expect(await checkMcpToolCatalog(url, key, [], true))
+      .toEqual({ status: 'match', toolCount: 0, missing: [], unexpectedCount: 0 });
+  } finally { await gateway.stop(); }
+});
+
+it('uses the exact modern envelope for each page and stops on a changed stateless catalog', async ({ onTestFinished }) => {
+  const methods: string[] = [];
+  const version = '2026-07-28';
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+    const rpc = JSON.parse(String(request.body));
+    const headers = new Headers(request.headers);
+    methods.push(rpc.method);
+    expect(request.method).toBe('POST');
+    expect(request.redirect).toBe('error');
+    expect(headers.get('mcp-session-id')).toBeNull();
+    expect(headers.get('mcp-method')).toBe(rpc.method);
+    expect(headers.get('mcp-protocol-version')).toBe(version);
+    expect(rpc.params._meta).toEqual({
+      'io.modelcontextprotocol/protocolVersion': version,
+      'io.modelcontextprotocol/clientInfo': { name: 'sigilrail-tool-check', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    });
+    const answer = (result: unknown) => Response.json({ jsonrpc: '2.0', id: rpc.id, result });
+    if (rpc.method === 'server/discover') return answer({ resultType: 'complete',
+      supportedVersions: [version], capabilities: { tools: {} } });
+    expect(rpc.method).toBe('tools/list');
+    if (!rpc.params.cursor) return answer({ resultType: 'complete',
+      tools: [{ name: 'one', inputSchema: { type: 'object' } }], nextCursor: 'page-two' });
+    expect(rpc.params.cursor).toBe('page-two');
+    return Response.json({ jsonrpc: '2.0', id: rpc.id,
+      error: { code: -32602, message: 'Restart tools/list', data: { reason: 'tool-catalog-changed' } } });
+  }));
+  onTestFinished(() => vi.unstubAllGlobals());
+  expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp', 'fixture', ['one'], false, false, true))
+    .toEqual({ status: 'error', reason: 'catalog-changed' });
+  expect(methods).toEqual(['server/discover', 'tools/list', 'tools/list']);
 });

@@ -1,6 +1,7 @@
 /** Read-only point-in-time check of one running Sigilrail loopback MCP catalog. */
 import { PROTOCOL_VERSIONS } from './compat.js';
 import { TOOL_CATALOG_CHANGED } from './tool-cursor.js';
+import { ERR_UNSUPPORTED_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO, META_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION } from './modern.js';
 
 const MAX_PAGES = 20;
 const MAX_TOOLS = 2048;
@@ -9,7 +10,7 @@ const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded' | 'catalog-changed';
+type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded' | 'catalog-changed' | 'unsupported-protocol';
 const OTHER_CATALOGS = [
   { method: 'resources/list', field: 'resources', identity: 'uri' },
   { method: 'resources/templates/list', field: 'resourceTemplates', identity: 'uriTemplate' },
@@ -25,7 +26,7 @@ class CheckError extends Error {
 }
 
 export async function checkMcpToolCatalog(
-  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false,
+  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false, stateless = false,
 ): Promise<Result> {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(address);
   if (!match || Number(match[1]) > 65535 || !key || !/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(key) ||
@@ -37,7 +38,7 @@ export async function checkMcpToolCatalog(
   const signal = AbortSignal.timeout(6000);
   let remaining = MAX_BYTES;
   let session: string | undefined;
-  let version: string | undefined;
+  let version: string | undefined = stateless ? MODERN_PROTOCOL_VERSION : undefined;
 
   const headers = (): Record<string, string> => ({
     authorization: 'Bearer ' + key,
@@ -78,12 +79,31 @@ export async function checkMcpToolCatalog(
   }
 
   const post = async (message: Record<string, unknown>, id?: number): Promise<{ result?: Record<string, unknown> }> => {
+    const wireMessage = stateless ? { ...message, params: {
+      ...(record(message.params) ? message.params : {}), _meta: {
+        [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+        [META_CLIENT_INFO]: { name: 'sigilrail-tool-check', version: '1' },
+        [META_CLIENT_CAPABILITIES]: {},
+      },
+    } } : message;
     const res = await fetch(address, {
-      method: 'POST', headers: { ...headers(), 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), ...message }),
+      method: 'POST', headers: { ...headers(), 'content-type': 'application/json',
+        ...(stateless ? { 'mcp-method': String(message.method) } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), ...wireMessage }),
       signal, redirect: 'error',
     });
     if (res.status !== (id === undefined ? 202 : 200)) {
+      // Explicit stateless mode never falls forward to a different revision or
+      // falls back to a handshake. Only a recognized modern refusal refines
+      // the ordinary unavailable result; it is still within the byte budget.
+      if (stateless && res.status === 400) {
+        const value = await responseJson(res);
+        if (record(value) && value.jsonrpc === '2.0' && value.id === id && record(value.error) &&
+            value.error.code === ERR_UNSUPPORTED_PROTOCOL_VERSION && record(value.error.data) &&
+            value.error.data.requested === MODERN_PROTOCOL_VERSION)
+          throw new CheckError('unsupported-protocol');
+        throw new CheckError('unavailable');
+      }
       void res.body?.cancel().catch(() => undefined);
       if (res.status === 401 || res.status === 403) throw new CheckError('authentication-refused');
       if (res.status === 429) throw new CheckError('rate-limited');
@@ -96,7 +116,11 @@ export async function checkMcpToolCatalog(
     // Adopt a well-formed session even if its initialization response is malformed:
     // the finally block will attempt to close it without logging the identifier.
     const sessionId = res.headers.get('mcp-session-id') ?? undefined;
-    if (id === 1 && sessionId && /^[\x21-\x7e]{1,160}$/.test(sessionId)) session = sessionId;
+    if (stateless && sessionId !== undefined) {
+      void res.body?.cancel().catch(() => undefined);
+      throw new CheckError('invalid-catalog');
+    }
+    if (!stateless && id === 1 && sessionId && /^[\x21-\x7e]{1,160}$/.test(sessionId)) session = sessionId;
     const value = await responseJson(res);
     if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id) {
       throw new CheckError('invalid-catalog');
@@ -104,7 +128,7 @@ export async function checkMcpToolCatalog(
     if (message.method === 'tools/list' && id > 2 && value.result === undefined &&
         record(value.error) && value.error.code === -32602 && record(value.error.data) &&
         value.error.data.reason === TOOL_CATALOG_CHANGED) throw new CheckError('catalog-changed');
-    if (!record(value.result) || 'error' in value) {
+    if (!record(value.result) || 'error' in value || (stateless && value.result.resultType !== 'complete')) {
       throw new CheckError('invalid-catalog');
     }
     return { result: value.result };
@@ -132,18 +156,25 @@ export async function checkMcpToolCatalog(
   }
 
   try {
-    const { result } = await post({
+    const { result } = await post(stateless ? { method: 'server/discover', params: {} } : {
       method: 'initialize',
       params: { protocolVersion: PROTOCOL_VERSIONS[0], capabilities: {}, clientInfo: { name: 'sigilrail-tool-check', version: '1' } },
     }, 1);
-    const negotiated = result?.protocolVersion;
-    if (!session || typeof negotiated !== 'string' || !(PROTOCOL_VERSIONS as readonly string[]).includes(negotiated) ||
-        !record(result?.capabilities) || !record(result.capabilities.tools) ||
+    if (!record(result?.capabilities) || !record(result.capabilities.tools) ||
         (expectToolsOnly && (!record(result.capabilities.resources) || !record(result.capabilities.prompts)))) {
       throw new CheckError('invalid-catalog');
     }
-    version = negotiated;
-    await post({ method: 'notifications/initialized' });
+    if (stateless) {
+      if (!Array.isArray(result.supportedVersions) || !result.supportedVersions.every(v => typeof v === 'string'))
+        throw new CheckError('invalid-catalog');
+      if (!result.supportedVersions.includes(MODERN_PROTOCOL_VERSION)) throw new CheckError('unsupported-protocol');
+    } else {
+      const negotiated = result.protocolVersion;
+      if (!session || typeof negotiated !== 'string' || !(PROTOCOL_VERSIONS as readonly string[]).includes(negotiated))
+        throw new CheckError('invalid-catalog');
+      version = negotiated;
+      await post({ method: 'notifications/initialized' });
+    }
 
     const names = new Set<string>();
     const cursors = new Set<string>();
