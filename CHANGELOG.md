@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Local MCP catalog checks can optionally require empty resource, resource-template and prompt directories alongside the exact tool list, without retrieving contents.
+
 - Relay opt-in MCP prompt retrieval progress through the existing per-request SSE path, without changing authorization, cancellation or prompt routing.
 
 - Incomplete upstream MCP resource and prompt directories no longer overwrite complete lists. A stale continuation with the matching directory-change reason can restart its read-only list once.

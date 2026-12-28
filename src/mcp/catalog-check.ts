@@ -10,8 +10,14 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type Reason = 'invalid-input' | 'authentication-refused' | 'rate-limited' | 'unavailable' | 'invalid-catalog' | 'limit-exceeded' | 'catalog-changed';
+const OTHER_CATALOGS = [
+  { method: 'resources/list', field: 'resources', identity: 'uri' },
+  { method: 'resources/templates/list', field: 'resourceTemplates', identity: 'uriTemplate' },
+  { method: 'prompts/list', field: 'prompts', identity: 'name' },
+] as const;
+type OtherCatalog = (typeof OTHER_CATALOGS)[number]['field'];
 type Result =
-  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number }
+  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number; nonemptyCatalogs?: OtherCatalog[] }
   | { status: 'error'; reason: Reason };
 
 class CheckError extends Error {
@@ -19,7 +25,7 @@ class CheckError extends Error {
 }
 
 export async function checkMcpToolCatalog(
-  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false,
+  address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false,
 ): Promise<Result> {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(address);
   if (!match || Number(match[1]) > 65535 || !key || !/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(key) ||
@@ -104,6 +110,27 @@ export async function checkMcpToolCatalog(
     return { result: value.result };
   };
 
+  // The opt-in compares directory emptiness, not resource/prompt invocation
+  // authorization. Only an empty terminal page proves an empty list. A valid
+  // nonempty first page disproves emptiness, so there is no need to fetch
+  // extra pages or reveal their identifiers.
+  async function checkOtherCatalogs(firstId: number): Promise<OtherCatalog[]> {
+    const nonempty: OtherCatalog[] = [];
+    for (const [offset, { method, field, identity }] of OTHER_CATALOGS.entries()) {
+      const { result: listing } = await post({ method, params: {} }, firstId + offset);
+      const entries = listing?.[field];
+      if (!Array.isArray(entries) || entries.some(entry =>
+        !record(entry) || typeof entry.name !== 'string' || entry.name.length === 0 ||
+        typeof entry[identity] !== 'string' || entry[identity].length === 0)) throw new CheckError('invalid-catalog');
+      const next = listing?.nextCursor;
+      if (next !== undefined && (typeof next !== 'string' || next.length === 0 || next.length > 256 || !entries.length)) {
+        throw new CheckError('invalid-catalog');
+      }
+      if (entries.length) nonempty.push(field);
+    }
+    return nonempty;
+  }
+
   try {
     const { result } = await post({
       method: 'initialize',
@@ -111,7 +138,10 @@ export async function checkMcpToolCatalog(
     }, 1);
     const negotiated = result?.protocolVersion;
     if (!session || typeof negotiated !== 'string' || !(PROTOCOL_VERSIONS as readonly string[]).includes(negotiated) ||
-        !record(result?.capabilities) || !record(result.capabilities.tools)) throw new CheckError('invalid-catalog');
+        !record(result?.capabilities) || !record(result.capabilities.tools) ||
+        (expectToolsOnly && (!record(result.capabilities.resources) || !record(result.capabilities.prompts)))) {
+      throw new CheckError('invalid-catalog');
+    }
     version = negotiated;
     await post({ method: 'notifications/initialized' });
 
@@ -131,7 +161,9 @@ export async function checkMcpToolCatalog(
       if (next === undefined) {
         const missing = expected.filter(name => !names.has(name)).sort();
         const unexpectedCount = names.size - expected.length + missing.length;
-        return { status: missing.length || unexpectedCount ? 'mismatch' : 'match', toolCount: names.size, missing, unexpectedCount };
+        const nonemptyCatalogs = expectToolsOnly ? await checkOtherCatalogs(page + 3) : undefined;
+        return { status: missing.length || unexpectedCount || nonemptyCatalogs?.length ? 'mismatch' : 'match',
+          toolCount: names.size, missing, unexpectedCount, ...(nonemptyCatalogs ? { nonemptyCatalogs } : {}) };
       }
       if (typeof next !== 'string' || next.length === 0 || next.length > 256 || cursors.has(next) || !listing.tools.length) {
         throw new CheckError('invalid-catalog');

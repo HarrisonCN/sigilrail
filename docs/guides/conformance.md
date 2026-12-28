@@ -44,8 +44,24 @@ local secret mechanism. Do not pass keys as CLI arguments.
 sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect unity__unity-cli-status unreal__list_toolsets
 ```
 
-Use `--expect-empty` instead to require no exposed tools. The command accepts
-only an explicit `http://127.0.0.1:<port>/mcp` and follows no redirects. It
+Use `--expect-empty` instead to require no exposed tools. For a profile intended
+to expose only tools, add `--expect-tools-only` to either expectation so the
+same authenticated session also checks resource, resource-template and prompt
+directory emptiness.
+
+```bash
+sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect unity__unity-cli-status unreal__list_toolsets --expect-tools-only
+```
+
+With this flag, JSON adds `nonemptyCatalogs` (an empty array on a successful
+tools-only check). One valid nonempty page suffices to report a mismatch; an
+empty page with a continuation, a missing capability, or a malformed response
+cannot prove emptiness.
+No non-tool identifiers or contents are printed. The check is point-in-time
+discovery of those directories, not a proof of later resource read or prompt
+invocation authorization.
+
+The command accepts only an explicit `http://127.0.0.1:<port>/mcp` and follows no redirects. It
 creates one [Streamable HTTP session](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management),
 reads the bounded, paginated [tool catalog](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools),
 and attempts to close that session. It does not call tools, read resources or
