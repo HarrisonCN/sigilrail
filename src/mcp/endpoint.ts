@@ -9,8 +9,8 @@
  *    `notifications/resources/updated`, `notifications/message`).
  *  - `DELETE <path>`: ends the session.
  *
- * A `tools/call`, `resources/read` or `prompts/get` carrying `_meta.progressToken` from a client that accepts
- * `text/event-stream` is answered as an SSE stream as soon as the upstream
+ * A `tools/call`, `resources/read`, `prompts/get` or `completion/complete` carrying `_meta.progressToken`
+ * from a client that accepts `text/event-stream` is answered as an SSE stream as soon as the upstream
  * server reports progress: `notifications/progress` events, then the result.
  * `logging/setLevel`, `completion/complete` and `resources/subscribe` /
  * `unsubscribe` are routed to the owning upstream servers.
@@ -1192,7 +1192,7 @@ export class McpEndpoint {
       case 'logging/setLevel':
         return this.setLogLevel(session, msg);
       case 'completion/complete':
-        return this.complete(session, msg, signal);
+        return this.complete(session, msg, signal, stream);
       case 'resources/subscribe':
         return this.subscribe(session, msg);
       case 'resources/unsubscribe':
@@ -1557,7 +1557,7 @@ export class McpEndpoint {
 
   // ─── Completion ─────────────────────────────────────────────────────────────
 
-  private async complete(session: DownstreamSession, msg: JsonRpcMessage, signal: AbortSignal): Promise<JsonRpcMessage> {
+  private async complete(session: DownstreamSession, msg: JsonRpcMessage, signal: AbortSignal, stream?: ReplyStream): Promise<JsonRpcMessage> {
     const id = msg.id as JsonRpcId;
     const params = isObject(msg.params) ? msg.params : {};
     const ref = isObject(params.ref) ? params.ref : undefined;
@@ -1592,7 +1592,9 @@ export class McpEndpoint {
     const upstreamParams: Record<string, unknown> = { ref: upstreamRef, argument };
     if (isObject(params.context)) upstreamParams.context = params.context;
     const server = this.deps.registry.getServer(serverId);
-    const r = await this.deps.proxy.request(serverId, 'completion/complete', upstreamParams, server?.timeout, { signal });
+    const r = await this.deps.proxy.request(serverId, 'completion/complete', upstreamParams, server?.timeout, {
+      signal, onProgress: progressReply(params, stream, signal),
+    });
     if (r.success) return { jsonrpc: '2.0', id, result: r.result ?? empty };
     if (r.error?.code === ERR_CANCELLED) return rpcError(id, { code: ERR_CANCELLED, message: 'Request cancelled' });
     return rpcError(id, r.error ?? { code: JSONRPC_INTERNAL_ERROR, message: 'Unknown error' });
