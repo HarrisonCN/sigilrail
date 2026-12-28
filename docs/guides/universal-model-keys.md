@@ -420,10 +420,14 @@ While the one-time key is visible, the Export Center uses **that key’s** issue
 aliases, not edits to the next grant. Choose **Use this loopback Gateway** and
 then **Test model catalog**. Select a Model ID from the key’s latest successful
 `GET /v1/models` response and use **Copy Model ID** or the JSON/YAML template.
+The successful catalog test compares the exact issued aliases with the
+returned list. If permissions have narrowed, the panel lists the missing
+issued aliases separately and offers only returned aliases for export and test
+requests. If the gateway refuses the catalog entirely, no model is confirmed.
 This snapshot is not a live authorization. A failed test, refresh after testing
-or Base URL edit discards the tested list. Clear the secret to return the
-templates to the draft selection. Neither the test nor copying an ID calls a
-provider.
+or Base URL edit discards both the tested list and its comparison. Clear the
+secret to return the templates to the draft selection. Neither the test nor
+copying an ID calls a provider.
 
 ### Authorization and storage
 

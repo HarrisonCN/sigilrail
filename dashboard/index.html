@@ -813,6 +813,8 @@ tbody tr:hover { background: var(--surface-2); }
         <button id="ukDone" class="btn ghost" type="button" data-i18n="ukDone">Clear secret</button></div>
       <p class="muted" id="ukCatalogHint" data-i18n="ukCatalogHint">To copy a Model ID, choose this loopback Gateway in Export Center, then test the catalog. This does not run inference.</p>
       <div id="ukCatalog" class="mh-form" hidden>
+        <p id="ukCatalogCoverage" class="muted" role="status" aria-live="polite"></p>
+        <ul id="ukCatalogMissing" class="md-list mono" aria-labelledby="ukCatalogCoverage" hidden></ul>
         <label><span data-i18n="ukModelId">Model ID from this key’s last catalog test</span><select id="ukModelId" class="input mono"></select></label>
         <div class="row"><button id="ukCopyModel" class="btn sm" type="button" data-i18n="ukCopyModel">Copy Model ID</button>
           <button id="ukCall" class="btn sm" type="button" data-i18n="ukCall" aria-describedby="ukCallRisk" disabled>Send test request</button></div>
@@ -1514,6 +1516,8 @@ const I18N = {
     ukCopyWarn: "Copy this secret to the system clipboard? Treat it like a password.",
     ukCopied: "Copied to clipboard.",
     ukTested: "Key authenticated successfully. No provider request was made.",
+    ukCatalogFull: "All issued aliases are in this Gateway catalog snapshot. Provider access has not been verified.",
+    ukCatalogNarrowed: "The following issued aliases are missing from the current Gateway catalog. Only returned aliases can be exported or tested here. Review deployment permissions if needed.",
     ukBadBase: "Enter the exact Base URL of this loopback Gateway ending in /v1.",
     ukMetadata: "{n} attempts in this process · expires {at}",
     ukLast: "Last dispatch: {at}",
@@ -1872,6 +1876,8 @@ const I18N = {
     ukCopyWarn: "将完整密钥复制到系统剪贴板？请像密码一样保管。",
     ukCopied: "已复制到剪贴板。",
     ukTested: "密钥认证成功，未向供应商发起调用。",
+    ukCatalogFull: "本次网关目录快照包含全部已签发别名，尚未验证供应商账户权限。",
+    ukCatalogNarrowed: "当前网关目录缺少以下已签发别名。此处只能导出或测试已返回的别名，必要时请核对部署授权。",
     ukBadBase: "填写当前本机网关的准确 Base URL，路径必须以 /v1 结尾。",
     ukMetadata: "本进程已发起 {n} 次 · 有效期至 {at}",
     ukLast: "最近一次派发：{at}",
@@ -4322,6 +4328,20 @@ function ukStatus(message) {
   $('#ukCatalogHint').dataset.i18n = inline;
   $('#ukCatalogHint').textContent = t(inline);
 }
+function ukRenderCatalogCoverage(grant, ids) {
+  const absent = grant.filter(alias=>!ids.includes(alias));
+  const note = $('#ukCatalogCoverage'), list = $('#ukCatalogMissing');
+  const message = absent.length ? 'ukCatalogNarrowed' : 'ukCatalogFull';
+  note.dataset.i18n = message;
+  note.textContent = t(message);
+  list.replaceChildren(...absent.map(alias=>{
+    const row = document.createElement('li');
+    row.textContent = alias;
+    row.style.overflowWrap = 'anywhere';
+    return row;
+  }));
+  list.hidden = absent.length===0;
+}
 // The issue object is a one-view identity, not a second copy of the bearer.
 function ukForgetCatalog() {
   if (uk.issued) {
@@ -4329,6 +4349,11 @@ function ukForgetCatalog() {
     uk.issued.request = null;
     if (uk.issued.catalog) uk.issued.catalog = [];
   }
+  const coverage = $('#ukCatalogCoverage');
+  coverage.textContent = '';
+  delete coverage.dataset.i18n;
+  $('#ukCatalogMissing').replaceChildren();
+  $('#ukCatalogMissing').hidden = true;
   $('#ukModelId').replaceChildren();
   $('#ukCatalog').hidden = true;
   $('#ukCatalogHint').hidden = false;
@@ -4787,6 +4812,7 @@ $('#ukTest').addEventListener('click',async()=>{
     });
     if (new Set(ids).size!==ids.length) throw Error();
     issued.catalog = ids;
+    ukRenderCatalogCoverage(issued.grant,ids);
     $('#ukModelId').replaceChildren(...ids.map(id=>new Option(id,id)));
     $('#ukCatalogHint').hidden = true;
     $('#ukCatalog').hidden = false;

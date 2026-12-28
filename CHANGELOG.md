@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- In the one-time SI Key Dashboard catalog test, distinguish an exact match from a narrowed catalog and show missing issued aliases. Only confirmed aliases can be exported or tested; a failed check clears the comparison.
+
 - Relay opt-in MCP completion progress for prompt and resource-template arguments through the existing per-request SSE path, without changing completion routing or cancellation.
 
 - MCP sessions track the observed concrete resource and resource-template lists separately. Reading one list no longer causes redundant resource-directory refresh notifications or marks the other list as observed.
