@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
 import {
   ResourceListChangedNotificationSchema,
   PromptListChangedNotificationSchema,
@@ -272,6 +273,121 @@ describe('resources & prompts on /mcp', () => {
     expect(reads).toHaveLength(4);
     expect(reads[3]).toMatchObject({ uri: preview, token: expect.stringMatching(/^mcp-gateway-/) });
     expect(reads[3]?.token).not.toBe('layout-progress');
+  });
+
+  it('reports opt-in progress for authorized prompts and cancels without replay', async () => {
+    const calls: Array<{ name: string; subject: string; token?: string | number }> = [];
+    const cancelled = Promise.withResolvers<void>();
+    const subject = '合成场景 · Layout 🎨';
+    const messages = [{ role: 'user', content: { type: 'text', text: subject } }];
+    const remote = await startStreamableHttpServer({
+      buildServer: () => {
+        const fixture = new McpServer({ name: 'prompt-fixture', version: '1' });
+        for (const name of ['preview', 'slow'] as const) {
+          fixture.registerPrompt(name, { description: 'Read-only synthetic layout prompt', argsSchema: { subject: z.string() } },
+            async (args, extra) => {
+              const progressToken = extra._meta?.progressToken;
+              calls.push({ name, subject: args.subject, token: progressToken });
+              const end = Promise.withResolvers<void>();
+              if (name === 'slow') extra.signal.addEventListener('abort', () => {
+                cancelled.resolve();
+                end.resolve();
+              }, { once: true });
+              if (progressToken !== undefined) {
+                await extra.sendNotification({ method: 'notifications/progress', params: {
+                  progressToken, progress: 0.25, total: 1, message: name,
+                } });
+              }
+              if (name === 'slow') await end.promise;
+              return { messages: [{ role: 'user', content: { type: 'text', text: args.subject } }] };
+            });
+        }
+        return fixture;
+      },
+    });
+    remotes.push(remote);
+    gw = new Gateway({
+      port: 0, host: '127.0.0.1', logLevel: 'error',
+      monitor: { requestLog: false }, mcp: { toolNaming: 'prefix' },
+      auth: { strategy: 'api-key', apiKeys: [
+        { key: 'prompt-reader', servers: ['editor'] },
+        { key: 'other-prompt-reader', servers: [] },
+      ] },
+      servers: [{ id: 'editor', name: 'Editor fixture', transport: 'streamable-http', url: remote.url, timeout: 5000 }],
+    });
+    await gw.start();
+    const url = `http://127.0.0.1:${gw.address()!.port}`;
+    const reader = await sdk(url, 'prompt-reader');
+    const other = await sdk(url, 'other-prompt-reader');
+    expect((await reader.listPrompts()).prompts.map(p => p.name)).toEqual(['editor__preview', 'editor__slow']);
+    expect((await other.listPrompts()).prompts).toEqual([]);
+
+    const request = { name: 'editor__preview', arguments: { subject } };
+    const updates: Array<{ progress: number; total?: number; message?: string }> = [];
+    await expect(reader.getPrompt(request, { onprogress: p => { updates.push(p); } }))
+      .resolves.toMatchObject({ messages });
+    expect(updates).toEqual([{ progress: 0.25, total: 1, message: 'preview' }]);
+    expect(calls).toEqual([{ name: 'preview', subject, token: expect.stringMatching(/^mcp-gateway-/) }]);
+
+    let deniedUpdates = 0;
+    await expect(other.getPrompt(request, { onprogress: () => { deniedUpdates++; } }))
+      .rejects.toThrow(/Unknown prompt/);
+    expect(deniedUpdates).toBe(0);
+    expect(calls).toHaveLength(1);
+    await expect(reader.getPrompt(request)).resolves.toMatchObject({ messages });
+    expect(calls[1]).toEqual({ name: 'preview', subject, token: undefined });
+
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const pending = reader.getPrompt({ name: 'editor__slow', arguments: { subject } }, {
+      signal: controller.signal, onprogress: () => { started.resolve(); },
+    });
+    try {
+      await Promise.race([started.promise, pending]);
+      expect(calls[2]).toMatchObject({ name: 'slow', subject, token: expect.stringMatching(/^mcp-gateway-/) });
+      expect(calls[2]?.token).not.toBe(calls[0]?.token);
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+      const observed = await Promise.race([
+        cancelled.promise.then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1500).unref()),
+      ]);
+      expect(observed).toBe(true);
+      await reader.ping();
+      expect(calls).toHaveLength(3);
+    } finally { controller.abort(); }
+
+    // The modern stateless envelope keeps the caller's progress token, never
+    // the proxy-internal upstream token; a progress request opens only its
+    // own response stream.
+    const version = '2026-07-28';
+    const modern = await fetch(url + '/mcp', {
+      method: 'POST',
+      headers: {
+        ...H, authorization: 'Bearer prompt-reader', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': version, 'mcp-method': 'prompts/get', 'mcp-name': request.name,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'prompts/get', id: 32, params: { ...request, _meta: {
+        'io.modelcontextprotocol/protocolVersion': version,
+        'io.modelcontextprotocol/clientInfo': { name: 'prompt-progress-check', version: '1' },
+        'io.modelcontextprotocol/clientCapabilities': {},
+        progressToken: 42,
+      } } }),
+    });
+    expect(modern.status).toBe(200);
+    expect(modern.headers.get('content-type')).toContain('text/event-stream');
+    expect(modern.headers.get('mcp-session-id')).toBeNull();
+    const packets = (await modern.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(packets).toEqual([
+      { jsonrpc: '2.0', method: 'notifications/progress', params: {
+        progressToken: 42, progress: 0.25, total: 1, message: 'preview',
+      } },
+      expect.objectContaining({ id: 32, result: expect.objectContaining({ resultType: 'complete', messages }) }),
+    ]);
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).toMatchObject({ name: 'preview', subject, token: expect.stringMatching(/^mcp-gateway-/) });
+    expect(calls[3]?.token).not.toBe(42);
+    expect(calls[3]?.token).not.toBe(calls[0]?.token);
   });
 
   it('sends resources / prompts list_changed when an upstream changes', async () => {

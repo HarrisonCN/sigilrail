@@ -9,7 +9,7 @@
  *    `notifications/resources/updated`, `notifications/message`).
  *  - `DELETE <path>`: ends the session.
  *
- * A `tools/call` or `resources/read` carrying `_meta.progressToken` from a client that accepts
+ * A `tools/call`, `resources/read` or `prompts/get` carrying `_meta.progressToken` from a client that accepts
  * `text/event-stream` is answered as an SSE stream as soon as the upstream
  * server reports progress: `notifications/progress` events, then the result.
  * `logging/setLevel`, `completion/complete` and `resources/subscribe` /
@@ -1226,7 +1226,7 @@ export class McpEndpoint {
         ) };
       }
       case 'prompts/get':
-        return this.getPrompt(session, req, res, msg, signal, single);
+        return this.getPrompt(session, req, res, msg, signal, single, stream);
       default:
         return rpcError(id, { code: JSONRPC_METHOD_NOT_FOUND, message: `Method not found: ${String(msg.method)}` });
     }
@@ -1340,6 +1340,7 @@ export class McpEndpoint {
     msg: JsonRpcMessage,
     signal: AbortSignal,
     single: boolean,
+    stream?: ReplyStream,
   ): Promise<JsonRpcMessage> | JsonRpcMessage {
     const params = isObject(msg.params) ? msg.params : {};
     const name = params.name;
@@ -1354,6 +1355,7 @@ export class McpEndpoint {
     if (!prompt) return rpcError(msg.id, { code: JSONRPC_INVALID_PARAMS, message: `Unknown prompt: ${name}` });
     return this.forward(
       req, res, msg, prompt.serverId, 'prompts/get', { name: prompt.name, arguments: args }, 'prompt', prompt.name, signal, single,
+      progressReply(params, stream, signal),
     );
   }
 

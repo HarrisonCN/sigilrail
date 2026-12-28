@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Relay opt-in MCP prompt retrieval progress through the existing per-request SSE path, without changing authorization, cancellation or prompt routing.
+
 - Incomplete upstream MCP resource and prompt directories no longer overwrite complete lists. A stale continuation with the matching directory-change reason can restart its read-only list once.
 
 - Coalesce resource and prompt catalog refreshes for a connected MCP server, so a burst of change notifications does not publish an intermediate directory after a newer change.
