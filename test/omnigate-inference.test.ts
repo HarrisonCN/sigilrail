@@ -60,6 +60,26 @@ it('uses the compiled adapter once for each real Gateway request, converts the e
   expect(outward).toHaveBeenCalledTimes(3);
 });
 
+it('binds only bounded non-streaming Responses output limits to the immutable projection',()=>{
+  const base={model:chat.model,input:'Hello'};
+  expect(sdkInput('responses',base)).not.toHaveProperty('requestedOutputTokens');
+  for(const max_output_tokens of [16,4096]) {
+    const submitted={...base,max_output_tokens};
+    const projected=sdkInput('responses',submitted,true);
+    expect(projected).toMatchObject({requestedOutputTokens:max_output_tokens,input:'Hello'});
+    submitted.max_output_tokens=4095;
+    expect(projected?.input).toBe('Hello');
+    expect(projected).toMatchObject({requestedOutputTokens:max_output_tokens});
+    expect(Object.isFrozen(projected)).toBe(true);
+  }
+  for(const max_output_tokens of [0,15,4097,16.5,'32',null])
+    expect(sdkInput('responses',{...base,max_output_tokens})).toBeUndefined();
+  expect(sdkInput('responses',{...base,max_output_tokens:16,stream:true},true)).toBeUndefined();
+  expect(sdkInput('chat',{...chat,max_tokens:16},true)).toBeUndefined();
+  expect(sdkInput('chat',{...chat,max_output_tokens:16},true)).toBeUndefined();
+  expect(sdkInput('responses',{...base,requestedOutputTokens:16})).toBeUndefined();
+});
+
 it('rejects unsupported parameters, unauthorized aliases, untrusted origins, and wrong identities without dispatch', async () => {
   const outward = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('not expected'));
   const url = await start();

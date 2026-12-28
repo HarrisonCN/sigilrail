@@ -164,6 +164,17 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     }]);
   });
 
+  it('permits a smaller explicit output request only under the unchanged deployment quote',async()=>{
+    const now=Date.now();
+    const {key}=await boot(price(now-1000,now+60_000));
+    const smaller=await call('/v1/responses',key,{...text,max_output_tokens:16});
+    expect(smaller.status).toBe(200);
+    expect(await smaller.json()).toMatchObject({max_output_tokens:16,usage:{total_tokens:6}});
+    expect(outbound).toEqual([{model:target,input:text.input,max_output_tokens:16,store:false,
+      service_tier:'default',truncation:'disabled',tools:[]}]);
+    expect(await (await checkQuote(owner)).json()).toMatchObject({attempt:'within-attempt-cap'});
+  });
+
   it('refuses another dispatch after observing time move backwards', async()=>{
     const now = Date.now();
     const {key} = await boot(price(now-1000,now+60_000));
@@ -188,6 +199,9 @@ describe.skipIf(process.platform === 'win32')('opt-in per-attempt quote at the r
     const blocked = await call('/v1/responses',key,text);
     expect(blocked.status).toBe(status);
     expect(await blocked.json()).toMatchObject({error:{code}});
+    const smaller=await call('/v1/responses',key,{...text,max_output_tokens:16});
+    expect(smaller.status).toBe(status);
+    expect(await smaller.json()).toMatchObject({error:{code}});
     expect(outbound).toEqual([]);
   });
 });

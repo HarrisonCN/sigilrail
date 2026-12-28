@@ -195,6 +195,34 @@ describe.skipIf(process.platform === 'win32')('opt-in deployment lifetime holds 
     expect(upstreams).toBe(1);
   });
 
+  it('holds the full deployment amount and token upper bound for a smaller explicit output request',async()=>{
+    await prepare({observer:true,tokens:oneTokenUpper,minute:oneTokenUpper});await start();
+    const key=await mint();
+    const request={model:alias,input:'fixture only',max_output_tokens:16};
+    await check(await call('/v1/responses',key,{...request,max_output_tokens:33}),400,'model_output_limit_exceeds_policy');
+    expect(upstreams).toBe(0);
+    const first=await call('/v1/responses',key,request);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({max_output_tokens:16});
+    expect(upstreams).toBe(1);
+    const current=await inspectBudget(observer);
+    expect(current.status).toBe(200);
+    expect(await current.json()).toEqual({...expectedView(1),rollingMinuteTokens:{maximum:oneTokenUpper,
+      reservedUpperBound:oneTokenUpper,remaining:0}});
+    await stop();await start();
+    await check(await call('/v1/responses',await mint(),request),402,'model_lifetime_hold_exhausted');
+    expect(upstreams).toBe(1);
+  });
+
+  it.each([{tokens:oneTokenUpper-1,status:402,code:'model_lifetime_token_hold_exhausted'},
+    {minute:oneTokenUpper-1,status:429,code:'model_token_minute_hold_exhausted'}])(
+    'does not lower conservative token admission for a smaller request ($code)',async ({tokens,minute,status,code})=>{
+      await prepare({cap:'4',...(tokens===undefined?{}:{tokens}),...(minute===undefined?{}:{minute})});await start();
+      const key=await mint();
+      await check(await call('/v1/responses',key,{model:alias,input:'fixture only',max_output_tokens:16}),status,code);
+      expect(upstreams).toBe(0);
+    });
+
   it('does not spend a strict lifetime hold while the SI Key restart window is closed',async()=>{
     let ticks=10_000;
     vi.spyOn(performance,'now').mockImplementation(()=>ticks);

@@ -76,7 +76,7 @@ describe('expanded Model Hub native HTTP contracts', () => {
       return realFetch(fixture+new URL(c.endpoint).pathname, options);
     });
     const parsedHub = validateConfig({version:13,host:'127.0.0.1',port:3000,servers:[],auth,
-      modelHub:{[c.id]:{apiKeyEnv:ref,clientIds:['key:runner'],models:[model],maxOutputTokens:144}}}).modelHub;
+      modelHub:{openaiCompatibleCatalog:true,openaiCompatibleInference:true,[c.id]:{apiKeyEnv:ref,clientIds:['key:runner'],models:[model],maxOutputTokens:144}}}).modelHub;
     gateway = new Gateway({host:'127.0.0.1',port:0,servers:[],auth,modelHub:parsedHub,logLevel:'error'});
     await gateway.start();
     const url = 'http://127.0.0.1:' + gateway.address()!.port + '/api/v1/ai';
@@ -95,6 +95,19 @@ describe('expanded Model Hub native HTTP contracts', () => {
       body:c.id==='xai' ? {model,input:requested.input,max_output_tokens:144,store:false}
         : {model,messages:[{role:'user',content:requested.input}],[c.limit]:144,stream:false} }]);
 
+    const sdk=(max_output_tokens:number)=>realFetch(new URL('/v1/responses',url),{
+      method:'POST',headers,body:JSON.stringify({model:c.id+'/'+model,input:requested.input,max_output_tokens})});
+    const tooHigh=await sdk(145);
+    expect(tooHigh.status).toBe(400);
+    expect(await tooHigh.json()).toMatchObject({error:{code:'model_output_limit_exceeds_policy'}});
+    expect(seen).toHaveLength(1);
+    const lower=await sdk(32);
+    expect(lower.status).toBe(200);
+    expect(await lower.json()).toMatchObject({model:c.id+'/'+model,max_output_tokens:32,usage:{total_tokens:24}});
+    expect(seen[1]).toEqual({url:new URL(c.endpoint).pathname,token:'Bearer '+secret,
+      body:c.id==='xai'?{model,input:requested.input,max_output_tokens:32,store:false}
+        :{model,messages:[{role:'user',content:requested.input}],[c.limit]:32,stream:false}});
+
     if (c.id === 'xai') envelope={...response,status:'incomplete',output:[]};
     else if (c.id === 'zai') envelope={...response,choices:[{index:0,finish_reason:'sensitive'}]};
     else envelope={...response,choices:[{index:0,finish_reason:c.id==='deepseek'?'insufficient_system_resource':'length',
@@ -104,7 +117,7 @@ describe('expanded Model Hub native HTTP contracts', () => {
 
     redirect=true;
     expect(await (await call()).json()).toMatchObject({status:'unknown',error:'provider-outcome-unknown'});
-    expect(seen).toHaveLength(3);
-    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(seen).toHaveLength(4);
+    expect(dispatch).toHaveBeenCalledTimes(4);
   });
 });

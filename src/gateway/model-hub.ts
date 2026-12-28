@@ -796,7 +796,15 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     const grant = delegated.get(req);
     const deploymentOutputTokens = current.maxOutputTokens ?? MODEL_HUB_DEFAULT_OUTPUT_TOKENS;
     // A grant can reduce the requested output ceiling, never raise deployment policy.
-    const maxOutputTokens = effectiveTextOutputTokens(deploymentOutputTokens, grant?.maxOutputTokens);
+    const authorizedOutputTokens = effectiveTextOutputTokens(deploymentOutputTokens, grant?.maxOutputTokens);
+    // Only the frozen non-streaming Responses projection can carry this option.
+    // Refuse rather than silently raising or ignoring the caller's requested limit.
+    const requestedOutputTokens = sdk==='responses' && !streaming && 'requestedOutputTokens' in request
+      ? request.requestedOutputTokens : undefined;
+    if (requestedOutputTokens!==undefined && requestedOutputTokens>authorizedOutputTokens) {
+      return sdkHandlers!.sdkError(res,400,'model_output_limit_exceeds_policy','Requested output limit exceeds the current authorized maximum');
+    }
+    const maxOutputTokens = requestedOutputTokens ?? authorizedOutputTokens;
     const terms = config?.openaiTextAttemptQuote;
     if (terms) {
       // The opt-in covers this Hub, not just one route callers could bypass.
@@ -833,7 +841,7 @@ export function createModelHubRouter(ctx: ModelHubContext, sdkCatalog?: Router,
     if (terms?.lifetimeReservation) {
       const expected = ctx.config(), generation = ctx.generation();
       const decision = grant && current.apiKeyEnv && ctx.lifetimeBudget?.reserveDispatch({
-        // Keep the existing conservative USD and token reservations independent of a key's output ceiling.
+        // Keep the existing conservative USD and token reservations independent of key and request output ceilings.
         id:attemptId,revision:'g'+generation+'.'+grant.id,terms,maxOutputTokens:deploymentOutputTokens,providerSecret:secret,
         grantExpiresAt:grant.expiresAt,
         authorized:()=>!res.destroyed && ctx.active() && ctx.config()===expected && ctx.generation()===generation &&
