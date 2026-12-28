@@ -821,6 +821,67 @@ try {
   assert.equal(outboundAttempts,priorAttempts);
   assert.deepEqual(await models(),[alias]);
   console.log('SI Key preparation: caller denied, deliberate exact-model issue, late read discarded, removed alias not replaced after restart; no extra inference.');
+
+  // Continue using a single displayed secret as the real local deployment
+  // narrows its model grants across restarts. This is a catalog-only check,
+  // not a call to the provider or a change to the previously issued key.
+  const secondAlias='gemini/extra-allowed';
+  const catalogBefore=outboundAttempts;
+  await grants.selectOption([alias,secondAlias]);
+  await page.locator('#ukName').fill('Catalog comparison fixture');
+  await page.locator('#ukUseLocalBase').click();
+  await page.locator('#ukCreate').click();
+  await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukModels:enabled').waitFor();
+  const fullGrant=await page.locator('#ukSecret').inputValue();
+  const coverage=page.locator('#ukCatalogCoverage');
+  const absent=page.locator('#ukCatalogMissing');
+  await page.locator('#ukTest').click();
+  await coverage.filter({hasText:'All issued aliases are in this Gateway catalog snapshot. Provider access has not been verified.'}).waitFor();
+  assert.deepEqual(await catalogIds(),[alias,secondAlias]);
+  assert(await absent.isHidden());
+
+  const restartCatalog=async models=>{
+    await gateway.stop();
+    gateway=new Gateway({...config,port,modelHub:{...modelHub,gemini:{...modelHub.gemini,models}}});
+    await gateway.start();
+  };
+  await restartCatalog(['gemini-fixture']);
+  assert.equal(await page.locator('#ukSecret').inputValue(),fullGrant);
+  const [narrowed]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/models'),
+    page.locator('#ukTest').click(),
+  ]);
+  assert.equal(narrowed.status(),200);
+  assert.deepEqual((await narrowed.json()).data.map(row=>row.id),[alias]);
+  await coverage.filter({hasText:'The following issued aliases are missing from the current Gateway catalog.'}).waitFor();
+  assert.deepEqual(await absent.locator('li').allTextContents(),[secondAlias]);
+  assert.deepEqual(await catalogIds(),[alias]);
+  await page.locator('#ukFormat').selectOption('Model Catalog');
+  assert.deepEqual(await template(),{selected_configured_aliases:[alias]});
+  await page.locator('#langBtn').click();
+  assert.match(await coverage.textContent(),/当前网关目录缺少以下已签发别名/);
+  assert.deepEqual(await absent.locator('li').allTextContents(),[secondAlias]);
+  await page.locator('#langBtn').click();
+
+  await restartCatalog(['different-fixture-model']);
+  const [refused]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/models'),
+    page.locator('#ukTest').click(),
+  ]);
+  assert.equal(refused.status(),403);
+  await page.locator('#ukCatalogHint').filter({hasText:'Could not confirm a model for this key'}).waitFor();
+  assert.equal(await coverage.textContent(),'');
+  assert(await absent.isHidden());
+  assert.equal(await absent.locator('li').count(),0);
+  assert.deepEqual(await catalogIds(),[]);
+  assert.deepEqual(await template(),{selected_configured_aliases:[]});
+  assert(await page.locator('#ukCall').isDisabled());
+  assert.equal(outboundAttempts,catalogBefore);
+  assert.deepEqual(errors,[]);
+  await page.locator('#ukDone').click();
+  console.log('SI Key catalog comparison: same issued key, two real Gateway restarts, exact match then narrowed listing then refused catalog; browser comparison cleared, no provider call.');
+
   // The same dashboard distinguishes an actual ambiguous dispatch from a
   // proven pre-dispatch limit, without ever contacting a live supplier.
   await gateway.stop();
