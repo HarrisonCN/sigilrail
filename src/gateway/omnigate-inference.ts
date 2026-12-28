@@ -73,17 +73,21 @@ function nativeChatHistory(messages: readonly ChatMessage[], maxBytes=8192) {
   return {turns:Object.freeze(turns),system};
 }
 
-function anthropicHistory(model:string,{turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): AnthropicDialogue {
+function anthropicHistory(model:string,{turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): AnthropicDialogue<AnthropicTextTurn> {
   return Object.freeze({provider:'anthropic',model,input:turns,...(system===undefined?{}:{system})});
 }
 
-function geminiHistory({turns,system}:NonNullable<ReturnType<typeof nativeChatHistory>>): GeminiDialogue['input'] {
+type NativeResponseTurn = AnthropicTextTurn|Readonly<{role:'user';content:readonly OpenAiInputTextPart[]}>;
+type NativeHistory = {turns:readonly NativeResponseTurn[];system?:string|undefined};
+
+function geminiHistory({turns,system}:NativeHistory): GeminiDialogue['input'] {
   // Keep the projection in this opt-in module. No asynchronous step is
   // introduced between the existing final authorization and dispatch.
   const parts=(text:string)=>Object.freeze([Object.freeze({text})]);
   const contents=Object.freeze(turns.map(turn=>Object.freeze({
     role:turn.role==='assistant' ? 'model' as const : 'user' as const,
-    parts:parts(turn.content),
+    parts:typeof turn.content==='string' ? parts(turn.content) :
+      Object.freeze(turn.content.map(part=>Object.freeze({text:part.text}))),
   })));
   return Object.freeze({contents,...(system===undefined ? {} : {systemInstruction:Object.freeze({parts:parts(system)})})});
 }
@@ -105,6 +109,32 @@ function boundedOpenAiInput(input:OpenAiDialogue['input'], instructions?:string)
   // strict quote profile's flat input.
   return Object.freeze(input.map(item=>typeof item.content==='string' ? Object.freeze(item)
     : Object.freeze({...item,content:freezeTextParts(item.content)})));
+}
+
+/** Translate only validated Responses text. Keep the provider's native block boundaries. */
+function nativeResponsesHistory(input:OpenAiDialogue['input'], instructions?:string):NativeHistory|undefined {
+  const bounded=boundedOpenAiInput(input,instructions);
+  if(bounded===undefined) return undefined;
+  if(typeof bounded==='string') return {turns:Object.freeze([Object.freeze({role:'user',content:bounded})]),system:instructions};
+  let system=instructions;
+  const turns:NativeResponseTurn[]=[];
+  for(const item of bounded){
+    if(item.role==='system'){
+      if(typeof item.content!=='string') return undefined;
+      system=item.content;
+    } else if(typeof item.content==='string'){
+      turns.push(Object.freeze({role:item.role,content:item.content}));
+    } else if(item.role==='user'){
+      turns.push(Object.freeze({role:'user',content:item.content}));
+    } else return undefined;
+  }
+  return {turns:Object.freeze(turns),system};
+}
+
+function anthropicResponsesHistory(model:string,{turns,system}:NativeHistory):AnthropicDialogue {
+  const input=Object.freeze(turns.map(turn=>typeof turn.content==='string' ? Object.freeze({role:turn.role,content:turn.content}) :
+    Object.freeze({role:'user' as const,content:Object.freeze(turn.content.map(part=>Object.freeze({type:'text' as const,text:part.text})))})));
+  return Object.freeze({provider:'anthropic',model,input,...(system===undefined?{}:{system})});
 }
 
 /** Parse once. Keep the existing flat payload for one Chat user or a Responses string. */
@@ -174,22 +204,11 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
   }
   if ((provider === 'gemini' || provider === 'anthropic') && 'input' in data) {
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
-    // Reuse the existing native Chat projections for the Responses text subset.
-    // Do not flatten typed parts, duplicate the system instruction or introduce
-    // provider-side continuation; all role boundaries and byte limits remain.
-    const messages:ChatMessage[]=[];
-    if (typeof data.input === 'string') messages.push({role:'user',content:data.input});
-    else for (const item of data.input) {
-      if (typeof item.content !== 'string') return undefined;
-      messages.push({role:item.role,content:item.content});
-    }
-    if (instructions !== undefined) {
-      if (messages[0]?.role === 'system') return undefined;
-      messages.unshift({role:'system',content:instructions});
-    }
-    const history=nativeChatHistory(messages);
+    // The shared history bound counts every text fragment and instruction before
+    // projecting. Each upstream text block stays separate and ordered.
+    const history=nativeResponsesHistory(data.input,instructions);
     if (!history) return undefined;
-    if (provider==='anthropic') return anthropicHistory(model,history);
+    if (provider==='anthropic') return anthropicResponsesHistory(model,history);
     return Object.freeze({provider,model,input:geminiHistory(history)});
   }
   if (provider !== 'openai') return undefined;

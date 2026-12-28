@@ -6,11 +6,13 @@ export const anthropicMessagesEndpoint='https://api.anthropic.com/v1/messages';
 export const anthropicMessagesVersion='2023-06-01';
 
 export type AnthropicTextTurn = Readonly<{role:'user'|'assistant';content:string}>;
-export type AnthropicDialogue = Readonly<{
+type AnthropicTextBlock = Readonly<{type:'text';text:string}>;
+type AnthropicMessage = AnthropicTextTurn|Readonly<{role:'user';content:readonly AnthropicTextBlock[]}>;
+export type AnthropicDialogue<T extends AnthropicMessage = AnthropicMessage> = Readonly<{
   provider:'anthropic';
   model:string;
-  input:readonly AnthropicTextTurn[];
-  // A leading Chat system message is caller text, not Gateway policy.
+  input:readonly T[];
+  // A leading system message or Responses instructions is caller text, not Gateway policy.
   system?:string;
 }>;
 
