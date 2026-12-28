@@ -259,9 +259,10 @@ it('rejects invalid dialogue, storage, unsupported adapters and unauthorized ali
     {input:turns,instructions:'  '},{input:[{type:'other',role:'user',content:'hi'}]}]) {
     expect((await post(url,'/v1/responses',{model,...fields})).status).toBe(400);
   }
-  for (const alias of ['anthropic/fixture-private','gemini/unknown','xai/x','openai/not/valid','openai/']) {
+  for (const alias of ['anthropic/fixture-private','xai/x','openai/not/valid','openai/']) {
     expect((await post(url,'/v1/responses',{model:alias,input:turns})).status).toBe(400);
   }
+  expect((await post(url,'/v1/responses',{model:'gemini/unknown',input:turns})).status).toBe(404);
   expect((await post(url,'/api/v1/ai/inference',{provider:'openai',model:'fixture-model',input:turns})).status).toBe(400);
   expect((await post(url,'/v1/responses',{model:'openai/other',input:turns})).status).toBe(404);
   expect((await post(url,'/v1/responses',{model,input:turns},{authorization:'Bearer wrong'})).status).toBe(401);
@@ -406,7 +407,7 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
     {...body,tools:[]}, {...body,messages:[{role:'tool',content:'not text history'},...history]} ]) {
     expect((await post(url,'/v1/chat/completions',candidate)).status).toBe(400);
   }
-  expect((await post(url,'/v1/responses',{model,input:history})).status).toBe(400);
+  expect((await post(url,'/v1/responses',{model,input:history,instructions:'Duplicate system'})).status).toBe(400);
   expect((await post(url,'/v1/chat/completions',{...body,model:'gemini/not-granted'})).status).toBe(404);
   expect((await post(url,'/v1/chat/completions',body,{authorization:'Bearer invalid'})).status).toBe(401);
   expect(outward).not.toHaveBeenCalled();
@@ -429,6 +430,31 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
       {role:'user',parts:[{text:'Next'}]}],systemInstruction:{parts:[{text:system.content}]},generationConfig},
     {contents:[{role:'user',parts:[{text:'keep flat'}]}],generationConfig},
   ]);
+});
+
+it('reuses the bounded native Gemini history for plain Responses input and optional instructions', () => {
+  const model='gemini/fixture-gemini';
+  const expected=sdkInput('chat',{model,messages:[system,...turns]});
+  expect(sdkInput('responses',{model,input:turns,instructions:system.content,store:false})).toEqual(expected);
+  expect(sdkInput('responses',{model,input:[system,...turns.map(turn=>({...turn,type:'message'}))]})).toEqual(expected);
+  expect(sdkInput('responses',{model,input:'Hello',instructions:system.content})).toEqual(
+    sdkInput('chat',{model,messages:[system,{role:'user',content:'Hello'}]}));
+  const projected=sdkInput('responses',{model,input:turns,instructions:system.content});
+  const deepFrozen=(value:unknown):boolean=>value===null||typeof value!=='object'||
+    (Object.isFrozen(value)&&Object.values(value).every(deepFrozen));
+  expect(deepFrozen(projected)).toBe(true);
+  const text='界'.repeat(2730);
+  expect(sdkInput('responses',{model,input:text,instructions:'ok'})).toBeDefined();
+  expect(sdkInput('responses',{model,input:text,instructions:'bad'})).toBeUndefined();
+  const full=Array.from({length:15},(_,i)=>({role:i%2?'assistant':'user',content:'turn '+i}));
+  expect(sdkInput('responses',{model,input:full,instructions:'System'})).toBeDefined();
+  for(const candidate of [
+    {model,input:[...full,...turns.slice(1)]}, {model,input:[system,...turns],instructions:'Duplicate'},
+    {model,input:turns.slice(0,2)}, {model,input:turns.slice(1)}, {model,input:[system]},
+    {model,input:[...turns,system]}, {model,input:[{role:'user',content:[{type:'input_text',text:'not a plain string'}]}]},
+    {model,input:turns,store:true}, {model,input:turns,previous_response_id:'existing'},
+    {model,input:turns,tools:[]}, {model,input:turns,stream:true}, {model:'gemini/not:an-id',input:turns},
+  ]) expect(sdkInput('responses',candidate,true)).toBeUndefined();
 });
 
 it('records one usage event per dialogue, not one per item, without prompt or response bodies', async () => {
