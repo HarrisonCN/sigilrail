@@ -892,6 +892,52 @@ try {
   console.log('SI Key catalog comparison: same issued key, two real Gateway restarts, exact match then narrowed listing then refused catalog; browser comparison cleared, no provider call.');
   console.log('SI Key catalog refusal diagnostics: real pause 401 and no-model-scope 403 separated; bilingual status and cleared comparison, no provider call.');
 
+  // The issuer can check the same saved secret after a reload without issuing
+  // or rotating anything. This uses the new independent direct-loopback form.
+  await restartCatalog(['gemini-fixture']);
+  await page.reload();
+  const savedInput=page.locator('#ukExistingKey');
+  const savedStatus=page.locator('#ukExistingStatus');
+  const savedModels=page.locator('#ukExistingModels');
+  await page.locator('#ukExistingKey:enabled').waitFor();
+  assert(await page.locator('#ukOnce').isHidden());
+  assert.equal(await page.locator('#ukSecret').inputValue(),'');
+  await page.locator('#ukFormat').selectOption('Model Catalog');
+  const draftBefore=await template();
+  await savedInput.fill(fullGrant);
+  const [savedReply]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/models'),
+    page.locator('#ukExistingCheck').click(),
+  ]);
+  assert.equal(savedReply.status(),200);
+  await savedStatus.filter({hasText:'Current aliases for the supplied key.'}).waitFor();
+  assert.deepEqual(await savedModels.locator('li').allTextContents(),[alias]);
+  assert.equal(await savedInput.inputValue(),'');
+  assert.deepEqual(await template(),draftBefore);
+  assert(await page.locator('#ukOnce').isHidden());
+  assert(await page.evaluate(secret=>![sessionStorage,localStorage].some(storage=>JSON.stringify({...storage}).includes(secret)),fullGrant));
+  await page.locator('#langBtn').click();
+  assert.match(await savedStatus.textContent(),/以下是所提供密钥的当前模型别名/);
+  await page.locator('#langBtn').click();
+  await restartCatalog(['different-fixture-model']);
+  await savedInput.fill(fullGrant);
+  const [savedRefused]=await Promise.all([
+    page.waitForResponse(r=>r.url()===origin+'/v1/models'),
+    page.locator('#ukExistingCheck').click(),
+  ]);
+  assert.equal(savedRefused.status(),403);
+  await savedStatus.filter({hasText:'The Gateway refused model catalog access.'}).waitFor();
+  assert(await savedModels.isHidden());
+  assert.equal(await savedModels.locator('li').count(),0);
+  assert.equal(await savedInput.inputValue(),'');
+  await savedInput.fill(fullGrant);
+  await page.locator('#ukExistingClear').click();
+  assert.equal(await savedInput.inputValue(),'');
+  assert.equal(await savedStatus.textContent(),'');
+  assert.equal(outboundAttempts,catalogBefore);
+  assert.deepEqual(errors,[]);
+  console.log('Saved SI Key catalog: real encrypted-store restart and browser reload, same key 200/narrowed then 403; input cleared, draft unaffected, no provider call.');
+
   // The same dashboard distinguishes an actual ambiguous dispatch from a
   // proven pre-dispatch limit, without ever contacting a live supplier.
   await gateway.stop();
