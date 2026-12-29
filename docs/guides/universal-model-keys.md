@@ -293,9 +293,21 @@ reload, and explicitly choose **Check saved key catalog**. The password input
 is cleared before the request; this independent form sends the supplied key
 only to the current origin's `GET /v1/models`. It does not retrieve the key
 from storage, rotate, mint, change the next issuance draft, or run inference.
-Only the returned model aliases and a local status are shown. Clear the check
-when done; leaving the view, hiding the page, refreshing key management or
-changing Dashboard identity clears the form and aborts any pending check.
+Only returned model aliases and a local status drive this independent view.
+After a successful non-empty catalog check, select a returned alias and one
+of the four Python/TypeScript Responses or Chat Completions formats under
+**Use a checked model in your application**. The SDK sample uses the actual
+checked local `/v1` Base URL and selected alias, never the next issuance draft
+or an unchecked model. Copying it is local-only and does not retrieve or
+retain the supplied bearer, issue a key or run inference. Run the sample in
+your own SDK environment with the saved key in `SIGILRAIL_SI_KEY`; the
+sample has a 16-token text output limit, no retry or redirect, and may
+incur charges when run. A strict quoted deployment may refuse Chat.
+The Gateway independently checks the current permissions and limits.
+Clear the check when done; starting a new check, leaving the view, hiding
+the page, refreshing key management or changing Dashboard identity discards
+the previous aliases and SDK examples. A refused or empty check leaves no
+example. Any pending check is aborted when the view is cleared.
 The key is never put into browser storage or an export template. A successful
 catalog remains a point-in-time observation, not a provider entitlement or
 billing confirmation. The form is unavailable in demos and on non-loopback

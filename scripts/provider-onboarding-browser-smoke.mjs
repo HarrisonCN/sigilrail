@@ -1001,11 +1001,36 @@ try {
   assert.deepEqual(await template(),draftBefore);
   assert(await page.locator('#ukOnce').isHidden());
   assert(await page.evaluate(secret=>![sessionStorage,localStorage].some(storage=>JSON.stringify({...storage}).includes(secret)),fullGrant));
+  const savedPanel=page.locator('#ukExistingSdkPanel'), savedExport=page.locator('#ukExistingExportData');
+  await savedPanel.waitFor();
+  assert.deepEqual(await page.locator('#ukExistingModelId option').allTextContents(),[alias]);
+  for(const format of ['Python Responses','Python Chat Completions','TypeScript Responses','TypeScript Chat Completions']){
+    await page.locator('#ukExistingFormat').selectOption(format);
+    const code=await savedExport.inputValue();
+    assert(code.includes(JSON.stringify(origin+'/v1'))&&code.includes(JSON.stringify(alias)));
+    assert(code.includes('SIGILRAIL_SI_KEY')&&!code.includes(fullGrant)&&!code.includes(secondAlias));
+    assert.match(code,format.includes('Responses')?/max_output_tokens[:=]\s*16/:/max_tokens[:=]\s*16/);
+  }
+  // Synthetic clipboard checks only; no system clipboard or provider call.
+  await page.evaluate(sample=>void Object.defineProperty(navigator,'clipboard',{value:{
+    writeText: async value=>{if(value!==sample)throw Error('unexpected saved-key export');}
+  }}),await savedExport.inputValue());
+  await page.locator('#ukExistingCopyExport').click();
+  await page.locator('#ukExistingCopyStatus').filter({hasText:'Copied to clipboard.'}).waitFor();
+  assert.deepEqual(await template(),draftBefore);
+  assert.equal(await savedInput.inputValue(),'');
+  assert.equal(outboundAttempts,catalogBefore);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await page.locator('#langBtn').click();
   assert.match(await savedStatus.textContent(),/以下是所提供密钥的当前模型别名/);
+  assert.match(await page.locator('#ukExistingSdkTitle').textContent(),/在应用中使用已检查的模型/);
   await page.locator('#langBtn').click();
+  await page.locator('#ukRefresh').click();
+  await page.locator('#ukExistingKey:enabled').waitFor();
+  assert(await savedPanel.isHidden());assert.equal(await savedExport.inputValue(),'');
   await restartCatalog(['different-fixture-model']);
   await savedInput.fill(fullGrant);
+  assert(await savedPanel.isHidden());assert.equal(await savedExport.inputValue(),'');
   const [savedRefused]=await Promise.all([
     page.waitForResponse(r=>r.url()===origin+'/v1/models'),
     page.locator('#ukExistingCheck').click(),
@@ -1014,6 +1039,9 @@ try {
   await savedStatus.filter({hasText:'The Gateway refused model catalog access.'}).waitFor();
   assert(await savedModels.isHidden());
   assert.equal(await savedModels.locator('li').count(),0);
+  assert(await savedPanel.isHidden());assert.equal(await savedExport.inputValue(),'');
+  assert.equal(await page.locator('#ukExistingModelId option').count(),0);
+  assert(await page.locator('#ukExistingCopyExport').isDisabled());
   assert.equal(await savedInput.inputValue(),'');
   await savedInput.fill(fullGrant);
   await page.locator('#ukExistingClear').click();
@@ -1022,6 +1050,7 @@ try {
   assert.equal(outboundAttempts,catalogBefore);
   assert.deepEqual(errors,[]);
   console.log('Saved SI Key catalog: real encrypted-store restart and browser reload, same key 200/narrowed then 403; input cleared, draft unaffected, no provider call.');
+  console.log('Saved SI Key SDK examples: real restarted Gateway, four formats limited to the checked alias, copied locally without secret; narrowed/refused check clears examples, no provider call or draft change.');
 
   // The other mainstream SDK route is explicitly selected, not an automatic
   // fallback. Use a new synthetic key, then revoke only that test key.
