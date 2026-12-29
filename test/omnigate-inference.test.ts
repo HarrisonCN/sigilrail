@@ -253,14 +253,66 @@ it.skipIf(process.platform==='win32')('forwards exact typed user parts on an aut
     expect(delivered.status).toBe(200);
     expect(await delivered.json()).toMatchObject({model:chat.model,status:'completed',usage,
       output:[{content:[{text:'Hi [REDACTED]'}]}]});
+    const messages=[system,{role:'user',content:parts.map(part=>({type:'text',text:part.text}))},...turns.slice(1)];
+    const chatBody={model:chat.model,messages,max_completion_tokens:32};
+    expect((await post(base,'/v1/chat/completions',{...chatBody,model:'openai/withheld'},auth)).status).toBe(404);
+    const accepted=await post(base,'/v1/chat/completions',chatBody,auth);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({model:chat.model,object:'chat.completion',usage:{total_tokens:6},
+      choices:[{message:{content:'Hi [REDACTED]'}}]});
     expect(calls).toEqual([{auth:'Bearer '+credential,payload:{
       model:'fixture-model',input,instructions:'Only text.',store:false,max_output_tokens:64,
+    }},{auth:'Bearer '+credential,payload:{
+      model:'fixture-model',input:[system,{role:'user',content:parts},...turns.slice(1)],store:false,max_output_tokens:32,
     }}]);
   } finally {
     await gateway?.stop();gateway=undefined;
     if(server.listening){server.closeAllConnections();await new Promise<void>(ready=>server.close(()=>ready()));}
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+it.each(['openai','gemini','anthropic'])('maps bounded Chat user text parts to the existing %s non-streaming projection',provider=>{
+  const model=provider+'/fixture';
+  const chatUser={role:'user',content:parts.map(part=>({type:'text',text:part.text}))};
+  const submitted={model,messages:[system,chatUser,...turns.slice(1)],max_tokens:32};
+  const expected=sdkInput('responses',{model,input:[system,{role:'user',content:parts},...turns.slice(1)],max_output_tokens:32});
+  const projected=sdkInput('chat',submitted,true);
+  expect(projected).toBeDefined();
+  expect(projected).toEqual(expected);
+  expect(projected).toMatchObject({requestedOutputTokens:32});
+  const recursivelyFrozen=(value:unknown):boolean=>value===null||typeof value!=='object'||
+    (Object.isFrozen(value)&&Object.values(value).every(recursivelyFrozen));
+  expect(recursivelyFrozen(projected)).toBe(true);
+  chatUser.content[0]!.text='changed';
+  expect(projected).toEqual(expected);
+  // One text part must remain a structured request and not use the flat path.
+  const one={role:'user',content:[{type:'text',text:'Hi'}]};
+  const single=sdkInput('chat',{model,messages:[one]});
+  expect(single).toBeDefined();
+  expect(single).toEqual(sdkInput('responses',{model,input:[{role:'user',content:[{type:'input_text',text:'Hi'}]}]}));
+  expect(typeof single!.input).not.toBe('string');
+  const chunks={role:'user',content:[{type:'text',text:'界'.repeat(1365)},{type:'text',text:'界'.repeat(1365)}]};
+  expect(sdkInput('chat',{model,messages:[{role:'system',content:'ok'},chunks]})).toBeDefined();
+  expect(sdkInput('chat',{model,messages:[{role:'system',content:'bad'},chunks]})).toBeUndefined();
+  const eight={role:'user',content:Array.from({length:8},(_,i)=>({type:'text',text:'Part '+i}))};
+  expect(sdkInput('chat',{model,messages:[eight]})).toBeDefined();
+  const history=Array.from({length:15},(_,i)=>i%2?{role:'assistant',content:'Answer'}:one);
+  expect(sdkInput('chat',{model,messages:[system,...history]})).toBeDefined();
+  expect(sdkInput('chat',{model,messages:[system,...history,...turns.slice(1)]})).toBeUndefined();
+  for(const content of [[],[{type:'text',text:' '}],[...eight.content,eight.content[0]],
+    [{type:'text',text:'hello',prompt_cache_breakpoint:{mode:'explicit'}}],
+    [{type:'input_text',text:'hello'}],[{type:'image_url',image_url:{url:'fixture'}}],
+    [{type:'input_audio',input_audio:{data:'fixture',format:'wav'}}],[{type:'file',file:{file_id:'fixture'}}]]){
+    expect(sdkInput('chat',{model,messages:[{role:'user',content}]})).toBeUndefined();
+  }
+  for(const msgs of [[{...one,role:'system'},...turns],[turns[0],{...one,role:'assistant'},turns[2]],
+    [one,turns[1]],[one,one],[{...one,type:'message'}]]){
+    expect(sdkInput('chat',{model,messages:msgs})).toBeUndefined();
+  }
+  expect(sdkInput('chat',{model,messages:[one],stream:true},true)).toBeUndefined();
+  for(const other of ['xai','moonshot','deepseek','qwen','zai'])
+    expect(sdkInput('chat',{model:other+'/fixture',messages:[one]})).toBeUndefined();
 });
 
 it('bounds and deeply freezes text parts without changing role, flat-input or streaming boundaries',()=>{
@@ -421,7 +473,7 @@ it('maps only ordered, bounded string Chat turns to Anthropic Messages and keeps
   for(const candidate of [
     {...body,messages:[system]}, {...body,messages:turns.slice(0,2)}, {...body,messages:[system,...turns,system]},
     {...body,messages:[{role:'assistant',content:'unprompted'},...turns]},
-    {...body,messages:[{role:'user',content:[{type:'text',text:'not flat'}]}]},
+    {...body,messages:[{role:'system',content:[{type:'text',text:'not a plain system string'}]},...turns]},
     {...body,messages:[{role:'tool',content:'not accepted'},...turns]},
     {...body,messages:[{role:'developer',content:'not accepted'},...turns]},
     {...body,stream:true}, {...body,tools:[]}, {...body,max_tokens:1000},
@@ -472,7 +524,7 @@ it('maps Gemini Chat history and system text to the pinned provider without enab
   }}); // Streaming remains opt-in, independently of compatible Chat.
   const body={model,messages:history};
   for(const candidate of [ {...body,messages:history.slice(0,-1)}, {...body,messages:[...history,system]},
-    {...body,messages:[{role:'user',content:[{type:'text',text:'not a plain string'}]}]}, {...body,stream:true},
+    {...body,messages:[turns[0],{role:'assistant',content:[{type:'text',text:'not a plain assistant string'}]},turns[2]]}, {...body,stream:true},
     {...body,tools:[]}, {...body,messages:[{role:'tool',content:'not text history'},...history]} ]) {
     expect((await post(url,'/v1/chat/completions',candidate)).status).toBe(400);
   }

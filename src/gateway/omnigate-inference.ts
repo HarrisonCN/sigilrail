@@ -36,10 +36,18 @@ const qwenStreamingChat = streamingChat.extend({
     .refine(value=>value.trim().length>0)})).min(1),
 });
 const outputLimit=z.number().int().min(16).max(4096);
-const chat = z.object({...base, messages:chatMessages,
+// The non-streaming Chat wire format uses type:text. Keep the existing
+// streaming schema string-only; only validated user text parts are added.
+const chatTextParts=z.array(z.object({type:z.literal('text'),text}).strict()).min(1).max(8);
+const chatTextMessage=z.discriminatedUnion('role',[
+  z.object({role:z.literal('user'),content:z.union([text,chatTextParts])}).strict(),
+  z.object({role:z.literal('assistant'),content:text}).strict(),
+  z.object({role:z.literal('system'),content:text}).strict(),
+]);
+const chat = z.object({...base, messages:z.array(chatTextMessage).min(1).max(16),
   max_tokens:outputLimit.optional(),max_completion_tokens:outputLimit.optional(),
 }).strict().refine(value=>value.max_tokens===undefined||value.max_completion_tokens===undefined);
-// Keep Chat string-only. The Responses typed subset adds just input_text on user turns.
+// The distinct Responses wire format admits input_text on user turns.
 const responsesMessage=z.discriminatedUnion('role',[
   z.object({role:z.literal('user'),type:z.literal('message').optional(),
     content:z.union([text,inputTextParts])}).strict(),
@@ -62,8 +70,17 @@ function singleUser(messages: readonly ChatMessage[]): string | undefined {
   return messages.length===1 && messages[0]!.role==='user' ? messages[0]!.content : undefined;
 }
 
-// Supported dialogue paths share one bounded,
-// ordered plain-text history. System text is caller input, not authorization.
+/** Normalize the non-streaming Chat wire format to the existing text
+ * dialogue projection, never flattening a typed user array into a string. */
+function chatInput(messages: readonly z.infer<typeof chatTextMessage>[]): OpenAiDialogue['input'] {
+  const first=messages[0];
+  if(messages.length===1 && first?.role==='user' && typeof first.content==='string') return first.content;
+  return messages.map(item=>typeof item.content==='string' ? {role:item.role,content:item.content}
+    : {role:'user',content:item.content.map(part=>({type:'input_text',text:part.text}))});
+}
+
+// Streaming Chat dialogue paths share a bounded ordered plain-text
+// history. System text is caller input, not authorization.
 function nativeChatHistory(messages: readonly ChatMessage[], maxBytes=8192) {
   const system=messages[0]?.role==='system' ? messages[0].content : undefined;
   const history=system===undefined ? messages : messages.slice(1);
@@ -117,7 +134,7 @@ function boundedOpenAiInput(input:OpenAiDialogue['input'], instructions?:string)
     : Object.freeze({...item,content:freezeTextParts(item.content)})));
 }
 
-/** Translate only validated Responses text. Keep the provider's native block boundaries. */
+/** Translate only validated native/normalized SDK text. Keep the provider's block boundaries. */
 function nativeResponsesHistory(input:OpenAiDialogue['input'], instructions?:string):NativeHistory|undefined {
   const bounded=boundedOpenAiInput(input,instructions);
   if(bounded===undefined) return undefined;
@@ -202,26 +219,17 @@ export function sdkInput(kind: SdkInference, body: unknown, allowStream = false)
     data.max_output_tokens;
   const withOutputLimit=(projection:SdkNonStream|undefined):SdkInput|undefined => projection===undefined ? undefined :
     requestedOutputTokens===undefined ? projection : Object.freeze({...projection,requestedOutputTokens});
-  const input = 'messages' in data
-    ? (singleUser(data.messages) ?? data.messages)
-    : data.input;
+  const input = 'messages' in data ? chatInput(data.messages) : data.input;
   if (typeof input === 'string' && instructions === undefined) {
     const parsed = ModelInferenceSchema.safeParse({provider, model, input});
     return withOutputLimit(parsed.success ? Object.freeze(parsed.data) : undefined);
   }
   if (!model || !ModelInferenceSchema.shape.model.safeParse(model).success) return undefined;
-  if ((provider==='anthropic' || provider==='gemini') && 'messages' in data) {
+  if (provider === 'gemini' || provider === 'anthropic') {
     if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
-    const history=nativeChatHistory(data.messages);
-    if (!history) return undefined;
-    if (provider==='anthropic') return withOutputLimit(anthropicHistory(model,history));
-    return withOutputLimit(Object.freeze({provider,model,input:geminiHistory(history)}));
-  }
-  if ((provider === 'gemini' || provider === 'anthropic') && 'input' in data) {
-    if (provider==='gemini' && !geminiModelId.test(model)) return undefined;
-    // The shared history bound counts every text fragment and instruction before
-    // projecting. Each upstream text block stays separate and ordered.
-    const history=nativeResponsesHistory(data.input,instructions);
+    // Both non-streaming SDK formats use the same validated text history.
+    // Count each fragment before projection and retain native block boundaries.
+    const history=nativeResponsesHistory(input,instructions);
     if (!history) return undefined;
     if (provider==='anthropic') return withOutputLimit(anthropicResponsesHistory(model,history));
     return withOutputLimit(Object.freeze({provider,model,input:geminiHistory(history)}));

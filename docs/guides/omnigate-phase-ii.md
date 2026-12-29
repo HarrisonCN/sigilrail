@@ -173,9 +173,10 @@ UTF-8 budget with all other messages and instructions. Historical assistant
 and system items remain string-only. This shape remains distinct from flat
 input even if it is the only item, so it is refused by the strict
 flat-text quote profile. Anthropic and Gemini accept the same typed form on
-the non-streaming Responses subset described below. Chat, the native preview
-and other providers do not accept it. The OpenAI streaming subset uses the
-same history bounds without a separate `instructions` field.
+the non-streaming Responses subset described below. The native preview and
+other providers do not accept this Responses shape. The OpenAI streaming
+subset uses the same history bounds without a separate `instructions` field.
+The non-streaming Chat text parts wire format is described below.
 
 Other roles, images, files, tools, storage, previous-response references,
 unknown fields, query parameters and sampling options return errors rather
@@ -184,7 +185,7 @@ than being silently dropped.
 ### Bounded Chat dialogue for Anthropic and Gemini aliases
 
 With an authorized `anthropic/<configured-id>` alias, non-streaming Chat
-Completions accepts the same bounded string-only Chat history: an optional
+Completions accepts the same bounded Chat history: an optional
 first `system` message, then complete `user`/`assistant` pairs ending
 in `user`. Sigilrail sends the leading text as Anthropic's separate `system`
 field and preserves the remaining roles and order in `messages`, as documented
@@ -200,6 +201,54 @@ receives `user` and `model` roles in `contents`, with optional leading
 system text in `systemInstruction`. The client resends the precise history;
 this is not provider-side continuation. [Gemini Chat streaming](#bounded-gemini-chat-streaming-experimental)
 is a separate opt-in. The non-streaming Responses subset below uses the same native projection.
+
+### Ordered user text parts on non-streaming Chat
+
+For already authorized OpenAI, Anthropic and Gemini aliases, the
+[Chat Completions user content-parts format](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)
+is supported for text only. Each `user` message may be a nonblank string
+or an ordered array of one to eight nonblank `{"type":"text","text":"..."}`
+parts. Use the Chat spelling `text`, not Responses `input_text`.
+
+```python
+reply = client.chat.completions.create(
+    model=os.environ["SIGILRAIL_MODEL_ALIAS"],
+    messages=[
+        {"role": "system", "content": "Reply briefly."},
+        {"role": "user", "content": [
+            {"type": "text", "text": "Suggest a colour. "},
+            {"type": "text", "text": "保留文本边界。"},
+        ]},
+        {"role": "assistant", "content": "Teal."},
+        {"role": "user", "content": [{"type": "text", "text": "Give its hex value."}]},
+    ],
+    max_tokens=32,
+)
+```
+
+All existing history bounds apply: optional leading string-only system
+message, string-only assistant turns, at most eight user turns, 8 KiB total
+UTF-8 text across all messages and parts, and the existing 16 KiB HTTP
+body cap (or lower operator limit). Whitespace and block order are preserved.
+The Gateway translates the validated parts into OpenAI Responses
+`input_text`, Anthropic Messages `text` blocks or Gemini
+`contents.parts[].text` through the existing native text adapters. The
+array is never flattened, including a one-part or one-turn request.
+
+This is not multimodal or function-calling support. Images, files, audio,
+custom cache controls, mixed types, extra fields and non-string assistant or
+system content remain refused. Streaming Chat and other providers keep
+their existing string-only input boundary. The request-specific output
+ceiling, scope and rate/concurrency controls remain in effect; strict
+quoted Responses-only governance still refuses Chat. No extra storage,
+provider calls or retry paths are introduced.
+
+Official OpenAI JS and Python SDK loopback qualification:
+`node scripts/omnigate/sdk-anthropic-chat-smoke.mjs /path/to/openai/index.mjs --anthropic-chat-parts`
+or `--gemini-chat-parts`. Both exercise Chat user text parts with a smaller
+explicit output limit on the selected provider and OpenAI using one
+persistent scoped SI Key. These are controlled HTTP fixtures, not live
+provider account tests.
 
 <a id="bounded-gemini-responses-dialogue"></a>
 
