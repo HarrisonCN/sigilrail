@@ -166,3 +166,39 @@ it('clears the requested limit with the catalog and ignores a late completion',a
   expect(h.el('#ukCallResult').hidden).toBe(true);
   expect(h.uk.status).toBe('ukReady');
 });
+
+it.each(['Python Responses','Python Chat Completions','TypeScript Responses','TypeScript Chat Completions'])(
+  'exports the exact checked model in a non-executing %s template without a secret',format=>{
+    const h=harness();
+    h.el('#ukFormat').value=format;h.render();
+    const sample=h.el('#ukExportData').value;
+    expect(sample).toContain(JSON.stringify(base));
+    expect(sample).toContain(JSON.stringify(model));
+    expect(sample).toContain('SIGILRAIL_SI_KEY');
+    expect(sample).not.toContain(h.uk.secret);
+    expect(sample).not.toContain('openai/next-draft');
+    expect(sample).not.toContain('<AUTHORIZED_MODEL_ALIAS>');
+    expect(sample).toContain(format.startsWith('Python')?'max_retries=0':'maxRetries: 0');
+    expect(sample).toContain(format.startsWith('Python')?'follow_redirects=False':'redirect: "error"');
+    expect(sample).toMatch(format.includes('Responses')?/responses\.create.*\n.*max_output_tokens[:=]\s*16/:/chat\.completions\.create.*\n.*max_tokens[:=]\s*16/);
+    expect(h.el('#ukSdkExportHelp').hidden).toBe(false);
+    expect(h.el('#ukExportScope').dataset.i18n).toBe('ukSdkScopeChecked');
+    h.uk.issued.callUsed=true;h.render();
+    expect(h.el('#ukExportData').value).toBe(sample);
+    h.el('#ukModelId').value='openai/next-draft';h.render();
+    expect(h.el('#ukExportData').value).toContain('<AUTHORIZED_MODEL_ALIAS>');
+    expect(h.el('#ukExportData').value).not.toContain('openai/next-draft');
+    h.el('#ukModelId').value=model;
+    h.uk.issued.revealUntil=0;h.render();
+    expect(h.el('#ukExportData').value).toContain('<AUTHORIZED_MODEL_ALIAS>');
+    expect(h.el('#ukExportData').value).not.toContain(model);
+    expect(h.el('#ukExportScope').dataset.i18n).toBe('ukSdkScopePlaceholder');
+    h.uk.issued.revealUntil=60_000;
+    h.forget();h.render();
+    expect(h.el('#ukExportData').value).toContain('<AUTHORIZED_MODEL_ALIAS>');
+    expect(h.el('#ukExportData').value).not.toContain('openai/next-draft');
+    h.el('#ukFormat').value='Python SDK';h.render();
+    expect(h.el('#ukExportData').value).toContain('client.models.list()');
+    expect(h.el('#ukSdkExportHelp').hidden).toBe(true);
+    expect(h.fetch).not.toHaveBeenCalled();expect(h.confirm).not.toHaveBeenCalled();
+  });
