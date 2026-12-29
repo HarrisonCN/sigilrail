@@ -426,22 +426,34 @@ provider acceptance, or a later dispatch. Ledger amounts remain available only
 to the separately configured budget observer.
 
 With the one-time SI Key still visible, select a Model ID returned by that
-catalog check. Optionally enter **Output token limit for this test** (a whole
+catalog check. Choose **Test API** to match your application: **Responses**
+(the default) or **Chat Completions**. Optionally enter **Output token limit
+for this test** (a whole
 number from 16 to 4096, no higher than the issued key's limit if present).
 Leave it blank to use the Gateway's current effective maximum. This field is
 independent of the next key's issuance settings and does not change the stored
 key. The selected model's current deployment limit is checked by the Gateway,
-not assumed from the catalog. Choose **Send test request**; if a limit was
-entered, the confirmation includes that exact number. After you confirm, the browser
-sends the fixed text prompt “Reply with the word OK only.” to the same loopback
-Gateway's `POST /v1/responses` using this SI Key, never a provider key. The Gateway
-still applies the current issuer/model policy, API enablement, credentials and
-limits. An explicit limit is sent as `max_output_tokens`; it does not lower
-conservative budget reservations. If the Gateway accepts the request, the
-browser requires a matching explicit limit in its completed Responses envelope
-before reporting completion. The optional test can incur provider charges and
-is sent only once per displayed secret. Closing the page or losing the response
-does not prove that the provider stopped or did not charge. No retries are sent automatically.
+not assumed from the catalog. Choose **Send test request**; the confirmation
+identifies the exact endpoint, model, fixed prompt and any explicit limit.
+After you confirm, the browser sends “Reply with the word OK only.” to the same
+loopback Gateway's `POST /v1/responses` or `POST /v1/chat/completions`, using
+this SI Key, never a provider key. The Gateway still applies the current
+issuer/model policy, API enablement, credentials and limits.
+
+An explicit limit is sent as `max_output_tokens` on Responses or `max_tokens`
+on Chat; it does not lower conservative budget reservations. The browser
+requires a completed Responses envelope with a matching explicit limit, or
+a completed Chat envelope for the selected alias with one assistant text
+choice. Chat's envelope does not echo the requested output limit, which is
+validated by the Gateway before dispatch; neither envelope verifies a provider
+bill. A deployment requiring the quoted Responses-only policy refuses Chat
+before dispatch. The browser does not automatically switch protocols if a
+request is refused, fails or has an unknown outcome.
+
+The optional test can incur provider charges and is sent only once per
+displayed secret, shared across both API choices. Closing the page or losing
+the response does not prove that the provider stopped or did not charge.
+No retries are sent automatically.
 
 When the local Gateway explicitly rejects the test before dispatch, the
 Dashboard distinguishes an output request above the current authorized
@@ -452,8 +464,10 @@ the opt-in quoted deployment path has these budget checks; the lifetime
 amount allowance is not a provider bill. A missing or unrecognized response
 still leaves the provider outcome unknown.
 
-The optional test limit and response excerpt are cleared when the one-time
-secret or its catalog is discarded, including on refresh or Base URL changes.
+The protocol choice returns to Responses, and the optional test limit and
+response excerpt are cleared when the one-time secret or its catalog is
+discarded, including on refresh or Base URL changes. Refreshing the catalog
+does not renew the single test allowance.
 
 While the one-time key is visible, the Export Center uses **that key’s** issued
 aliases, not edits to the next grant. Choose **Use this loopback Gateway** and

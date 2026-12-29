@@ -816,6 +816,8 @@ tbody tr:hover { background: var(--surface-2); }
         <p id="ukCatalogCoverage" class="muted" role="status" aria-live="polite"></p>
         <ul id="ukCatalogMissing" class="md-list mono" aria-labelledby="ukCatalogCoverage" hidden></ul>
         <label><span data-i18n="ukModelId">Model ID from this key’s last catalog test</span><select id="ukModelId" class="input mono"></select></label>
+        <label><span data-i18n="ukCallProtocol">Test API</span><select id="ukCallProtocol" class="input" aria-describedby="ukCallProtocolHelp" disabled><option value="responses">Responses</option><option value="chat/completions">Chat Completions</option></select></label>
+        <p id="ukCallProtocolHelp" class="muted" data-i18n="ukCallProtocolHelp">Choose the API used by your application. Chat does not return an output-limit echo. A deployment that requires quoted Responses requests may refuse Chat before dispatch.</p>
         <label><span data-i18n="ukCallOutputTokens">Output token limit for this test (optional)</span><input id="ukCallOutputTokens" class="input" type="number" min="16" max="4096" step="1" autocomplete="off" aria-describedby="ukCallLimitHelp ukCallLimitError" disabled></label>
         <p id="ukCallLimitHelp" class="muted" data-i18n="ukCallLimitHelp">Blank uses the current Gateway limit. An explicit limit must fit both the deployment and this key; it does not lower conservative budget reservations.</p>
         <p id="ukCallLimitError" class="muted" data-i18n="ukCallLimitInvalid" role="status" aria-live="polite" hidden>Enter a whole number from 16 to 4096 that does not exceed this key's issued output ceiling.</p>
@@ -1483,13 +1485,15 @@ const I18N = {
     ukUsageNone: 'No retained attempts for this issuance in the last 24 hours. Usage is unknown, not zero.',
     ukTest: "Test model catalog",
     ukCall: "Send test request",
+    ukCallProtocol: "Test API",
+    ukCallProtocolHelp: "Choose the API used by your application. Chat does not return an output-limit echo. A deployment that requires quoted Responses requests may refuse Chat before dispatch.",
     ukCallOutputTokens: "Output token limit for this test (optional)",
     ukCallLimitHelp: "Blank uses the current Gateway limit. An explicit limit must fit both the deployment and this key; it does not lower conservative budget reservations.",
     ukCallLimitInvalid: "Enter a whole number from 16 to 4096 that does not exceed this key's issued output ceiling.",
-    ukCallConfirmLimit: "Send one real request to {model} with the prompt “Reply with the word OK only.” and an output limit of {n} tokens? The provider may charge even if you leave this page.",
+    ukCallConfirmLimit: "Send one real request to {model} using {endpoint} with the prompt “Reply with the word OK only.” and an output limit of {n} tokens? The provider may charge even if you leave this page.",
     ukCallOutputRefused: "This test was not sent. Its requested output limit exceeds the current authorized maximum. Check the deployment and key limits.",
     ukCallRisk: "Optional real text request with a fixed prompt. The provider may charge. One test per displayed secret; no automatic retry.",
-    ukCallConfirm: "Send one real request to {model} with the prompt “Reply with the word OK only.”? The provider may charge even if you leave this page.",
+    ukCallConfirm: "Send one real request to {model} using {endpoint} with the prompt “Reply with the word OK only.”? The provider may charge even if you leave this page.",
     ukCallLoading: "Waiting for the response. Leaving this page does not guarantee cancellation at the provider.",
     ukCallDone: "This SI Key received a real model response.",
     ukCallResultTitle: "Response excerpt",
@@ -1862,13 +1866,15 @@ const I18N = {
     ukUsageNone: '本次签发近 24 小时没有保留的调用记录，用量未知，不能按零计算。',
     ukTest: "测试模型目录",
     ukCall: "发送测试请求",
+    ukCallProtocol: "测试接口",
+    ukCallProtocolHelp: "选择应用实际使用的接口。Chat 响应不会回显输出上限。要求 Responses 报价的部署可能在派发前拒绝 Chat。",
     ukCallOutputTokens: "本次测试的输出 Token 上限（可选）",
     ukCallLimitHelp: "留空使用网关当前上限。指定的值不得超过部署和此密钥的上限，也不会降低保守预算预留。",
     ukCallLimitInvalid: "请输入 16 至 4096 的整数，且不得超过这把密钥签发时的输出上限。",
-    ukCallConfirmLimit: "向 {model} 发送一条真实请求，提示词为「Reply with the word OK only.」，输出上限为 {n} Token？即使离开页面，供应商仍可能计费。",
+    ukCallConfirmLimit: "通过 {endpoint} 向 {model} 发送一条真实请求，提示词为「Reply with the word OK only.」，输出上限为 {n} Token？即使离开页面，供应商仍可能计费。",
     ukCallOutputRefused: "本次测试未提交。请求的输出 Token 超过当前已授权上限，请核对部署与密钥限制。",
     ukCallRisk: "可选的真实文本请求，使用固定提示词。供应商可能计费。每次展示的密钥仅测试一次，不自动重试。",
-    ukCallConfirm: "向 {model} 发送一条真实请求，提示词为「Reply with the word OK only.」？即使离开页面，供应商仍可能计费。",
+    ukCallConfirm: "通过 {endpoint} 向 {model} 发送一条真实请求，提示词为「Reply with the word OK only.」？即使离开页面，供应商仍可能计费。",
     ukCallLoading: "正在等待响应。离开页面不代表供应商已取消请求。",
     ukCallDone: "已使用本次 SI Key 收到真实模型响应。",
     ukCallResultTitle: "响应摘录",
@@ -4415,6 +4421,7 @@ function ukForgetCatalog() {
   $('#ukModelId').replaceChildren();
   $('#ukCatalog').hidden = true;
   $('#ukCatalogHint').hidden = false;
+  $('#ukCallProtocol').value='responses';
   $('#ukCallOutputTokens').value='';
   $('#ukCallOutputTokens').setAttribute('aria-invalid','false');
   $('#ukCallLimitError').hidden=true;
@@ -4704,6 +4711,11 @@ function ukCallLimit(issued) {
   const value=field.valueAsNumber;
   return ukOutputLimitValid(value) && value<=(issued?.maxOutputTokens ?? 4096) ? value : null;
 }
+// Keep the request destination on the fixed, local SDK routes.
+function ukCallProtocol() {
+  const value=$('#ukCallProtocol').value;
+  return value==='responses' || value==='chat/completions' ? value : null;
+}
 function ukExport() {
   const base = ukSafeBase() ?? '<SIGILRAIL_BASE_URL>';
   // Only templates outside the one-time view may use the next grant's editable selection.
@@ -4720,10 +4732,11 @@ function ukExport() {
   const limitField=$('#ukCallOutputTokens');
   limitField.max=String(issued?.maxOutputTokens ?? 4096);
   limitField.disabled=!canCall;
+  $('#ukCallProtocol').disabled=!canCall;
   const invalid=!!canCall && ukCallLimit(issued)===null;
   limitField.setAttribute('aria-invalid',String(invalid));
   $('#ukCallLimitError').hidden=!invalid;
-  $('#ukCall').disabled=!canCall || invalid;
+  $('#ukCall').disabled=!canCall || invalid || ukCallProtocol()===null;
   const placeholder = '<SIGILRAIL_API_KEY>';
   let value = '';
   switch ($('#ukFormat').value) {
@@ -4842,7 +4855,7 @@ $('#ukUseLocalBase').addEventListener('click',()=>{
   ukExport();
 });
 $('#ukBase').addEventListener('input',()=>{ ukForgetCatalog(); ukExport(); });
-for (const id of ['ukModels','ukModelId','ukFormat','ukCallOutputTokens']) $('#'+id).addEventListener('input',ukExport);
+for (const id of ['ukModels','ukModelId','ukFormat','ukCallOutputTokens','ukCallProtocol']) $('#'+id).addEventListener('input',ukExport);
 // An initiated clipboard write cannot be undone. Only its own view may report completion.
 function ukCopyFeedback() {
   const issue = uk.issued, copy = uk.copy = {};
@@ -4971,14 +4984,15 @@ $('#ukCall').addEventListener('click',async()=>{
   const issued = uk.issued, base = ukSafeBase(), model = $('#ukModelId').value;
   if ($('#ukCall').disabled || !base || !issued?.catalog?.includes(model) ||
       !uk.secret || state.view!=='universal-keys' || window.__MCP_GATEWAY_DEMO__) return;
-  const requestedLimit=ukCallLimit(issued);
-  if (requestedLimit===null) return;
-  if (!confirm(requestedLimit===undefined ? t('ukCallConfirm',{model}) :
-      t('ukCallConfirmLimit',{model,n:requestedLimit}))) return;
+  const requestedLimit=ukCallLimit(issued), protocol=ukCallProtocol();
+  if (requestedLimit===null || protocol===null) return;
+  const endpoint='/v1/'+protocol;
+  if (!confirm(requestedLimit===undefined ? t('ukCallConfirm',{model,endpoint}) :
+      t('ukCallConfirmLimit',{model,endpoint,n:requestedLimit}))) return;
   // Native confirmation can suspend the timer. Recheck the exact selected
   // request and one-time view before sending, not a changed input.
   if (uk.issued!==issued || $('#ukCall').disabled || ukSafeBase()!==base ||
-      $('#ukModelId').value!==model || ukCallLimit(issued)!==requestedLimit ||
+      $('#ukModelId').value!==model || ukCallLimit(issued)!==requestedLimit || ukCallProtocol()!==protocol ||
       !uk.secret || state.view!=='universal-keys') return;
   if (performance.now()>=issued.revealUntil) { ukClear(); return; }
   // This may incur a charge; it is never an automatic extension of catalog discovery.
@@ -4987,12 +5001,16 @@ $('#ukCall').addEventListener('click',async()=>{
   issued.callUsed = true; issued.request = request;
   ukStatus('ukCallLoading'); ukExport();
   const current = () => state.view==='universal-keys' && uk.issued===issued &&
-    issued.request===request && ukSafeBase()===base && $('#ukModelId').value===model && ukCallLimit(issued)===requestedLimit;
+    issued.request===request && ukSafeBase()===base && $('#ukModelId').value===model &&
+    ukCallLimit(issued)===requestedLimit && ukCallProtocol()===protocol;
   try {
-    const response = await fetch(base+'/responses',{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+    const prompt='Reply with the word OK only.';
+    const payload=protocol==='responses'
+      ? {model,input:prompt,store:false,stream:false,...(requestedLimit===undefined?{}:{max_output_tokens:requestedLimit})}
+      : {model,messages:[{role:'user',content:prompt}],stream:false,...(requestedLimit===undefined?{}:{max_tokens:requestedLimit})};
+    const response = await fetch(base+'/'+protocol,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
       headers:{authorization:'Bearer '+uk.secret,'content-type':'application/json'},
-      body:JSON.stringify({model,input:'Reply with the word OK only.',store:false,stream:false,
-        ...(requestedLimit===undefined?{}:{max_output_tokens:requestedLimit})}),signal:request.signal});
+      body:JSON.stringify(payload),signal:request.signal});
     if (!current()) return;
     const body = await readModelHubJson(response);
     if (!current()) return;
@@ -5001,13 +5019,25 @@ $('#ukCall').addEventListener('click',async()=>{
       ukStatus(ukCallFailure(response.status,body));
       return;
     }
-    const message = body?.output?.[0], content = message?.content?.[0];
-    if (body?.object!=='response' || body?.status!=='completed' || body.model!==model ||
-        (requestedLimit!==undefined && body.max_output_tokens!==requestedLimit) ||
-        !Array.isArray(body.output) || body.output.length!==1 || message?.type!=='message' || message?.role!=='assistant' ||
-        !Array.isArray(message.content) || message.content.length!==1 || content?.type!=='output_text' ||
-        typeof content.text!=='string' || !content.text.trim()) throw Error();
-    $('#ukCallText').textContent = content.text.replaceAll(uk.secret,'[REDACTED]').slice(0,512);
+    let text;
+    if (protocol==='responses') {
+      const message = body?.output?.[0], content = message?.content?.[0];
+      if (body?.object!=='response' || body?.status!=='completed' || body.model!==model ||
+          (requestedLimit!==undefined && body.max_output_tokens!==requestedLimit) ||
+          !Array.isArray(body.output) || body.output.length!==1 || message?.type!=='message' || message?.role!=='assistant' ||
+          !Array.isArray(message.content) || message.content.length!==1 || content?.type!=='output_text') throw Error();
+      text=content.text;
+    } else {
+      const choice=body?.choices?.[0], message=choice?.message;
+      // The completed Chat envelope does not echo the request's output cap.
+      // The Gateway still enforces that cap at dispatch, not in this viewer.
+      if (body?.object!=='chat.completion' || body.model!==model || !Array.isArray(body.choices) ||
+          body.choices.length!==1 || choice?.index!==0 || choice?.finish_reason!=='stop' || message?.role!=='assistant' ||
+          message.tool_calls!==undefined || message.function_call!==undefined) throw Error();
+      text=message.content;
+    }
+    if(typeof text!=='string' || !text.trim()) throw Error();
+    $('#ukCallText').textContent = text.replaceAll(uk.secret,'[REDACTED]').slice(0,512);
     $('#ukCallResult').hidden = false;
     ukStatus('ukCallDone');
   } catch { if (current()) ukStatus('ukCallUnknown'); }
