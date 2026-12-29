@@ -19,8 +19,11 @@ const OTHER_CATALOGS = [
 type OtherCatalog = (typeof OTHER_CATALOGS)[number]['field'];
 type OtherExpectations = Partial<Record<OtherCatalog, readonly string[]>>;
 type DirectoryCounts = { count: number; missingCount: number; unexpectedCount: number };
+type SchemaField = 'inputSchema' | 'outputSchema';
+type SchemaExpectation = { inputSchema?: Record<string, unknown>; outputSchema?: Record<string, unknown> | null };
+type SchemaMismatch = { name: string; fields: SchemaField[] };
 type Result =
-  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number; nonemptyCatalogs?: OtherCatalog[]; catalogs?: Partial<Record<OtherCatalog, DirectoryCounts>> }
+  | { status: 'match' | 'mismatch'; toolCount: number; missing: string[]; unexpectedCount: number; nonemptyCatalogs?: OtherCatalog[]; catalogs?: Partial<Record<OtherCatalog, DirectoryCounts>>; schemaMismatches?: SchemaMismatch[] }
   | { status: 'error'; reason: Reason };
 
 class CheckError extends Error {
@@ -47,8 +50,54 @@ function parseOtherExpectations(json: string): OtherExpectations {
   return result;
 }
 
+// Only compare a caller-supplied subset of the exact expected tool names.
+// No schema compilation or reference resolution: this is metadata equality.
+function parseSchemaExpectations(json: string, expected: readonly string[]): Map<string, SchemaExpectation> {
+  if (typeof json !== 'string' || Buffer.byteLength(json) > 65536) throw new CheckError('invalid-input');
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { throw new CheckError('invalid-input'); }
+  if (!record(value)) throw new CheckError('invalid-input');
+  const entries = Object.entries(value);
+  if (!entries.length || entries.length > expected.length) throw new CheckError('invalid-input');
+  const result = new Map<string, SchemaExpectation>();
+  for (const [name, schema] of entries) {
+    if (!expected.includes(name) || !record(schema) ||
+        !Object.keys(schema).length || Object.keys(schema).some(field => field !== 'inputSchema' && field !== 'outputSchema') ||
+        ('inputSchema' in schema && (!record(schema.inputSchema) || schema.inputSchema.type !== 'object')) ||
+        ('outputSchema' in schema && schema.outputSchema !== null && !record(schema.outputSchema))) {
+      throw new CheckError('invalid-input');
+    }
+    result.set(name, schema as SchemaExpectation);
+  }
+  return result;
+}
+
+// Both sides are already parsed JSON within the existing input/response byte
+// bounds. Avoid recursive schema traversal. Object member order does not
+// matter, while ordered arrays and primitive values must match literally.
+function sameJson(left: unknown, right: unknown): boolean {
+  const pending: [unknown, unknown][] = [[left, right]];
+  while (pending.length) {
+    const [a, b] = pending.pop()!;
+    if (a === b) continue;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) pending.push([a[i], b[i]]);
+    } else if (record(a) && record(b)) {
+      const keys = Object.keys(a);
+      if (keys.length !== Object.keys(b).length) return false;
+      for (const key of keys) {
+        if (!Object.hasOwn(b, key)) return false;
+        pending.push([a[key], b[key]]);
+      }
+    } else return false;
+  }
+  return true;
+}
+
 export async function checkMcpToolCatalog(
   address: string, key: string | undefined, expected: readonly string[], expectEmpty = false, expectToolsOnly = false, stateless = false, expectCatalog?: string,
+  expectToolSchemas?: string,
 ): Promise<Result> {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(address);
   if (!match || Number(match[1]) > 65535 || !key || !/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(key) ||
@@ -61,6 +110,11 @@ export async function checkMcpToolCatalog(
   if (expectCatalog !== undefined) {
     if (expectToolsOnly) return { status: 'error', reason: 'invalid-input' };
     try { directoryExpectations = parseOtherExpectations(expectCatalog); }
+    catch { return { status: 'error', reason: 'invalid-input' }; }
+  }
+  let schemaExpectations: Map<string, SchemaExpectation> | undefined;
+  if (expectToolSchemas !== undefined) {
+    try { schemaExpectations = parseSchemaExpectations(expectToolSchemas, expected); }
     catch { return { status: 'error', reason: 'invalid-input' }; }
   }
   const signal = AbortSignal.timeout(6000);
@@ -245,6 +299,7 @@ export async function checkMcpToolCatalog(
     }
 
     const names = new Set<string>();
+    const schemaMismatches: SchemaMismatch[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -255,6 +310,17 @@ export async function checkMcpToolCatalog(
             !record(tool.inputSchema) || tool.inputSchema.type !== 'object') throw new CheckError('invalid-catalog');
         names.add(tool.name);
         if (names.size > MAX_ENTRIES) throw new CheckError('limit-exceeded');
+        const wanted = schemaExpectations?.get(tool.name);
+        if (wanted) {
+          const fields: SchemaField[] = [];
+          if (wanted.inputSchema !== undefined && !sameJson(wanted.inputSchema, tool.inputSchema)) fields.push('inputSchema');
+          if (wanted.outputSchema !== undefined) {
+            if (tool.outputSchema !== undefined && !record(tool.outputSchema)) throw new CheckError('invalid-catalog');
+            if (wanted.outputSchema === null ? tool.outputSchema !== undefined : !sameJson(wanted.outputSchema, tool.outputSchema))
+              fields.push('outputSchema');
+          }
+          if (fields.length) schemaMismatches.push({ name: tool.name, fields });
+        }
       }
       const next = listing.nextCursor;
       if (next === undefined) {
@@ -263,8 +329,9 @@ export async function checkMcpToolCatalog(
         const nonemptyCatalogs = expectToolsOnly ? await checkOtherCatalogs(page + 3) : undefined;
         const catalogs = directoryExpectations ? await compareOtherCatalogs(page + 3, directoryExpectations) : undefined;
         const directoryMismatch = catalogs && Object.values(catalogs).some(c => c.missingCount || c.unexpectedCount);
-        return { status: missing.length || unexpectedCount || nonemptyCatalogs?.length || directoryMismatch ? 'mismatch' : 'match',
-          toolCount: names.size, missing, unexpectedCount, ...(nonemptyCatalogs ? { nonemptyCatalogs } : {}), ...(catalogs ? { catalogs } : {}) };
+        return { status: missing.length || unexpectedCount || nonemptyCatalogs?.length || directoryMismatch || schemaMismatches.length ? 'mismatch' : 'match',
+          toolCount: names.size, missing, unexpectedCount, ...(nonemptyCatalogs ? { nonemptyCatalogs } : {}), ...(catalogs ? { catalogs } : {}),
+          ...(schemaExpectations ? { schemaMismatches: schemaMismatches.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0) } : {}) };
       }
       if (typeof next !== 'string' || next.length === 0 || next.length > 256 || cursors.has(next) || !listing.tools.length) {
         throw new CheckError('invalid-catalog');

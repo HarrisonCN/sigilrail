@@ -55,6 +55,8 @@ Use `/mcp` for MCP clients, `/api/v1` for applications, or the [A2A bridge](docs
 
 **Observability:** The opt-in [Agent Token Intelligence](docs/guides/token-intelligence.md) card shows observed model token usage with provenance and missing-data indicators. It does not change billing.
 
+Use the read-only [MCP catalog and tool-contract check](docs/guides/conformance.md#check-the-advertised-tool-contracts) to qualify an AI client’s expected tool names and declared schemas without calling tools.
+
 ## Quick start
 
 The optional [Model Hub text preview](docs/guides/model-hub-text-preview.md) supports configured OpenAI, Anthropic, Gemini, Grok, DeepSeek, Kimi, Qwen, and GLM single-turn text on direct loopback. Provider protocol fixtures pass; live accounts are not qualified. An opt-in [encrypted local credential store](docs/guides/model-hub-text-preview.md#optional-encrypted-local-credential-store) keeps the existing provider slots across restart.
