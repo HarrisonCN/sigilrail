@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { expect, it, vi } from 'vitest';
 import { Gateway } from '../src/gateway/index.js';
 import { validateConfig } from '../src/config/loader.js';
@@ -21,6 +22,16 @@ it.each(['legacy', 'stateless'] as const)('checks the exact paginated catalog wi
   let dispatches = 0;
   let gateway: Gateway | undefined;
   const fixtures: Awaited<ReturnType<typeof startStreamableHttpServer>>[] = [];
+  // Synthetic, explicitly declared contracts; these are not claimed to be
+  // the real editor adapters' upstream schemas.
+  const unityInput = { type: 'object', properties: {
+    layer: { type: 'string', enum: ['scene', 'project'], description: 'Private fixture schema note' },
+    verbose: { type: 'boolean' },
+  }, required: ['layer', 'verbose'], additionalProperties: false };
+  const unityOutput = { type: 'object', properties: { ready: { type: 'boolean' } }, required: ['ready'] };
+  const unrealInput = { type: 'object', additionalProperties: false };
+  const revisedUnityInput = { ...unityInput, required: ['layer'] };
+  let unitySchemaRestated = false;
 
   async function startFixture(name: string) {
     const fixture = await startStreamableHttpServer({
@@ -30,6 +41,11 @@ it.each(['legacy', 'stateless'] as const)('checks the exact paginated catalog wi
           dispatches++;
           return { content: [{ type: 'text', text: 'Not called by this check' }] };
         });
+        server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
+          { name, description: 'Private fixture description', ...(name === 'unity-cli-status'
+            ? { inputSchema: unitySchemaRestated ? revisedUnityInput : unityInput, outputSchema: unityOutput }
+            : { inputSchema: unrealInput }) },
+        ] }));
         return server;
       },
     });
@@ -51,6 +67,8 @@ it.each(['legacy', 'stateless'] as const)('checks the exact paginated catalog wi
     const display = stdout + stderr;
     expect(display).not.toContain(key);
     expect(display).not.toContain('Private fixture description');
+    expect(display).not.toContain('Private fixture schema note');
+    expect(display).not.toContain('"properties"');
     return { status, display, body: JSON.parse(stdout) };
   }
 
@@ -83,6 +101,52 @@ it.each(['legacy', 'stateless'] as const)('checks the exact paginated catalog wi
     const extras = await execute(wider, url, ['--expect', unityName]);
     expect(extras).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 2, missing: [], unexpectedCount: 1 } });
     expect(extras.display).not.toContain(unrealName);
+    // An object-key reorder is equivalent but array order is deliberately
+    // literal. The two schemas are checked across actual one-item pages.
+    const expected = {
+      [unityName]: { inputSchema: { additionalProperties: false, required: ['layer', 'verbose'],
+        properties: { verbose: { type: 'boolean' }, layer: unityInput.properties.layer }, type: 'object' },
+        outputSchema: unityOutput },
+      [unrealName]: { inputSchema: unrealInput, outputSchema: null },
+    };
+    const exact = await execute(wider, url, ['--expect', unityName, unrealName, '--expect-tools-only',
+      '--expect-tool-schemas', JSON.stringify(expected)]);
+    expect(exact).toMatchObject({ status: 0, body: { status: 'match', toolCount: 2, missing: [], unexpectedCount: 0,
+      nonemptyCatalogs: [], schemaMismatches: [] } });
+    const moved = await execute(wider, url, ['--expect', unityName, unrealName, '--expect-tool-schemas', JSON.stringify({
+      [unityName]: { inputSchema: { ...unityInput, required: ['verbose', 'layer'] }, outputSchema: null },
+      [unrealName]: { outputSchema: unityOutput },
+    })]);
+    expect(moved).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 2, missing: [], unexpectedCount: 0,
+      schemaMismatches: [{ name: unityName, fields: ['inputSchema', 'outputSchema'] }, { name: unrealName, fields: ['outputSchema'] }]
+        .sort((a, b) => a.name < b.name ? -1 : 1) } });
+    const narrow = await execute(ordinary, url, ['--expect', unityName, unrealName, '--expect-tool-schemas', JSON.stringify(expected)]);
+    expect(narrow).toMatchObject({ status: 2, body: { status: 'mismatch', toolCount: 1, missing: [unrealName],
+      unexpectedCount: 0, schemaMismatches: [] } });
+    const subset = await execute(wider, url, ['--expect', unityName, unrealName, '--expect-tool-schemas', JSON.stringify({
+      [unityName]: { inputSchema: unityInput },
+    })]);
+    expect(subset).toMatchObject({ status: 0, body: { status: 'match', schemaMismatches: [] } });
+
+    // A routine, same-name metadata update from the real SDK upstream.
+    // Wait for the gateway's normal list_changed refresh before checking
+    // through the CLI; neither discovery nor a mismatch invokes the tool.
+    unitySchemaRestated = true;
+    expect(fixtures[0]!.servers.length).toBeGreaterThan(0);
+    for(const server of fixtures[0]!.servers) server.sendToolListChanged();
+    const oldContracts = JSON.stringify(expected);
+    await expect.poll(async()=>checkMcpToolCatalog(url, wider, [unityName,unrealName], false, false,
+      mode === 'stateless', undefined, oldContracts),{timeout:5000}).toMatchObject({
+        status:'mismatch',toolCount:2,missing:[],unexpectedCount:0,
+        schemaMismatches:[{name:unityName,fields:['inputSchema']}],
+      });
+    const afterUpdate=await execute(wider,url,['--expect',unityName,unrealName,'--expect-tool-schemas',oldContracts]);
+    expect(afterUpdate).toMatchObject({status:2,body:{status:'mismatch',toolCount:2,missing:[],
+      unexpectedCount:0,schemaMismatches:[{name:unityName,fields:['inputSchema']}]}});
+    const reviewed=await execute(wider,url,['--expect',unityName,unrealName,'--expect-tool-schemas',JSON.stringify({
+      ...expected,[unityName]:{inputSchema:revisedUnityInput,outputSchema:unityOutput},
+    })]);
+    expect(reviewed).toMatchObject({status:0,body:{status:'match',schemaMismatches:[]}});
 
     if (mode === 'legacy') {
       expect(await execute(randomBytes(32).toString('base64url'), url, ['--expect-empty']))
@@ -445,4 +509,48 @@ it.each([20, 21])('bounds a normal paginated directory to twenty pages (%i avail
       catalogs: { prompts: { count: 20, missingCount: 0, unexpectedCount: 0 } } } : { status: 'error', reason: 'limit-exceeded' });
     expect(requests).toBe(20);
   } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('validates explicit schema expectations before any catalog request',async ({onTestFinished}) => {
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const addr = 'http://127.0.0.1:4071/mcp';
+  for (const json of ['{', '[]', '{}', '{"other":{"inputSchema":{"type":"object"}}}',
+    '{"one":{}}', '{"one":{"inputSchema":null}}', '{"one":{"inputSchema":{"type":"array"}}}',
+    '{"one":{"outputSchema":false}}', '{"one":{"other":{}}}',
+    JSON.stringify({ one: { inputSchema: { type: 'object', description: '长'.repeat(22000) } } })]) {
+    expect(await checkMcpToolCatalog(addr, 'fixture', ['one'], false, false, false, undefined, json))
+      .toEqual({ status: 'error', reason: 'invalid-input' });
+  }
+  expect(await checkMcpToolCatalog(addr, 'fixture', [], true, false, false, undefined, '{"one":{"outputSchema":null}}'))
+    .toEqual({ status: 'error', reason: 'invalid-input' });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('does not report schema matches on an incomplete or invalid list', async ({onTestFinished}) => {
+  let page = 0;
+  const methods: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => {
+    if(request.method === 'DELETE') {
+      methods.push('DELETE');
+      return new Response(null, {status:204});
+    }
+    const rpc = JSON.parse(String(request.body));
+    methods.push(rpc.method);
+    const json = (result: unknown, headers: HeadersInit = {}) => Response.json({jsonrpc:'2.0', id:rpc.id, result},{headers});
+    if(rpc.method === 'initialize') return json({protocolVersion:'2025-11-25',capabilities:{tools:{}}},{'mcp-session-id':'schema-fixture'});
+    if(rpc.method === 'notifications/initialized') return new Response(null,{status:202});
+    if(rpc.method === 'tools/list' && page++ === 0) return json({
+      tools:[{name:'one',inputSchema:{type:'object',properties:{x:{type:'string'}}}}], nextCursor:'page-2',
+    });
+    if(rpc.method === 'tools/list') return json({tools:[{name:'two',inputSchema:{type:'object'},outputSchema:'not an object'}]});
+    throw new Error('Unexpected request');
+  }));
+  onTestFinished(() => vi.unstubAllGlobals());
+  const schemas = JSON.stringify({one:{inputSchema:{type:'object'}},two:{outputSchema:null}});
+  expect(await checkMcpToolCatalog('http://127.0.0.1:4071/mcp','fixture',['one','two'],false,false,false,undefined,schemas))
+    .toEqual({status:'error',reason:'invalid-catalog'});
+  expect(methods).toEqual(['initialize','notifications/initialized','tools/list','tools/list','DELETE']);
 });

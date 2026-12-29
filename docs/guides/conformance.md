@@ -116,3 +116,47 @@ changes during pagination fails with `catalog-changed` rather than returning
 partial counts. Checks are sequential point-in-time directory observations,
 not an atomic cross-directory snapshot or a grant to retrieve content. The
 same behavior applies in stateless mode. Existing tool-only output is unchanged.
+
+
+### Check the advertised tool contracts
+
+When a creative application or other MCP server upgrades, a same-name tool
+can change the parameters or the structured result it advertises.
+Add `--expect-tool-schemas` to the exact tool list to compare the
+[tool schema metadata](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+seen by the same authenticated caller, without invoking the tools:
+
+```bash
+sigilrail check-mcp-tools http://127.0.0.1:4071/mcp --expect editor__status --expect-tools-only --expect-tool-schemas '{"editor__status":{"inputSchema":{"type":"object","additionalProperties":false},"outputSchema":null}}'
+```
+
+This example is synthetic; it is not the declared contract of any real
+editor. Use the reviewed, non-sensitive schemas for your deployment. The
+option accepts a JSON object of at most 64 KiB, keyed only by names already
+included in `--expect`. Supply at least one tool, and for each tool supply
+`inputSchema`, `outputSchema`, or both. Input expectations are JSON objects
+with `type: "object"`; output expectations are JSON objects, or `null` to
+require that no output schema is advertised. Omit a field to leave it
+unchecked. Names not in the map are checked only as tool names, as before.
+
+The comparison uses parsed JSON values, including schema annotations and
+reference strings: object member order does not matter; array order and
+individual values do. This is intentionally a declared-contract comparison,
+not a semantic JSON Schema compatibility proof, validation of invocation
+arguments/results, or assertion that a tool is safe. The check neither
+compiles schemas nor resolves `$ref` or any external URLs. Never pass
+sensitive schema content or secrets on the command line.
+
+The optional `schemaMismatches` output reports only requested names that
+were actually visible and the fields that differ (`inputSchema` and/or
+`outputSchema`); it never prints expected or actual schema bodies.
+A missing tool remains in `missing`, not `schemaMismatches`; unrequested
+tool names remain undisclosed. Schema mismatches return exit 2, and an
+incomplete or invalid list returns exit 1 without partial comparison
+results. All current page, entry, time and response-byte bounds still
+apply. No extra tool invocation or catalog request is needed for schema
+comparison. It can be combined with `--expect-tools-only` or
+`--expect-catalog` and works for both the legacy handshake and explicit
+[stateless revision](https://modelcontextprotocol.io/specification/2026-07-28/server/tools);
+expect the schema as shaped for the chosen negotiated protocol, not an
+upstream's unadapted schema.
