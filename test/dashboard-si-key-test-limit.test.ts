@@ -21,7 +21,7 @@ class Control {
 function harness(maxOutputTokens:number|undefined=64) {
   const elements=new Map<string,Control>();
   const el=(id:string)=>{if(!elements.has(id))elements.set(id,new Control());return elements.get(id)!;};
-  el('#ukModelId').value=model;el('#ukFormat').value='JSON';
+  el('#ukModelId').value=model;el('#ukFormat').value='JSON';el('#ukCallProtocol').value='responses';
   el('#ukModels').selectedOptions=[{value:'openai/next-draft'}];
   el('#ukCallResult').hidden=true;
   const uk={ready:true,op:null,secret:'synthetic-secret',status:'ukReady',issued:{grant:[model],catalog:[model],request:null,
@@ -36,10 +36,13 @@ function harness(maxOutputTokens:number|undefined=64) {
   const forget=()=> (ctx.ukForgetCatalog as ()=>void)();
   const fill=(value:string)=>{el('#ukCallOutputTokens').value=value;render();};
   render();
-  return {el,uk,fetch,confirm,clear,render,forget,fill,click:()=>el('#ukCall').listeners.click!()};
+  const protocol=(value:string)=>{el('#ukCallProtocol').value=value;render();};
+  return {el,uk,fetch,confirm,clear,render,forget,fill,protocol,click:()=>el('#ukCall').listeners.click!()};
 }
 const envelope=(limit?:number)=>({object:'response',status:'completed',model,...(limit===undefined?{}:{max_output_tokens:limit}),
   output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Response synthetic-secret'}]}]});
+const chatEnvelope=()=>({object:'chat.completion',model,choices:[{index:0,finish_reason:'stop',
+  message:{role:'assistant',content:'Chat synthetic-secret'}}]});
 const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
 
 it('bounds the optional test limit by the displayed grant rather than the next issuance draft',async()=>{
@@ -70,8 +73,8 @@ it.each([undefined,32])('sends one confirmed exact local request (optional limit
   h.fill(limit===undefined?'':String(limit));
   h.fetch.mockResolvedValueOnce(reply(envelope(limit)));
   await h.click();
-  expect(h.confirm).toHaveBeenCalledExactlyOnceWith(limit===undefined?'ukCallConfirm'+JSON.stringify({model}):
-    'ukCallConfirmLimit'+JSON.stringify({model,n:limit}));
+  expect(h.confirm).toHaveBeenCalledExactlyOnceWith(limit===undefined?'ukCallConfirm'+JSON.stringify({model,endpoint:'/v1/responses'}):
+    'ukCallConfirmLimit'+JSON.stringify({model,endpoint:'/v1/responses',n:limit}));
   const [url,opts]=h.fetch.mock.calls[0]!;
   expect(url).toBe(base+'/responses');
   expect(opts).toMatchObject({method:'POST',redirect:'error',cache:'no-store',credentials:'omit',headers:{authorization:'Bearer '+h.uk.secret}});
@@ -85,12 +88,56 @@ it.each([undefined,32])('sends one confirmed exact local request (optional limit
   await h.click();expect(h.fetch).toHaveBeenCalledTimes(1);
 });
 
+it.each([undefined,24])('sends one explicitly chosen Chat test (optional limit %s)',async(limit)=>{
+  const h=harness();
+  h.protocol('chat/completions');
+  h.fill(limit===undefined?'':String(limit));
+  h.fetch.mockResolvedValueOnce(reply(chatEnvelope()));
+  await h.click();
+  const endpoint='/v1/chat/completions';
+  expect(h.confirm).toHaveBeenCalledExactlyOnceWith(limit===undefined?'ukCallConfirm'+JSON.stringify({model,endpoint}):
+    'ukCallConfirmLimit'+JSON.stringify({model,endpoint,n:limit}));
+  const [url,opts]=h.fetch.mock.calls[0]!;
+  expect(url).toBe(base+'/chat/completions');
+  expect(opts).toMatchObject({method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+    headers:{authorization:'Bearer '+h.uk.secret}});
+  expect(JSON.parse(opts.body)).toEqual({model,messages:[{role:'user',content:'Reply with the word OK only.'}],stream:false,
+    ...(limit===undefined?{}:{max_tokens:limit})});
+  expect(h.el('#ukCallText').textContent).toBe('Chat [REDACTED]');
+  expect(h.uk.status).toBe('ukCallDone');
+  expect(h.el('#ukCallResult').hidden).toBe(false);
+  expect(h.el('#ukCallProtocol').disabled).toBe(true);
+  h.protocol('responses');await h.click();expect(h.fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [403,{error:{type:'invalid_request_error',code:'model_attempt_quote_scope'}},'ukCallQuoteScope'],
+  [400,{error:{type:'invalid_request_error',code:'model_output_limit_exceeds_policy'}},'ukCallOutputRefused'],
+  [200,envelope(24),'ukCallUnknown'],
+  [200,{...chatEnvelope(),model:'gemini/other'},'ukCallUnknown'],
+  [200,{...chatEnvelope(),choices:[{index:0,finish_reason:'length',message:{role:'assistant',content:'Partial'}}]},'ukCallUnknown'],
+  [200,{...chatEnvelope(),choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:'Text',tool_calls:[]}}]},'ukCallUnknown'],
+] as const)('reports only an exact completed Chat result without falling back (%s)',async(status,body,message)=>{
+  const h=harness();h.protocol('chat/completions');h.fill('24');h.fetch.mockResolvedValueOnce(reply(body,status));
+  await h.click();
+  expect(h.uk.status).toBe(message);
+  expect(h.el('#ukStatus').dataset.i18n).toBe(message);
+  expect(h.el('#ukCallResult').hidden).toBe(true);
+  expect(h.el('#ukCall').disabled).toBe(true);
+  await h.click();expect(h.fetch).toHaveBeenCalledTimes(1);
+  expect(h.fetch.mock.calls[0]![0]).toBe(base+'/chat/completions');
+});
+
 it('does not send after a declined confirmation or changed selection',async()=>{
   const h=harness();h.fill('32');
   h.confirm.mockReturnValueOnce(false);await h.click();
   expect(h.fetch).not.toHaveBeenCalled();expect(h.uk.issued.callUsed).toBe(false);
   h.confirm.mockImplementationOnce(()=>{h.fill('33');return true;});await h.click();
   expect(h.fetch).not.toHaveBeenCalled();expect(h.uk.issued.callUsed).toBe(false);
+  h.confirm.mockImplementationOnce(()=>{h.protocol('chat/completions');return true;});await h.click();
+  expect(h.fetch).not.toHaveBeenCalled();expect(h.uk.issued.callUsed).toBe(false);
+  h.protocol('unknown');await h.click();
+  expect(h.fetch).not.toHaveBeenCalled();expect(h.el('#ukCall').disabled).toBe(true);
 });
 
 it.each([
@@ -107,11 +154,14 @@ it.each([
 });
 
 it('clears the requested limit with the catalog and ignores a late completion',async()=>{
-  const h=harness();h.fill('32');const delayed=Promise.withResolvers<Response>();h.fetch.mockReturnValueOnce(delayed.promise);
+  const h=harness();h.protocol('chat/completions');h.fill('32');
+  const delayed=Promise.withResolvers<Response>();h.fetch.mockReturnValueOnce(delayed.promise);
   const pending=h.click();
   expect(h.el('#ukCallOutputTokens').disabled).toBe(true);
-  h.forget();h.render();delayed.resolve(reply(envelope(32)));await pending;
+  h.forget();h.render();delayed.resolve(reply(chatEnvelope()));await pending;
   expect(h.el('#ukCallOutputTokens').value).toBe('');
+  expect(h.el('#ukCallProtocol').value).toBe('responses');
+  expect(h.el('#ukCallProtocol').disabled).toBe(true);
   expect(h.el('#ukCallText').textContent).toBe('');
   expect(h.el('#ukCallResult').hidden).toBe(true);
   expect(h.uk.status).toBe('ukReady');

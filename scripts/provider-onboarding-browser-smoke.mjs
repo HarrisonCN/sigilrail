@@ -587,11 +587,13 @@ try {
   assert(await sendTest.isEnabled());
   assert(await page.locator('#ukCallLimitError').isHidden());
   assert.deepEqual(calls,['list']);
+  assert.equal(await page.locator('#ukCallProtocol').inputValue(),'responses');
   const cancelMessage=page.waitForEvent('dialog');
   const cancelClick=sendTest.click();
   const cancelDialog=await cancelMessage;
   assert(cancelDialog.message().includes('32 tokens'));
   assert(cancelDialog.message().includes(alias));
+  assert(cancelDialog.message().includes('/v1/responses'));
   await cancelDialog.dismiss();await cancelClick;
   assert(await sendTest.isEnabled());
   assert.deepEqual(calls,['list']);
@@ -996,6 +998,76 @@ try {
   assert.deepEqual(errors,[]);
   console.log('Saved SI Key catalog: real encrypted-store restart and browser reload, same key 200/narrowed then 403; input cleared, draft unaffected, no provider call.');
 
+  // The other mainstream SDK route is explicitly selected, not an automatic
+  // fallback. Use a new synthetic key, then revoke only that test key.
+  await restartCatalog(['gemini-fixture']);
+  await page.reload();
+  await page.locator('#ukModels:enabled').waitFor();
+  await grants.selectOption(alias);
+  const chatFixtureName='Chat protocol fixture';
+  await page.locator('#ukName').fill(chatFixtureName);
+  await page.locator('#ukOutputTokens').fill('64');
+  await page.locator('#ukUseLocalBase').click();
+  await page.locator('#ukCreate').click();
+  await page.locator('#ukOnce').waitFor();
+  await page.locator('#ukTest').click();
+  const apiChoice=page.locator('#ukCallProtocol');
+  await page.locator('#ukCallProtocol:enabled').waitFor();
+  assert.equal(await apiChoice.inputValue(),'responses');
+  await apiChoice.selectOption('chat/completions');
+  await page.locator('#langBtn').click();
+  assert.match(await page.locator('#ukCallProtocolHelp').textContent(),/Chat 响应不会回显输出上限/);
+  assert.equal(await apiChoice.inputValue(),'chat/completions');
+  await page.locator('#langBtn').click();
+  await testLimit.fill('24');
+  const beforeChat=outboundAttempts;
+  const chatCalls=[];
+  const observeSdk=req=>{if(req.method()==='POST' &&
+    [origin+'/v1/chat/completions',origin+'/v1/responses'].includes(req.url()))chatCalls.push(req.url());};
+  page.on('request',observeSdk);
+  try{
+    const pendingDialog=page.waitForEvent('dialog');
+    const pendingClick=sendTest.click();
+    const dialog=await pendingDialog;
+    assert(dialog.message().includes('/v1/chat/completions'));
+    assert(dialog.message().includes('24 tokens'));
+    assert(dialog.message().includes(alias));
+    await dialog.dismiss();await pendingClick;
+    assert(await sendTest.isEnabled());assert.equal(outboundAttempts,beforeChat);
+    assert.deepEqual(chatCalls,[]);
+    page.once('dialog',dialog=>dialog.accept());
+    const [chatReply]=await Promise.all([
+      page.waitForResponse(r=>r.url()===origin+'/v1/chat/completions'&&r.request().method()==='POST'),sendTest.click(),
+    ]);
+    assert.equal(chatReply.status(),200);
+    assert.deepEqual(chatReply.request().postDataJSON(),{model:alias,messages:[{role:'user',content:'Reply with the word OK only.'}],stream:false,max_tokens:24});
+    const result=await chatReply.json();
+    assert.equal(result.object,'chat.completion');assert.equal(result.model,alias);
+    assert.equal(result.choices[0].message.content,'fixture response');
+    await page.locator('#ukCallText').filter({hasText:'fixture response'}).waitFor();
+    assert(await sendTest.isDisabled());assert(await apiChoice.isDisabled());
+    assert.equal(requestedGeminiLimits.at(-1),24);
+    assert.equal(outboundAttempts,beforeChat+1);
+    assert.deepEqual(chatCalls,[origin+'/v1/chat/completions']);
+    await page.locator('#ukTest').click();
+    await page.locator('#ukCatalogCoverage').filter({hasText:'All issued aliases are in this Gateway catalog snapshot.'}).waitFor();
+    assert.equal(await apiChoice.inputValue(),'responses');
+    assert(await sendTest.isDisabled());
+    assert(await page.locator('#ukCallResult').isHidden());
+    assert.equal(outboundAttempts,beforeChat+1);assert.deepEqual(chatCalls,[origin+'/v1/chat/completions']);
+  } finally {page.off('request',observeSdk);}
+  const revokeNamed=async name=>{
+    const listing=await nativeFetch(origin+'/api/v1/ai/keys',{headers:{authorization:'Bearer '+issuer}});
+    assert.equal(listing.status,200);
+    const matching=(await listing.json()).keys.filter(row=>row.name===name);
+    assert.equal(matching.length,1);
+    const removed=await nativeFetch(origin+'/api/v1/ai/keys/'+matching[0].id,{method:'DELETE',headers:{authorization:'Bearer '+issuer}});
+    assert.equal(removed.status,204);
+  };
+  await page.locator('#ukDone').click();
+  await revokeNamed(chatFixtureName);
+  console.log('SI Key test API selection: real browser Chat Completions uses the 24-token native Gemini limit, declined confirmation sends nothing, no fallback or second attempt, refreshed catalog restores Responses.');
+
   // The same dashboard distinguishes an actual ambiguous dispatch from a
   // proven pre-dispatch limit, without ever contacting a live supplier.
   await gateway.stop();
@@ -1015,7 +1087,7 @@ try {
       ratesUsdPerMillion:{input:'1',cachedInput:'0.1',cacheWriteInput:'1.25',output:'4',reasoningOutput:'5'},
       lifetimeReservation},
   }};
-  const prepareQuoted = async () => {
+  const prepareQuoted = async name => {
     gateway = new Gateway(quoteConfig);
     await gateway.start();
     origin = 'http://127.0.0.1:'+gateway.address().port;
@@ -1024,6 +1096,7 @@ try {
     await grants.selectOption('openai/'+target);
     await page.locator('#ukUseLocalBase').click();
     await page.locator('#ukOutputTokens').fill('16');
+    if(name)await page.locator('#ukName').fill(name);
     const before = quotedCalls.length;
     const [policy] = await Promise.all([
       page.waitForResponse(r=>r.url()===origin+'/api/v1/ai/keys/quote-policy'),
@@ -1065,6 +1138,29 @@ try {
       assert.equal(sent.length,1);
     } finally { page.off('request',watch); }
   };
+  const quotedChatName='Quoted Chat refusal fixture';
+  await prepareQuoted(quotedChatName);
+  await apiChoice.selectOption('chat/completions');
+  await testLimit.fill('16');
+  chatCalls.length=0;
+  page.on('request',observeSdk);
+  try {
+    page.once('dialog',dialog=>dialog.accept());
+    const [quoteChatRefused]=await Promise.all([
+      page.waitForResponse(r=>r.url()===origin+'/v1/chat/completions'&&r.request().method()==='POST'),sendTest.click(),
+    ]);
+    assert.equal(quoteChatRefused.status(),403);
+    assert.equal((await quoteChatRefused.json()).error.code,'model_attempt_quote_scope');
+    await page.locator('#ukStatus').filter({hasText:'This test was not sent. The deployment’s quote policy does not cover this request.'}).waitFor();
+    assert(await sendTest.isDisabled());assert(await page.locator('#ukCallResult').isHidden());
+    assert.deepEqual(quotedCalls,[]);
+    assert.deepEqual(chatCalls,[origin+'/v1/chat/completions']);
+  } finally {page.off('request',observeSdk);}
+  await page.locator('#ukDone').click();
+  await revokeNamed(quotedChatName);
+  await gateway.stop();
+  console.log('SI Key Chat test: quoted Responses-only Gateway refused before provider dispatch; no fallback or reservation consumed.');
+
   await prepareQuoted();
   await submitQuoted(502,'provider_outcome_unknown','The outcome is unknown. The provider may still have processed or charged for this request.');
   assert.deepEqual(quotedCalls,['dispatched']);
