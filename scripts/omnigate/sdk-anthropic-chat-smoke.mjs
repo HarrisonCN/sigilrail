@@ -5,7 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { Gateway } from '../../dist/gateway/index.js';
 import { validateConfig } from '../../dist/config/loader.js';
@@ -13,8 +14,9 @@ import { TokenUsageLedger } from '../../dist/observability/token-usage.js';
 import { provisionLocalModelRelay, relayRootNames } from '../../dist/setup/local-model-relay.js';
 
 const [entry,mode,...extra]=process.argv.slice(2);
-assert(entry&&!extra.length&&(mode===undefined||mode==='--anthropic-chat-parts'||mode==='--gemini-chat-parts'||mode==='--anthropic-chat-limit'||mode==='--gemini-chat-limit'||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--anthropic-responses-dialogue'||mode==='--anthropic-responses-parts'||mode==='--anthropic-responses-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--qwen-dialogue-stream'||mode==='--zai-stream'),
-  'Pass the official OpenAI JavaScript SDK entry file [--anthropic-chat-parts|--gemini-chat-parts|--anthropic-chat-limit|--gemini-chat-limit|--stream|--anthropic-dialogue-stream|--anthropic-responses-dialogue|--anthropic-responses-parts|--anthropic-responses-limit|--gemini-stream|--gemini-dialogue|--gemini-responses-dialogue|--gemini-responses-parts|--gemini-responses-limit|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--qwen-dialogue-stream|--zai-stream]');
+assert(entry&&!extra.length&&(mode===undefined||mode==='--gemini-dashboard-templates'||mode==='--anthropic-chat-parts'||mode==='--gemini-chat-parts'||mode==='--anthropic-chat-limit'||mode==='--gemini-chat-limit'||mode==='--stream'||mode==='--anthropic-dialogue-stream'||mode==='--anthropic-responses-dialogue'||mode==='--anthropic-responses-parts'||mode==='--anthropic-responses-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream'||mode==='--deepseek-stream'||mode==='--deepseek-dialogue-stream'||mode==='--moonshot-stream'||mode==='--qwen-stream'||mode==='--qwen-dialogue-stream'||mode==='--zai-stream'),
+  'Pass the official OpenAI JavaScript SDK entry file [--gemini-dashboard-templates|--anthropic-chat-parts|--gemini-chat-parts|--anthropic-chat-limit|--gemini-chat-limit|--stream|--anthropic-dialogue-stream|--anthropic-responses-dialogue|--anthropic-responses-parts|--anthropic-responses-limit|--gemini-stream|--gemini-dialogue|--gemini-responses-dialogue|--gemini-responses-parts|--gemini-responses-limit|--gemini-dialogue-stream|--deepseek-stream|--deepseek-dialogue-stream|--moonshot-stream|--qwen-stream|--qwen-dialogue-stream|--zai-stream]');
+const sdkTemplates=mode==='--gemini-dashboard-templates';
 const deepseekDialogueStream=mode==='--deepseek-dialogue-stream';
 const qwenDialogueStream=mode==='--qwen-dialogue-stream';
 const nonThinkingDialogue=deepseekDialogueStream||qwenDialogueStream;
@@ -25,7 +27,7 @@ const chatParts=mode==='--anthropic-chat-parts'||mode==='--gemini-chat-parts';
 const chatLimit=chatParts||mode==='--anthropic-chat-limit'||mode==='--gemini-chat-limit';
 const explicitLimit=responsesLimit||chatLimit;
 const responsesDialogue=responsesParts||responsesLimit||mode==='--gemini-responses-dialogue'||mode==='--anthropic-responses-dialogue';
-const streaming=mode!==undefined&&mode!=='--gemini-dialogue'&&!responsesDialogue&&!chatLimit, gemini=mode==='--gemini-chat-parts'||mode==='--gemini-chat-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream'||qwenDialogueStream, zai=mode==='--zai-stream';
+const streaming=mode!==undefined&&!sdkTemplates&&mode!=='--gemini-dialogue'&&!responsesDialogue&&!chatLimit, gemini=sdkTemplates||mode==='--gemini-chat-parts'||mode==='--gemini-chat-limit'||mode==='--gemini-stream'||mode==='--gemini-dialogue'||mode==='--gemini-responses-dialogue'||mode==='--gemini-responses-parts'||mode==='--gemini-responses-limit'||mode==='--gemini-dialogue-stream', deepseek=mode==='--deepseek-stream'||deepseekDialogueStream, moonshot=mode==='--moonshot-stream', qwen=mode==='--qwen-stream'||qwenDialogueStream, zai=mode==='--zai-stream';
 const provider=zai?'zai':qwen?'qwen':moonshot?'moonshot':deepseek?'deepseek':gemini?'gemini':'anthropic';
 const providerModel=zai?'fixture-glm':qwen?(qwenDialogueStream?'qwen-plus':'fixture-qwen'):moonshot?'fixture-kimi':deepseek?(deepseekDialogueStream?'deepseek-flash':'fixture-deepseek'):gemini?'fixture-gemini':'fixture-claude';
 const generatedText=zai?'GLM fixture':qwen?'Qwen fixture':moonshot?'Kimi fixture':deepseek?'DeepSeek fixture':gemini?'Gemini fixture':'Anthropic fixture';
@@ -144,11 +146,59 @@ try {
     const set=await write('/api/v1/ai/credentials/'+row.provider,managerKey,'PUT',{secret:keys[row.provider],expectedRevision:row.revision});
     assert.equal(set.status,200);
   }
-  const issued=await write('/api/v1/ai/keys',issuerKey,'POST',{models:allowed,rpm:6,concurrency:1,ttlSeconds:240,...(explicitLimit?{maxOutputTokens:64}:{})});
+  const issued=await write('/api/v1/ai/keys',issuerKey,'POST',{models:allowed,rpm:6,concurrency:1,ttlSeconds:240,...(explicitLimit||sdkTemplates?{maxOutputTokens:64}:{})});
   assert.equal(issued.status,201);
   const grant=await issued.json();
   assert.match(grant.apiKey,/^sk-si-[A-Za-z0-9_-]+$/);
   const client=new OpenAI({apiKey:grant.apiKey,baseURL:origin()+'/v1',fetch:nativeFetch});
+  if(sdkTemplates){
+    // Exercise the exact sample generator from the checked-in Dashboard, using
+    // real SDK processes and the already scoped local Gateway, never a cloud SDK key.
+    assert.deepEqual((await client.models.list()).data.map(row=>row.id).sort(),[...allowed].sort());
+    const html=await readFile(new URL('../../dashboard/index.html',import.meta.url),'utf8');
+    const template=runInNewContext(html.slice(html.indexOf('function ukSdkInferenceTemplate('),html.indexOf('function ukExport()'))+';ukSdkInferenceTemplate');
+    const run=async(format,alias)=>{
+      const sample=template(format,origin()+'/v1',alias);
+      assert(!sample.includes(grant.apiKey));
+      const python=format.startsWith('Python');
+      return new Promise((ok,fail)=>{
+        const child=spawn(python?'python3':'node',python?['-']:['--input-type=module','-'],{
+          cwd:dirname(resolve(entry)),env:{PATH:process.env.PATH,PYTHONPATH:process.env.PYTHONPATH,SIGILRAIL_SI_KEY:grant.apiKey},
+          stdio:['pipe','pipe','pipe'],timeout:40000});
+        let stdout='',stderr='';
+        child.stdout.setEncoding('utf8').on('data',data=>stdout+=data);
+        child.stderr.setEncoding('utf8').on('data',data=>stderr+=data);
+        child.on('error',fail);child.stdin.on('error',fail);
+        child.on('close',code=>ok({code,stdout,stderr}));
+        child.stdin.end(sample);
+      });
+    };
+    const plan=[['Python Responses',allowed[0]],['Python Chat Completions',allowed[1]],
+      ['TypeScript Responses',allowed[1]],['TypeScript Chat Completions',allowed[0]]];
+    for(const [format,alias] of plan){
+      const result=await run(format,alias);
+      assert.equal(result.code,0,'Generated SDK example failed: '+format+' '+result.stderr);
+      assert.equal(result.stdout.trim(),alias===allowed[0]?generatedText:'OpenAI fixture');
+    }
+    const prompt='Reply with the word OK only.';
+    const g={path:'/gemini',auth:undefined,credential:undefined,googleCredential:keys.gemini,version:undefined,
+      body:{contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:16,candidateCount:1}}};
+    const o={path:'/openai',auth:'Bearer '+keys.openai,credential:undefined,googleCredential:undefined,version:undefined,
+      body:{model:'fixture-gpt',max_output_tokens:16,input:prompt,store:false}};
+    assert.deepEqual(requests,[g,o,o,g]);
+    assert.equal((await send('/api/v1/ai/keys/'+grant.key.id,issuerKey,{method:'DELETE'})).status,204);
+    await gateway.stop();gateway=new Gateway(fixtureConfig);await gateway.start();
+    const revoked=await run('Python Responses',allowed[0]);
+    assert.notEqual(revoked.code,0);assert.match(revoked.stderr,/401|invalid-model-api-key/);
+    assert.deepEqual(requests,[g,o,o,g]);
+    const read=await send('/api/v1/token-usage',issuerKey);assert.equal(read.status,200);
+    const {events}=await read.json();
+    assert.equal(events.length,4);assert.equal(new Set(events.map(row=>row.attemptId)).size,4);
+    assert(events.every(row=>row.siKeyId===grant.key.id&&row.invocationSurface==='si-key'&&row.status==='success'&&row.cost===null));
+    assert.equal(events.filter(row=>row.provider==='gemini'&&row.totalTokens===10).length,2);
+    assert.equal(events.filter(row=>row.provider==='openai'&&row.totalTokens===6).length,2);
+    console.log('Four generated Dashboard SDK examples: exact Python and JS requests through the same SI Key to two controlled providers, four durable observations, 16-token native limit, revoked key refused after restart.');
+  } else {
   const create=async(model,content,limit=explicitLimit?32:undefined)=>{
     if(responsesDialogue){
       const target=model.startsWith(provider+'/');
@@ -258,6 +308,7 @@ try {
   }
   console.log('Both SDKs and one SI Key: six exact local requests ('+provider+' '+(chatParts?'Chat typed dialogue and output limit':chatLimit?'Chat request output limit':responsesLimit?'Responses request output limit':responsesParts?'Responses typed dialogue':responsesDialogue?'Responses dialogue':dialogueStream?'dialogue stream':streaming?'stream':'dialogue')+
     '/OpenAI text), six durable observations, two null-use unknowns, no retry; scope, RPM and post-restart revocation refused.');
+  }
 } finally {
   globalThis.fetch=nativeFetch;
   server.closeAllConnections();

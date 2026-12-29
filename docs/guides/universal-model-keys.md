@@ -413,6 +413,25 @@ the app does not infer a public URL from browser origin, Docker internals or
 Host headers. The **Test model catalog** control uses the one-time key for a
 read-only auth check. It makes no provider request or entitlement claim.
 
+The existing **Python SDK** and **TypeScript SDK** formats remain catalog-only.
+For a runnable text sample, choose **Python Responses**, **Python Chat
+Completions**, **TypeScript Responses** or **TypeScript Chat Completions**.
+A model alias is inserted only from the selected model in the one-time key's
+last successful catalog check while that view is current; otherwise the sample
+uses a model placeholder rather than a draft or unchecked issued alias.
+The Base URL follows the same explicit loopback rule. Install the official
+SDK in your application environment and provide your saved SI Key in its
+private process environment as `SIGILRAIL_SI_KEY`. No key is placed into the
+sample. Copying is local-only; running a sample sends a non-streaming request
+with a fixed test prompt and explicit 16-token output limit, with SDK retries
+and HTTP redirects disabled. The Gateway rechecks authorization and limits.
+Running may incur charges; the output limit is not a bill cap or a reduced
+budget reservation. A strict Responses-only quoted deployment can refuse Chat.
+Nothing runs automatically. The example runs outside the Dashboard as an
+ordinary external client, subject to all Gateway limits; it does not change the
+Dashboard's single confirmed test allowance.
+
+
 Before issuing a key, choose **Check Gateway quote policy** for a local,
 point-in-time check. An authenticated issuer only sees the policy for a model
 they are currently allowed to use. The strict deployment reports the permitted

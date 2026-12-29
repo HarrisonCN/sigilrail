@@ -540,6 +540,10 @@ try {
   const template = async () => JSON.parse(await page.locator('#ukExportData').inputValue());
   assert.deepEqual(await template(),{base_url:origin+'/v1',api_key:'<SIGILRAIL_API_KEY>',model:alias});
   assert.equal(await page.locator('#ukModelId option').count(),0);
+  await page.locator('#ukFormat').selectOption('Python Responses');
+  assert.match(await page.locator('#ukExportData').inputValue(),/<AUTHORIZED_MODEL_ALIAS>/);
+  assert(await page.locator('#ukSdkExportHelp').isVisible());
+  await page.locator('#ukFormat').selectOption('JSON');
   await page.locator('#ukTest').click();
   await page.waitForFunction(()=>document.querySelector('#ukStatus').textContent.includes('authenticated successfully'));
   const catalogIds = () => page.locator('#ukModelId option').evaluateAll(rows=>rows.map(row=>row.value));
@@ -549,12 +553,29 @@ try {
   assert.match(await page.locator('#ukExportScope').textContent(),/JSON 和 YAML 使用所选模型 ID/);
   assert.deepEqual(await catalogIds(),[alias]);
   await page.locator('#langBtn').click();
+  const sdkTemplates=[];
+  for(const format of ['Python Responses','Python Chat Completions','TypeScript Responses','TypeScript Chat Completions']){
+    await page.locator('#ukFormat').selectOption(format);
+    const sample=await page.locator('#ukExportData').inputValue();
+    assert(sample.includes(JSON.stringify(origin+'/v1'))&&sample.includes(JSON.stringify(alias)));
+    assert(sample.includes('SIGILRAIL_SI_KEY')&&!sample.includes(token)&&!sample.includes('gemini/extra-allowed'));
+    assert(sample.includes(format.startsWith('Python')?'max_retries=0':'maxRetries: 0'));
+    assert.match(sample,format.includes('Responses')?/max_output_tokens[:=]\s*16/:/max_tokens[:=]\s*16/);
+    assert(await page.locator('#ukSdkExportHelp').isVisible());
+    assert.match(await page.locator('#ukExportScope').textContent(),/last catalog test/);
+    sdkTemplates.push(sample);
+  }
+  // Inspect the exact copied sample without accessing the system clipboard.
+  await page.evaluate(({id,sample})=>void Object.defineProperty(navigator,'clipboard',{value:{
+    writeText: async value=>{ if (value!==id&&value!==sample) throw Error('unexpected clipboard value'); }
+  }}),{id:alias,sample:sdkTemplates.at(-1)});
+  await page.locator('#ukCopyExport').click();
+  await page.getByText('Copied to clipboard.',{exact:true}).waitFor();
+  assert.deepEqual(calls,['list']);
   await page.locator('#ukFormat').selectOption('Model Catalog');
   assert.deepEqual(await template(),{selected_configured_aliases:[alias]});
-  // Observe only the selected synthetic Model ID, without accessing the system clipboard.
-  await page.evaluate(id=>void Object.defineProperty(navigator,'clipboard',{value:{
-    writeText: async value=>{ if (value!==id) throw Error('unexpected clipboard value'); }
-  }}),alias);
+  assert(await page.locator('#ukSdkExportHelp').isHidden());
+  console.log('SI Key SDK exports: four checked-model Python/TypeScript templates, explicit 16-token example, environment-only key, local copy without provider calls.');
   await page.locator('#ukCopyModel').click();
   await page.getByText('Copied to clipboard.',{exact:true}).waitFor();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
@@ -620,6 +641,10 @@ try {
   await page.getByRole('button',{name:'Last 24h usage',exact:true}).click();
   assert.deepEqual(await catalogIds(),[]);
   assert.deepEqual(await template(),{selected_configured_aliases:[]});
+  await page.locator('#ukFormat').selectOption('TypeScript Responses');
+  assert.match(await page.locator('#ukExportData').inputValue(),/<AUTHORIZED_MODEL_ALIAS>/);
+  assert(!(await page.locator('#ukExportData').inputValue()).includes(alias));
+  await page.locator('#ukFormat').selectOption('Model Catalog');
   assert.equal(await testLimit.inputValue(),'');
   assert(await page.locator('#ukCallResult').isHidden());
   // Pause via another authorized client; the same one-time view must forget its last

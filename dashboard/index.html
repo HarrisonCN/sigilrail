@@ -848,7 +848,8 @@ tbody tr:hover { background: var(--surface-2); }
       <div class="mh-form">
         <label><span>Base URL</span><input class="input" id="ukBase" type="url" autocomplete="off" placeholder="http://127.0.0.1:4000/v1"></label>
         <button class="btn sm" type="button" id="ukUseLocalBase" disabled data-i18n="ukUseLocalBase">Use this loopback Gateway</button>
-        <label><span data-i18n="ukFormat">Format</span><select class="input" id="ukFormat"><option>Base URL</option><option>JSON</option><option>YAML</option><option>.env</option><option>cURL</option><option>Python SDK</option><option>TypeScript SDK</option><option>Model Catalog</option></select></label>
+        <label><span data-i18n="ukFormat">Format</span><select class="input" id="ukFormat"><option>Base URL</option><option>JSON</option><option>YAML</option><option>.env</option><option>cURL</option><option>Python SDK</option><option>TypeScript SDK</option><option>Python Responses</option><option>Python Chat Completions</option><option>TypeScript Responses</option><option>TypeScript Chat Completions</option><option>Model Catalog</option></select></label>
+        <p class="muted" id="ukSdkExportHelp" data-i18n="ukSdkExportHelp" hidden>Copying is local only. Running these examples may charge your provider. Provide the SI Key in your private process environment as SIGILRAIL_SI_KEY; the example sends one text request with a 16-token output limit and no automatic retry. A quoted Responses-only deployment may refuse Chat.</p>
         <textarea id="ukExportData" class="input mono" readonly aria-label="Export" autocomplete="off" rows="5"></textarea>
         <button class="btn sm" id="ukCopyExport" type="button" data-i18n="ukCopyExport">Copy template</button>
       </div>
@@ -1536,6 +1537,9 @@ const I18N = {
     ukExport: "Export Center",
     ukExportHelp: "Templates contain placeholders only. Explicitly enter this Gateway’s loopback Base URL to include it; no public address is inferred.",
     ukFormat: "Format",
+    ukSdkScopeChecked: "Using the selected alias from this key’s last catalog test. The Gateway checks access again when your application runs the request.",
+    ukSdkScopePlaceholder: "No checked model selected for this SDK request. Replace the model placeholder with an alias confirmed for your SI Key.",
+    ukSdkExportHelp: "Copying is local only. Running these examples may charge your provider. Provide the SI Key in your private process environment as SIGILRAIL_SI_KEY; the example sends one text request with a 16-token output limit and no automatic retry. A quoted Responses-only deployment may refuse Chat.",
     ukCopyExport: "Copy template",
     ukUnavailable: "Key management is not enabled for this caller.",
     ukLoading: "Loading keys and operator-configured aliases…",
@@ -1917,6 +1921,9 @@ const I18N = {
     ukExport: "导出中心",
     ukExportHelp: "模板不含真实密钥。仅在你明确填写后加入当前回环网关的 Base URL，不自动推断外网地址。",
     ukFormat: "格式",
+    ukSdkScopeChecked: "使用这把密钥最近一次目录测试中选定的模型别名。应用执行请求时，网关仍会重新检查访问权限。",
+    ukSdkScopePlaceholder: "尚未为此 SDK 请求选定已检查的模型。请将模型占位符替换为这把 SI Key 已确认可访问的别名。",
+    ukSdkExportHelp: "复制仅生成本地模板。运行示例可能产生供应商费用。请在私有进程环境中通过 SIGILRAIL_SI_KEY 提供密钥；示例仅发起一次文本请求，输出上限为 16 Token，不自动重试。仅允许已报价 Responses 的部署可能拒绝 Chat。",
     ukCopyExport: "复制模板",
     ukUnavailable: "此身份未启用密钥管理。",
     ukLoading: "正在读取密钥和运维配置的模型…",
@@ -4716,13 +4723,33 @@ function ukCallProtocol() {
   const value=$('#ukCallProtocol').value;
   return value==='responses' || value==='chat/completions' ? value : null;
 }
+// Separate runnable samples from the existing catalog-only SDK formats.
+function ukSdkInferenceTemplate(format, base, model) {
+  const b=JSON.stringify(base), m=JSON.stringify(model), prompt=JSON.stringify('Reply with the word OK only.');
+  const py='import os\nfrom openai import DefaultHttpxClient, OpenAI\n\nwith OpenAI(base_url='+b+', api_key=os.environ["SIGILRAIL_SI_KEY"], max_retries=0,\n            timeout=35.0, http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False)) as client:\n';
+  const ts='import OpenAI from "openai";\n\nconst apiKey = process.env.SIGILRAIL_SI_KEY;\nif (!apiKey) throw new Error("Set SIGILRAIL_SI_KEY in your private process environment.");\nconst client = new OpenAI({ baseURL: '+b+', apiKey, maxRetries: 0, timeout: 35000,\n  fetch: (input, init) => fetch(input, { ...init, redirect: "error" }) });\n';
+  switch(format) {
+    case 'Python Responses': return py+'    result = client.responses.create(model='+m+', input='+prompt+',\n                                     store=False, stream=False, max_output_tokens=16)\n    print(result.output_text)';
+    case 'Python Chat Completions': return py+'    result = client.chat.completions.create(model='+m+',\n        messages=[{"role": "user", "content": '+prompt+'}], stream=False, max_tokens=16)\n    print(result.choices[0].message.content)';
+    case 'TypeScript Responses': return ts+'const result = await client.responses.create({ model: '+m+', input: '+prompt+',\n  store: false, stream: false, max_output_tokens: 16 });\nconsole.log(result.output_text);';
+    case 'TypeScript Chat Completions': return ts+'const result = await client.chat.completions.create({ model: '+m+',\n  messages: [{ role: "user", content: '+prompt+' }], stream: false, max_tokens: 16 });\nconsole.log(result.choices[0].message.content);';
+    default: return null;
+  }
+}
 function ukExport() {
   const base = ukSafeBase() ?? '<SIGILRAIL_BASE_URL>';
   // Only templates outside the one-time view may use the next grant's editable selection.
   const issued = uk.issued;
   const aliases = issued ? issued.catalog ?? issued.grant : Array.from($('#ukModels').selectedOptions, e=>e.value);
   const model = (issued?.catalog ? aliases.find(id=>id===$('#ukModelId').value) : aliases[0]) ?? '<AUTHORIZED_MODEL_ALIAS>';
-  const scope = !issued ? 'ukDraftScope' : !aliases.length ? 'ukNoScope' : issued.catalog ? 'ukCheckedScope' : 'ukIssuedScope';
+  const checkedModel = uk.ready && !uk.op && !!uk.secret && !!ukSafeBase() && !issued?.request &&
+    performance.now()<issued?.revealUntil && !window.__MCP_GATEWAY_DEMO__ &&
+    issued?.catalog?.find(id=>id===$('#ukModelId').value);
+  const format=$('#ukFormat').value;
+  const sdkSample=ukSdkInferenceTemplate(format,base,checkedModel || '<AUTHORIZED_MODEL_ALIAS>');
+  $('#ukSdkExportHelp').hidden=sdkSample===null;
+  const scope = sdkSample!==null ? (checkedModel?'ukSdkScopeChecked':'ukSdkScopePlaceholder') :
+    !issued ? 'ukDraftScope' : !aliases.length ? 'ukNoScope' : issued.catalog ? 'ukCheckedScope' : 'ukIssuedScope';
   $('#ukExportScope').dataset.i18n = scope;
   $('#ukExportScope').textContent = t(scope);
   $('#ukTest').disabled = !!uk.op || !issued?.grant.length || !!issued.request;
@@ -4739,7 +4766,7 @@ function ukExport() {
   $('#ukCall').disabled=!canCall || invalid || ukCallProtocol()===null;
   const placeholder = '<SIGILRAIL_API_KEY>';
   let value = '';
-  switch ($('#ukFormat').value) {
+  switch (format) {
     case 'Base URL': value = base; break;
     case 'JSON': value = JSON.stringify({base_url:base,api_key:placeholder,model},null,2); break;
     case 'YAML': value = 'base_url: '+JSON.stringify(base)+'\napi_key: '+JSON.stringify(placeholder)+'\nmodel: '+JSON.stringify(model); break;
@@ -4748,6 +4775,7 @@ function ukExport() {
     case 'Python SDK': value = 'from openai import OpenAI\nclient = OpenAI(base_url='+JSON.stringify(base)+', api_key='+JSON.stringify(placeholder)+', max_retries=0)\nprint(client.models.list())'; break;
     case 'TypeScript SDK': value = 'import OpenAI from "openai";\nconst client = new OpenAI({ baseURL: '+JSON.stringify(base)+', apiKey: '+JSON.stringify(placeholder)+', maxRetries: 0 });\nconsole.log(await client.models.list());'; break;
     case 'Model Catalog': value = JSON.stringify({selected_configured_aliases:aliases},null,2); break;
+    default: value = sdkSample ?? '';
   }
   $('#ukExportData').value = value;
 }
@@ -4864,6 +4892,8 @@ function ukCopyFeedback() {
 $('#ukCopyExport').addEventListener('click',async()=>{
   if (!ukSafeBase() && $('#ukBase').value.trim()) return ukStatus('ukBadBase');
   if (window.__MCP_GATEWAY_DEMO__) return;
+  // Re-evaluate the current catalog/expiry immediately before copying a sample.
+  ukExport();
   const report = ukCopyFeedback();
   try { await navigator.clipboard.writeText($('#ukExportData').value); report('ukCopied'); }
   catch { report('ukFailure'); }
