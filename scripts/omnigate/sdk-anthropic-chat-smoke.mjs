@@ -155,6 +155,10 @@ try {
     // Exercise the exact sample generator from the checked-in Dashboard, using
     // real SDK processes and the already scoped local Gateway, never a cloud SDK key.
     assert.deepEqual((await client.models.list()).data.map(row=>row.id).sort(),[...allowed].sort());
+    // Recover the same persisted key and its scope, rather than issuing another.
+    await gateway.stop();gateway=new Gateway(fixtureConfig);await gateway.start();
+    const recovered=new OpenAI({apiKey:grant.apiKey,baseURL:origin()+'/v1',fetch:nativeFetch,maxRetries:0});
+    assert.deepEqual((await recovered.models.list()).data.map(row=>row.id).sort(),[...allowed].sort());
     const html=await readFile(new URL('../../dashboard/index.html',import.meta.url),'utf8');
     const template=runInNewContext(html.slice(html.indexOf('function ukSdkInferenceTemplate('),html.indexOf('function ukExport()'))+';ukSdkInferenceTemplate');
     const run=async(format,alias)=>{
@@ -197,7 +201,7 @@ try {
     assert(events.every(row=>row.siKeyId===grant.key.id&&row.invocationSurface==='si-key'&&row.status==='success'&&row.cost===null));
     assert.equal(events.filter(row=>row.provider==='gemini'&&row.totalTokens===10).length,2);
     assert.equal(events.filter(row=>row.provider==='openai'&&row.totalTokens===6).length,2);
-    console.log('Four generated Dashboard SDK examples: exact Python and JS requests through the same SI Key to two controlled providers, four durable observations, 16-token native limit, revoked key refused after restart.');
+    console.log('Four generated Dashboard SDK examples: exact Python and JS requests through the same persisted SI Key after restart to two controlled providers, four durable observations, 16-token native limit, revoked key refused after restart.');
   } else {
   const create=async(model,content,limit=explicitLimit?32:undefined)=>{
     if(responsesDialogue){
